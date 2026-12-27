@@ -84,7 +84,7 @@ The first row of the Controls tab opens the key-binding panel. It starts with tw
 - **Up / Down** move between rows, **Left / Right** between the two slots, **Enter** (or **A**) starts capturing for the focused slot, **Delete** (or **X**) empties it, **Esc** (or **B**) goes back or cancels a capture, **Réinit.** (**R** or **Y**) puts every binding back to the current preset (Modern PC for a Custom profile; the mouse options stay). With the mouse, click a key cap to capture it.
 - A capture takes the next key, any of the five mouse buttons (the left and right ones included) or a wheel notch (`WheelUp` / `WheelDown`). A modifier alone (Shift, Ctrl, Alt) is taken when released without another key; Esc cancels, Delete empties the slot and F10 still closes the panel.
 - A key may serve one action per context (on foot, driving, flight): binding a key that another action of the same context holds takes it away from that action, and a toast names the actions that lost it. Setting one slot keeps the other; the same key is never in both slots of a row.
-- Every change is saved at once (`[controls.bindings]` in `lmb.toml`, or `controls.ini`), and the profile becomes **Custom**. The desktop launcher reads the file again when the game exits.
+- Every change is saved at once (`[controls.bindings]` in `lmb.toml`, or `controls.ini`), and the profile becomes **Custom**. The desktop launcher reads the file again when the game exits, keeps a copy of the keys outside the install, and has the same panel in its **Touches** page (`docs/7th-launcher.md`).
 
 ### Live button icons
 

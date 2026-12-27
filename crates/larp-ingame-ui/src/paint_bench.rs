@@ -1,7 +1,7 @@
 //! The benchmark painting (`docs/ingame-ui-v3.md`, section 6): the live strip
 //! while a run is on and the full-screen results.
 
-use larp_bench::ui::{Bound, Health, MarkKind, Memory, Phases, ProposalView, RunSummary, SceneSummary, SendState, SendTarget, TRACE_POINTS};
+use larp_bench::ui::{Bound, Health, MarkKind, Memory, Phases, ProposalView, RunSummary, SceneSummary, SendState, TRACE_POINTS};
 use larp_ui::hits::Part;
 use larp_ui::primitives::Rect;
 use larp_ui::theme::{Rgba, TypeToken, ty, vd};
@@ -492,7 +492,7 @@ fn action_button(p: &mut Painter, b: &BenchState, i: usize, primary: bool, x: f3
     }
     let ink = match action {
         _ if focused || primary => WHITE,
-        ResultsAction::Send(target) => match sent[target as usize] {
+        ResultsAction::Send => match sent {
             SendState::NotSent => vd::TEXT,
             SendState::Requested => vd::TEXT_DIM,
             SendState::Sent => vd::OK,
@@ -503,8 +503,7 @@ fn action_button(p: &mut Painter, b: &BenchState, i: usize, primary: bool, x: f3
     p.text(label, x + 20.0, y + 28.0, ty::ROW, ink, false);
     let node_id = match action {
         ResultsAction::Apply => node::BENCH_APPLY,
-        ResultsAction::Send(SendTarget::Discord) => node::BENCH_SEND,
-        ResultsAction::Send(SendTarget::Server) => node::BENCH_SEND_SERVER,
+        ResultsAction::Send => node::BENCH_SEND,
         ResultsAction::Back => node::BENCH_BACK,
     };
     p.hit(node_id, Part::Button, r);
@@ -529,7 +528,7 @@ fn results_buttons(p: &mut Painter, b: &BenchState, x: f32, y: f32) {
 }
 
 /// The summary the results open on: how the run did against its target, three figures, the
-/// proposed settings with their button, the two sends. Everything else is behind `Détails`.
+/// proposed settings with their button, the send. Everything else is behind `Détails`.
 fn summary(p: &mut Painter, v: &View, b: &BenchState, run: &RunSummary) {
     let (fw, fh) = (p.full_w(), p.full_h());
     let w = (fw - 128.0).min(1040.0);
@@ -539,7 +538,7 @@ fn summary(p: &mut Painter, v: &View, b: &BenchState, run: &RunSummary) {
     let proposal = run.proposal.as_ref();
     let changes = proposal.map_or(&[][..], ProposalView::changes);
     let apply = find(|a| *a == ResultsAction::Apply);
-    let sends = b.is_last() && b.can_send.contains(&true);
+    let sends = b.is_last() && b.can_send;
 
     // The heights first: the block stands in the middle of what the prompt bar leaves.
     let words: Line<512> = match proposal {
@@ -653,18 +652,18 @@ fn summary(p: &mut Painter, v: &View, b: &BenchState, run: &RunSummary) {
     }
     y = r.bottom() + GAP;
 
-    // The sends.
+    // The send.
     if sends {
         let r = Rect::new(x, y, w, 116.0);
         card(p, r);
         p.text("Envoyer ce benchmark ?", r.x + 28.0, r.y + 36.0, ty::SECTION, vd::TEXT, false);
         let mut bx = r.x + 28.0;
         for (i, action) in actions.iter().enumerate() {
-            if matches!(action, ResultsAction::Send(_)) {
+            if *action == ResultsAction::Send {
                 bx += action_button(p, b, i, false, bx, r.y + 54.0) + 16.0;
             }
         }
-        p.text("Un clic suffit, il part tout de suite.", bx + 4.0, r.y + 82.0, ty::BODY, vd::TEXT_FAINT, false);
+        p.text("Il aide à améliorer 7th. Sans ce clic, rien ne part.", bx + 4.0, r.y + 82.0, ty::BODY, vd::TEXT_FAINT, false);
         y = r.bottom() + GAP;
     }
 

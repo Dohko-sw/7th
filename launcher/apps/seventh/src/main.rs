@@ -6,6 +6,7 @@ mod app;
 mod assets;
 mod bench;
 mod home;
+mod keys;
 mod logs;
 mod mods;
 mod online;
@@ -17,6 +18,7 @@ mod setup;
 mod single;
 mod theme;
 mod tools;
+mod update;
 mod widgets;
 
 use anyhow::{Context, Result, bail};
@@ -120,6 +122,11 @@ fn run() -> Result<()> {
     let root = exe.parent().context("launcher path")?.to_path_buf();
     let owned: Vec<String> = env::args().skip(1).collect();
     let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+    // The copy of the launcher that finishes an interrupted update.
+    #[cfg(windows)]
+    if let ["--finish-update", pid] = refs.as_slice() {
+        return larp_launcher::updater::finish_after_exit(&root, pid.parse()?);
+    }
     match parse_cli(&refs)? {
         Cli::HardwareJson => {
             println!("{}", serde_json::to_string(&discover::hardware())?);
@@ -146,11 +153,16 @@ fn run() -> Result<()> {
             std::process::exit(code)
         }
         Cli::Window => {
+            single::wait_for_replaced();
             // One window at a time: a second launcher brings the first one
             // forward and quits.
             let Some(_slot) = single::claim()? else {
                 return Ok(());
             };
+            // An update cut short is finished or undone before anything reads the files.
+            if larp_launcher::updater::resume_update(&root)? {
+                return Ok(());
+            }
             app::run(root)
         }
     }

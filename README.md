@@ -1,4 +1,4 @@
-# 7th 0.9.5
+# 7th 0.9.6
 
 7th permet de faire tourner sur PC (Windows 11, 64 bits) un titre Xbox Series
 que vous possédez déjà. Il apporte son propre launcher, un panneau de réglages
@@ -24,7 +24,9 @@ interface is in French. GPL-3.0. No game files are included.*
 | Processeur | Les attentes du moteur (carte graphique, génération d'images, limiteur, manette) dorment au lieu de tourner à vide | Moins de travail inutile pour le processeur |
 | Image | L'éclairage indirect abandonne plus vite une ombre périmée | La traînée sombre derrière les véhicules est corrigée |
 | Benchmark | Un vol de caméra de 192 secondes sur dix zones, avec FPS, 1 % low, saccades, processeur, carte graphique et mémoire | Des réglages proposés selon les FPS que vous visez |
-| En jeu | Panneau F10 et compteur F9 refaits, touches et souris réglables, écran de préparation des shaders | Tout se règle sans quitter la partie |
+| Touches | Réglables en jeu (F10) et dans la page Touches du launcher, gardées après un redémarrage, avec une copie locale | Vos touches ne se perdent plus |
+| Mises à jour | Le launcher signale chaque nouvelle version et ne l'installe qu'avec votre accord | Plus de zip à remplacer à la main |
+| En jeu | Panneau F10 et compteur F9 refaits, écran de préparation des shaders | Tout se règle sans quitter la partie |
 | Launcher | Presets, réglages expliqués en français, mods, logs et historique des réglages | Tout au même endroit |
 
 ### Ce qui est mesuré, et ce qui ne l'est pas
@@ -32,7 +34,7 @@ interface is in French. GPL-3.0. No game files are included.*
 - **VRAM.** Sur une version antérieure du moteur d'origine (0.6.3), une session
   de 50 minutes sur une carte de 16 Go faisait passer la mémoire vidéo de 9,2 à
   12,2 Go, dont 1,6 Go de mémoire gardée vide. C'est cette part que 7th
-  plafonne. La même session n'a pas encore été refaite avec la 0.9.5.
+  plafonne. La même session n'a pas encore été refaite avec la 0.9.6.
 - **FPS.** Aucun gain n'est annoncé face à la 0.9.0 d'origine : elle n'a pas
   été mesurée avec le même benchmark.
 - **Processeur.** Le changement porte sur les attentes. Son effet n'a pas été
@@ -48,7 +50,7 @@ Bientôt. Il est verrouillé dans cette version.
 ## Installation
 
 1. Sur la page [Releases](https://github.com/Dohko-sw/7th/releases),
-   téléchargez `7th-0.9.5-windows-x64.zip`.
+   téléchargez `7th-0.9.6-windows-x64.zip`.
 2. Dézippez-le dans un dossier à lui, par exemple `C:\Jeux\7th`. Évitez
    `Program Files` : le launcher écrit à côté de lui.
 3. Ouvrez `7th-launcher.exe`. Au premier lancement, il vous demande :
@@ -64,13 +66,17 @@ Bientôt. Il est verrouillé dans cette version.
 Vos fichiers du jeu ne sont ni copiés ni modifiés, et la sauvegarde d'origine
 reste à sa place.
 
+Vous venez de la 0.9.5 ? Elle ne sait pas encore se mettre à jour seule.
+Dézippez la 0.9.6 par-dessus : vos réglages et vos sauvegardes restent en
+place. Les versions suivantes seront proposées dans le launcher.
+
 Windows peut afficher « Windows a protégé votre ordinateur », car les
 exécutables ne sont pas signés. Vérifiez d'abord que votre téléchargement est
 intact : dans PowerShell, cette commande doit donner la même valeur que
 `SHA256SUMS.txt`, publié avec la release.
 
 ```powershell
-Get-FileHash .\7th-0.9.5-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\7th-0.9.6-windows-x64.zip -Algorithm SHA256
 ```
 
 **Prérequis :** Windows 11 64 bits et une carte compatible DirectX 12 Ultimate.
@@ -79,9 +85,16 @@ RTX.
 
 ## Vos données
 
-Le launcher n'envoie aucun résultat de benchmark sans un clic de votre part, et
-cette version n'a aucun serveur d'envoi configuré. Les résultats restent dans
-le dossier `benchmarks`.
+À la fin d'un benchmark, le jeu vous demande si vous voulez l'envoyer à notre
+serveur. Sans votre accord, il reste dans le dossier `benchmarks` de votre PC.
+Rien d'autre n'est envoyé.
+
+Un benchmark envoyé contient les mesures (FPS, processeur, carte graphique,
+mémoire), les réglages utilisés, le modèle de vos composants, la version de
+Windows et du pilote, et le nom de testeur si vous en avez saisi un. Il sert à
+améliorer 7th. L'envoi passe en HTTP, sans chiffrement.
+
+Au démarrage, le launcher demande à GitHub s'il existe une nouvelle version.
 
 ## Compiler depuis les sources
 

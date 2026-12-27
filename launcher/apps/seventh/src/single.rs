@@ -18,6 +18,30 @@ pub struct Slot {
     _handle: std::os::windows::io::OwnedHandle,
 }
 
+/// A launcher started by the one it replaces (an update) waits for it to
+/// close, else it would find the slot taken and bring the old one forward.
+pub fn wait_for_replaced() {
+    const VAR: &str = "LMB_GUI_RESTART_PID";
+    let pid = std::env::var(VAR).ok().and_then(|v| v.parse::<u32>().ok());
+    // SAFETY: called first thing in `main`, before any other thread exists.
+    // The game started later must not inherit the variable.
+    unsafe { std::env::remove_var(VAR) };
+    #[cfg(windows)]
+    if let Some(pid) = pid.filter(|&pid| pid != std::process::id()) {
+        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+        // SAFETY: the handle OpenProcess returns is owned here, waited on, then closed on drop.
+        unsafe {
+            if let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+                let _owned = OwnedHandle::from_raw_handle(handle.0);
+                WaitForSingleObject(handle, 30_000);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = pid;
+}
+
 /// `Ok(Some)` when this process is the launcher; `Ok(None)` when another
 /// window already is, in which case that window has been brought forward.
 pub fn claim() -> Result<Option<Slot>> {

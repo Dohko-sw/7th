@@ -17,7 +17,7 @@ use crate::host::{
     BindingRow, DisplayInfo, GamePauseState, HostError, MAX_BINDING_ROWS, OverlayHost,
     SAVED_PRESET_SLOTS, Sensitivity, ToastKind,
 };
-use larp_bench::ui::{BenchPhase, SendState, SendTarget};
+use larp_bench::ui::{BenchPhase, SendState};
 use crate::input::{
     Action, BACKSPACE, Device, Dir, InputController, InputEvent, InputKind, Replays, RouteCtx,
     Routed, VK_DELETE, VK_ESCAPE, VK_F10, is_modifier_vk,
@@ -80,9 +80,8 @@ pub mod node {
     pub const BENCH_SCENE_BASE: u32 = 1420;
     pub const BENCH_BACK: u32 = 1460;
     pub const BENCH_DETAILS: u32 = 1461;
-    /// Results screen: `Envoyer sur Discord`.
+    /// Results screen: `Envoyer à notre serveur`.
     pub const BENCH_SEND: u32 = 1462;
-    pub const BENCH_SEND_SERVER: u32 = 1463;
     /// Results screen: `Appliquer et confirmer`.
     pub const BENCH_APPLY: u32 = 1464;
     pub const BENCH_END: u32 = 1470;
@@ -930,7 +929,7 @@ impl OverlayShell {
                     .shown
                     .as_deref()
                     .and_then(|run| host.bench_compare(run, self.bench.compare));
-                self.bench.sent = [SendState::NotSent; 2];
+                self.bench.sent = SendState::NotSent;
                 self.bench.can_send = host.bench_can_send();
                 self.bench.snapshot = None;
                 if self.sheet_open || self.pause.allows_sheet() {
@@ -976,7 +975,7 @@ impl OverlayShell {
     /// While a send is requested, reads the run back every half second for the engine's word.
     fn poll_send(&mut self, t: f64, host: &mut dyn OverlayHost) {
         if self.screen != Screen::BenchResults
-            || !self.bench.shown_sent().contains(&SendState::Requested)
+            || self.bench.shown_sent() != SendState::Requested
             || t - self.bench.sent_polled_at < SEND_POLL_SECONDS
         {
             return;
@@ -993,20 +992,19 @@ impl OverlayShell {
         }
     }
 
-    /// `Envoyer sur Discord` or `Envoyer à notre serveur`: the host sends the last run at once.
-    fn request_send(&mut self, target: SendTarget, t: f64, host: &mut dyn OverlayHost) {
-        let at = target as usize;
+    /// `Envoyer à notre serveur`: the host sends the last run at once.
+    fn request_send(&mut self, t: f64, host: &mut dyn OverlayHost) {
         if !self.bench.is_last()
-            || !self.bench.can_send[at]
-            || matches!(self.bench.shown_sent()[at], SendState::Requested | SendState::Sent)
+            || !self.bench.can_send
+            || matches!(self.bench.shown_sent(), SendState::Requested | SendState::Sent)
         {
             return;
         }
         // What the engine's run says is the previous attempt's from here on.
         if let Some(shown) = self.bench.shown.as_deref_mut() {
-            shown.sent[at] = SendState::NotSent;
+            shown.sent = SendState::NotSent;
         }
-        self.bench.sent[at] = match host.bench_request_send(target) {
+        self.bench.sent = match host.bench_request_send() {
             Ok(()) => SendState::Requested,
             Err(_) => SendState::Failed,
         };
@@ -1016,7 +1014,7 @@ impl OverlayShell {
     fn results_action(&mut self, action: ResultsAction, t: f64, host: &mut dyn OverlayHost) {
         match action {
             ResultsAction::Apply => self.apply_proposal(t, host),
-            ResultsAction::Send(target) => self.request_send(target, t, host),
+            ResultsAction::Send => self.request_send(t, host),
             ResultsAction::Back => self.bench_back(t, host),
         }
     }
@@ -1149,9 +1147,8 @@ impl OverlayShell {
             node::BENCH_APPLY if self.screen == Screen::BenchResults => {
                 self.results_action(ResultsAction::Apply, t, host);
             }
-            node::BENCH_SEND | node::BENCH_SEND_SERVER if self.screen == Screen::BenchResults => {
-                let target = if hit.node == node::BENCH_SEND { SendTarget::Discord } else { SendTarget::Server };
-                let action = ResultsAction::Send(target);
+            node::BENCH_SEND if self.screen == Screen::BenchResults => {
+                let action = ResultsAction::Send;
                 self.bench.action = self.bench.actions().iter().position(|a| *a == action).map_or(0, |i| i + 1);
                 self.results_action(action, t, host);
             }
@@ -5554,7 +5551,7 @@ mod tests {
         use super::*;
         use crate::bench::ResultsAction;
         use crate::showcase::{sample_history, sample_routes, sample_run, sample_snapshot};
-        use larp_bench::ui::{BenchPhase, SendState, SendTarget};
+        use larp_bench::ui::{BenchPhase, SendState};
 
         /// A closed sheet, three runs on disk, the engine idle.
         fn rig() -> Rig {
@@ -5619,7 +5616,7 @@ mod tests {
             }
             let tab = r.shell.tab();
             run_to_results(&mut r, "20261227-153000");
-            assert_eq!(&*r.shell.bench().actions(), [DISCORD, SERVER, ResultsAction::Back]);
+            assert_eq!(&*r.shell.bench().actions(), [ResultsAction::Send, ResultsAction::Back]);
             r.host.bench_snapshot = None;
             r.key(Key::Escape);
             assert_eq!((r.shell.sheet_state(), r.shell.screen(), r.shell.tab()), (SheetState::Open, Screen::Settings, tab));
@@ -5642,37 +5639,25 @@ mod tests {
             assert!(matches!(r.host.toasts.last(), Some(ToastKind::BenchFailed(Some(e))) if e.as_str() == "Benchmark arrêté"));
         }
 
-        const DISCORD: ResultsAction = ResultsAction::Send(SendTarget::Discord);
-        const SERVER: ResultsAction = ResultsAction::Send(SendTarget::Server);
-
         #[test]
-        fn each_send_button_asks_the_host_once_and_follows_its_own_send() {
+        fn the_send_button_asks_the_host_once_and_follows_the_send() {
             let mut r = rig();
             run_to_results(&mut r, "20261227-153000");
             assert_eq!(r.shell.bench().focused_action(), None);
             r.key(Key::Enter);
             assert_eq!(r.host.bench_sends, 0, "a key pressed as the screen opens sends nothing");
             r.key(Key::Down);
-            assert_eq!(r.shell.bench().focused_action(), Some(DISCORD));
-            assert_eq!(r.shell.bench().shown_sent(), [SendState::NotSent; 2]);
+            assert_eq!(r.shell.bench().focused_action(), Some(ResultsAction::Send));
+            assert_eq!(r.shell.bench().shown_sent(), SendState::NotSent);
             r.key(Key::Enter);
             r.key(Key::Enter);
-            assert_eq!(r.host.bench_sent_to, [SendTarget::Discord], "a request on the way is not repeated");
-            assert_eq!(r.shell.bench().shown_sent(), [SendState::Requested, SendState::NotSent]);
-            // The other one leaves at once too, without waiting for the first.
-            r.key(Key::Right);
-            assert_eq!(r.shell.bench().focused_action(), Some(SERVER));
-            r.key(Key::Enter);
-            assert_eq!(r.host.bench_sent_to, [SendTarget::Discord, SendTarget::Server]);
-            assert_eq!(r.shell.bench().shown_sent(), [SendState::Requested; 2]);
-            r.host.bench_last.as_mut().unwrap().sent = [SendState::Requested, SendState::Sent];
+            assert_eq!(r.host.bench_sends, 1, "a request on the way is not repeated");
+            assert_eq!(r.shell.bench().shown_sent(), SendState::Requested);
+            r.host.bench_last.as_mut().unwrap().sent = SendState::Sent;
             r.advance(SEND_POLL_SECONDS + 0.2);
-            assert_eq!(r.shell.bench().shown_sent(), [SendState::Requested, SendState::Sent]);
-            r.host.bench_last.as_mut().unwrap().sent = [SendState::Sent; 2];
-            r.advance(SEND_POLL_SECONDS + 0.2);
-            assert_eq!(r.shell.bench().shown_sent(), [SendState::Sent; 2]);
+            assert_eq!(r.shell.bench().shown_sent(), SendState::Sent);
             r.key(Key::Enter);
-            assert_eq!(r.host.bench_sends, 2, "a run sent is not sent again");
+            assert_eq!(r.host.bench_sends, 1, "a run sent is not sent again");
             assert_eq!(r.shell.screen(), Screen::BenchResults);
         }
 
@@ -5683,16 +5668,16 @@ mod tests {
             r.host.refuse_send = true;
             r.key(Key::Down);
             r.key(Key::Enter);
-            assert_eq!((r.host.bench_sends, r.shell.bench().shown_sent()[0]), (0, SendState::Failed));
+            assert_eq!((r.host.bench_sends, r.shell.bench().shown_sent()), (0, SendState::Failed));
             r.host.refuse_send = false;
             r.key(Key::Enter);
-            assert_eq!((r.host.bench_sends, r.shell.bench().shown_sent()[0]), (1, SendState::Requested));
+            assert_eq!((r.host.bench_sends, r.shell.bench().shown_sent()), (1, SendState::Requested));
             // The engine's own refusal, then a retry on top of it.
-            r.host.bench_last.as_mut().unwrap().sent[0] = SendState::Failed;
+            r.host.bench_last.as_mut().unwrap().sent = SendState::Failed;
             r.advance(SEND_POLL_SECONDS + 0.2);
-            assert_eq!(r.shell.bench().shown_sent()[0], SendState::Failed);
+            assert_eq!(r.shell.bench().shown_sent(), SendState::Failed);
             r.key(Key::Enter);
-            assert_eq!((r.host.bench_sends, r.shell.bench().shown_sent()[0]), (2, SendState::Requested));
+            assert_eq!((r.host.bench_sends, r.shell.bench().shown_sent()), (2, SendState::Requested));
         }
 
         #[test]
@@ -5703,7 +5688,7 @@ mod tests {
             r.advance(0.1);
             r.host.bench_snapshot = Some(sample_snapshot(BenchPhase::Done));
             r.advance(0.1);
-            assert_eq!(&*r.shell.bench().actions(), [ResultsAction::Apply, DISCORD, SERVER, ResultsAction::Back]);
+            assert_eq!(&*r.shell.bench().actions(), [ResultsAction::Apply, ResultsAction::Send, ResultsAction::Back]);
             r.build();
             let displayed = r.packet.stamp();
             let apply = r.hit_center(node::BENCH_APPLY, Some(Part::Button));
@@ -5720,7 +5705,7 @@ mod tests {
             r.advance(0.1);
             assert_eq!(r.shell.screen(), Screen::BenchResults);
             assert!(r.shell.bench().proposal().is_some() && !r.shell.bench().apply_available());
-            assert_eq!(&*r.shell.bench().actions(), [DISCORD, SERVER, ResultsAction::Back]);
+            assert_eq!(&*r.shell.bench().actions(), [ResultsAction::Send, ResultsAction::Back]);
         }
 
         #[test]
@@ -5732,11 +5717,7 @@ mod tests {
             let displayed = r.packet.stamp();
             let send = r.hit_center(node::BENCH_SEND, Some(Part::Button));
             r.click(send, displayed);
-            r.build();
-            let displayed = r.packet.stamp();
-            let server = r.hit_center(node::BENCH_SEND_SERVER, Some(Part::Button));
-            r.click(server, displayed);
-            assert_eq!((r.host.bench_sends, r.shell.bench().shown_sent()), (2, [SendState::Requested; 2]));
+            assert_eq!((r.host.bench_sends, r.shell.bench().shown_sent()), (1, SendState::Requested));
             r.build();
             let displayed = r.packet.stamp();
             let back = r.hit_center(node::BENCH_BACK, Some(Part::Button));
@@ -5763,7 +5744,7 @@ mod tests {
             // The summary is the short screen: no scene row; the details have them all.
             let has = |r: &Rig, n: u32| r.packet.hits().iter().any(|h| h.node == n);
             let summary = r.packet.quads().len();
-            assert!(has(&r, node::BENCH_SEND) && has(&r, node::BENCH_SEND_SERVER) && has(&r, node::BENCH_BACK));
+            assert!(has(&r, node::BENCH_SEND) && has(&r, node::BENCH_BACK));
             assert!(!has(&r, node::BENCH_SCENE_BASE));
             let displayed = r.packet.stamp();
             let more = r.hit_center(node::BENCH_DETAILS, Some(Part::Button));

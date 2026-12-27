@@ -598,10 +598,14 @@ fn api_headers_for(url: &str) -> &'static [(&'static str, &'static str)] {
 }
 
 fn zip_asset_priority(lower_name: &str) -> u8 {
-    if lower_name.contains("pdb") || lower_name.contains("symbols") {
+    if ["pdb", "symbols", "source"]
+        .iter()
+        .any(|word| lower_name.contains(word))
+    {
         return 0;
     }
-    if lower_name.starts_with("larpmorebetter") || lower_name.starts_with("larp-more-better") {
+    if lower_name.starts_with("7th-") && lower_name.contains("windows")
+        || lower_name.starts_with("larpmorebetter") || lower_name.starts_with("larp-more-better") {
         3
     } else if lower_name.starts_with("lmb") {
         2
@@ -1103,14 +1107,14 @@ pub(crate) fn is_hosted_game_exe(name: &std::ffi::OsStr) -> bool {
 }
 
 fn is_update_game_exe(name: &std::ffi::OsStr) -> bool {
-    name.eq_ignore_ascii_case(crate::native_setup::LEGACY.exe) || is_hosted_game_exe(name)
+    name.eq_ignore_ascii_case(crate::native_setup::LEGACY.exe) || name.eq_ignore_ascii_case("7th.exe") || is_hosted_game_exe(name)
 }
 
 fn ensure_game_process_idle(
     name: &std::ffi::OsStr,
     first_arg: Option<&std::ffi::OsStr>,
 ) -> Result<()> {
-    let read_only_query = is_hosted_game_exe(name)
+    let read_only_query = (is_hosted_game_exe(name) || name.eq_ignore_ascii_case("7th.exe"))
         && first_arg.is_some_and(|arg| arg == "nv-profile" || arg == "cpu-variant");
     ensure!(
         !is_update_game_exe(name) || read_only_query,
@@ -2902,8 +2906,11 @@ pub fn finish_after_exit(root: &Path, parent: u32) -> Result<()> {
     let _setup = lock_native_setup_for_update(root)?;
     ensure_game_and_setup_marker_idle(root)?;
     finish_pending(root)?;
-    let launcher = root.join("larp-launcher.exe");
-    if launcher.is_file() {
+    if let Some(launcher) = ["7th-launcher.exe", "larp-launcher.exe"]
+        .map(|name| root.join(name))
+        .into_iter()
+        .find(|path| path.is_file())
+    {
         let _ = relaunch_launcher(&launcher);
     }
     Ok(())
@@ -3235,6 +3242,9 @@ mod tests {
             ensure_game_process_idle(OsStr::new("larp.exe"), Some(OsStr::new("cpu-variant")))
                 .is_ok()
         );
+        assert!(ensure_game_process_idle(OsStr::new("7th.exe"), None).is_err());
+        assert!(ensure_game_process_idle(OsStr::new("7th.exe"), Some(OsStr::new("cpu-variant"))).is_ok());
+        assert!(ensure_game_process_idle(OsStr::new("7th-launcher.exe"), None).is_ok());
         assert!(ensure_game_process_idle(OsStr::new("larp-launcher.exe"), None).is_ok());
         assert!(ensure_game_process_idle(OsStr::new("larp_launcher.exe"), None).is_ok());
         for tool in [

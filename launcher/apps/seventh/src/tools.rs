@@ -67,7 +67,7 @@ impl View {
         self.snapshots_loaded = true;
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, root: &Path, game_dir: Option<&Path>) -> Event {
+    pub fn ui(&mut self, ui: &mut egui::Ui, root: &Path, game_dir: Option<&Path>, update: &mut crate::update::View) -> Event {
         let mut event = Event::None;
         if !self.snapshots_loaded {
             self.reload_snapshots(root);
@@ -80,6 +80,8 @@ impl View {
         }
         theme::header(ui, ph::WRENCH, "Outils", "Dossiers, rapport de logs et historique des réglages.");
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            update.card(ui, root);
+            ui.add_space(12.0);
             theme::card().show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(theme::icon(ph::FOLDER_OPEN, 22.0, theme::ACCENT));

@@ -12,7 +12,7 @@ use crate::prewarm::{PrewarmLook, PrewarmReport};
 use larp_bench::ui::{
     ChangeView, ProposalView,
     BenchPhase, BenchSnapshot, Bound, Cause, Health, Mark, MarkKind, Memory,
-    Phases, RunSummary, SceneSummary, SendState, SendTarget, TRACE_POINTS, Text,
+    Phases, RunSummary, SceneSummary, SendState, TRACE_POINTS, Text,
 };
 use crate::input::{InputEvent, InputKind, Key, PadButton, PadFamily, WHEEL_DOWN_VK, WHEEL_UP_VK};
 use crate::line::Line;
@@ -96,7 +96,6 @@ pub struct RecordingHost {
     pub refuse_bench: bool,
     /// Send requests the shell made, and whether the host refuses them.
     pub bench_sends: usize,
-    pub bench_sent_to: Vec<SendTarget>,
     pub refuse_send: bool,
 }
 
@@ -357,15 +356,14 @@ impl OverlayHost for RecordingHost {
         self.bench_last.clone()
     }
 
-    fn bench_can_send(&self) -> [bool; 2] {
-        [true; 2]
+    fn bench_can_send(&self) -> bool {
+        true
     }
 
-    fn bench_request_send(&mut self, target: SendTarget) -> Result<(), HostError> {
+    fn bench_request_send(&mut self) -> Result<(), HostError> {
         if self.refuse_send || self.bench_last.is_none() {
             return Err(HostError::Unavailable);
         }
-        self.bench_sent_to.push(target);
         self.bench_sends += 1;
         Ok(())
     }
@@ -522,7 +520,7 @@ pub fn sample_run(id: &str, good: bool) -> Box<RunSummary> {
     run.memory = sample_memory(9_421, 614);
     run.pipelines_missing = scenes.iter().map(|s| s.pipelines_missing).sum();
     run.folder = Text::format(format_args!("C:\\Users\\joueur\\Documents\\7th\\benchmarks\\{id}"));
-    run.sent = [SendState::NotSent; 2];
+    run.sent = SendState::NotSent;
     Box::new(run)
 }
 
@@ -1068,7 +1066,7 @@ pub fn states(spec: OutputSpec) -> Result<Vec<(&'static str, OverlayShell)>, Pac
     d.wait(0.3);
     out.push((NAMES[9], d.shell.clone()));
 
-    // Back on the summary, Enter on `Envoyer sur Discord`: shot 13, kept for the end.
+    // Back on the summary, Enter on `Envoyer à notre serveur`: shot 13, kept for the end.
     d.key(Key::Tab);
     while d.shell.bench().focused_action().is_none() {
         d.key(Key::Down);
@@ -1163,8 +1161,8 @@ mod tests {
         assert_eq!((details.scene, details.mark, details.details), (1, 1, true));
         let send = &s[12].1;
         assert_eq!(send.screen(), Screen::BenchResults);
-        assert_eq!(send.bench().focused_action(), Some(crate::bench::ResultsAction::Send(SendTarget::Discord)));
-        assert_eq!(send.bench().shown_sent(), [SendState::Requested, SendState::NotSent]);
+        assert_eq!(send.bench().focused_action(), Some(crate::bench::ResultsAction::Send));
+        assert_eq!(send.bench().shown_sent(), SendState::Requested);
         assert!(send.bench().is_last());
         assert!(!send.bench().shown.as_ref().unwrap().folder.is_empty());
         let proposal = &s[13].1;

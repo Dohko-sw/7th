@@ -34,6 +34,10 @@ pub const REACHED: f32 = 0.97;
 pub const LOW_HOLD: f32 = 0.6;
 /// Headroom over the target from which one quality step is given back.
 pub const RELAX_HEADROOM: f32 = 1.2;
+/// From this share of a frame cap the measured rate is the cap's, not the
+/// machine's: slower passages pull the average under the cap (35,8 FPS
+/// measured under 40 on the reference, 38,9 without a cap).
+pub const CAP_HOLD: f32 = 0.85;
 /// Frames shown per real frame and per unit of multiplier: 2x shows 1,9
 /// frames per real one, the rest is pacing loss.
 pub const FG_SHOWN_EFFICIENCY: f32 = 0.95;
@@ -813,7 +817,8 @@ pub fn propose(run: &Run, goal: Goal, iteration: u8) -> Proposal {
     let shown = run.shown_fps();
     let measured = shown.unwrap_or(real);
     let low_1 = if real > 0.0 { run.overall.low_1 * measured / real } else { 0.0 };
-    let bound = run.phases.bound;
+    let held = run.held_by_cap();
+    let bound = if held.is_some() { Bound::Unknown } else { run.phases.bound };
     let fluid = fluidity_base(run);
     let applied = run.applied.as_slice();
     let applied_cost: i32 = applied
@@ -941,8 +946,22 @@ pub fn propose(run: &Run, goal: Goal, iteration: u8) -> Proposal {
     }
 
     // Not reached: walk the ladders down, best gain per quality point first.
-    let cap_hold = cap.is_some_and(|c| f32::from(c) < target && real > 0.0 && (real - f32::from(c)).abs() <= f32::from(c) * 0.05);
-    let mut model = Model::from_run(run, &current, cap_hold);
+    // Under a cap nothing says what the machine can do, so no other setting is
+    // judged on this run: the cap goes first and the next run measures.
+    if let Some(c) = held.filter(|_| !locked(CAP_KEY)) {
+        if applied_direction(applied, CAP_KEY).is_some() || applied.iter().any(|a| a.key == CAP_KEY) {
+            let text = format!("{limit_fr} Des passages plus lourds tirent la moyenne sous la cible de {} FPS : les réglages sont conservés.", goal.target_fps);
+            out.verdict = Verdict::Unreachable;
+            return finish(out, applied_cost, fg_on_now, cap_at_target, text);
+        }
+        // A target the row does not offer takes the next cap above it.
+        let to = if f32::from(c) < target { CAP_TOKENS.iter().copied().find(|&t| t >= goal.target_fps).unwrap_or(0) } else { 0 };
+        out.changes.push(Change::new(CAP_KEY, CAP_LABEL_FR, &c.to_string(), &to.to_string(), "la limite actuelle cache ce que le PC peut faire"));
+        out.verdict = Verdict::Proposed;
+        let text = format!("{limit_fr} Changez-la d'abord : le benchmark suivant mesurera la vraie marge avant de toucher à la qualité.");
+        return finish(out, applied_cost, fg_on_now, false, text);
+    }
+    let mut model = Model::from_run(run, &current, held.is_some());
     let mut slots: Vec<Slot> = LADDERS
         .iter()
         .filter(|l| !locked(l.key) && applied_direction(applied, l.key) != Some(Ordering::Greater))
@@ -953,20 +972,6 @@ pub fn propose(run: &Run, goal: Goal, iteration: u8) -> Proposal {
     }
     let mfg = multi_frame_gen(&run.hardware.gpu);
     let mut cost = 0_i32;
-    let mut cap_change: Option<Change> = None;
-    if cap_hold {
-        if let Some(c) = cap.filter(|_| !locked(CAP_KEY)) {
-            // A target the row does not offer takes the next cap above it.
-            let to = CAP_TOKENS.iter().copied().find(|&t| t >= goal.target_fps).unwrap_or(0);
-            cap_change = Some(Change::new(
-                CAP_KEY,
-                CAP_LABEL_FR,
-                &c.to_string(),
-                &to.to_string(),
-                "la limite actuelle tenait le rythme sous la cible",
-            ));
-        }
-    }
     while model.shown_fps() < target {
         let before = model.shown_fps();
         let mut best: Option<(usize, f32, f32)> = None;
@@ -1024,11 +1029,7 @@ pub fn propose(run: &Run, goal: Goal, iteration: u8) -> Proposal {
     out.predicted_fps = model.shown_fps();
     out.predicted_real_fps = model.real_fps();
     // Hygiene: the cap at the target and Reflex, when something changes.
-    let lifted_cap = cap_change.is_some();
-    if let Some(c) = cap_change {
-        out.changes.insert(0, c);
-    }
-    let cap_after = if reached && cap_offered && !cap_at_target && !lifted_cap {
+    let cap_after = if reached && cap_offered && !cap_at_target {
         let from = cap.map(|c| c.to_string()).unwrap_or_else(|| "0".to_owned());
         out.changes.push(Change::new(
             CAP_KEY,
@@ -1039,7 +1040,7 @@ pub fn propose(run: &Run, goal: Goal, iteration: u8) -> Proposal {
         ));
         true
     } else {
-        cap_at_target || lifted_cap
+        cap_at_target
     };
     if !out.changes.is_empty() && !locked(REFLEX_KEY) && current.get(REFLEX_KEY).is_some_and(|t| t == "off") {
         out.changes.push(Change::new(
@@ -1123,6 +1124,9 @@ fn change_labels_fr(changes: &[Change]) -> String {
 fn limit_sentence_fr(run: &Run, measured: f32, bound: Bound) -> String {
     let p = &run.phases;
     let shown = if run.shown_fps().is_some() { " affichés" } else { "" };
+    if let Some(cap) = run.held_by_cap() {
+        return format!("La limite de {cap} FPS tient le rythme ({} FPS{shown}) : ce benchmark ne montre pas ce que le PC peut faire sans elle.", fr(measured, 1));
+    }
     match bound {
         Bound::Cpu => format!(
             "Le processeur limite ({} ms par image contre {} ms pour la carte graphique) : {} FPS{shown}.",
@@ -1404,6 +1408,33 @@ mod tests {
         assert_eq!(p.changes[0].key, CAP_KEY, "{p:#?}");
         assert_eq!((p.changes[0].from.as_str(), p.changes[0].to.as_str()), ("30", "40"));
         assert_eq!(p.changes.iter().filter(|c| c.key == CAP_KEY).count(), 1);
+    }
+
+    /// The run of 27/12 on the reference: 37,5 FPS under a 40 cap, whose wait
+    /// the CPU time held (25,6 ms). It blamed the CPU and offered frame generation.
+    #[test]
+    fn a_capped_run_blames_nobody_and_only_moves_the_cap() {
+        for (fps, cpu, target) in [(37.5, 25.6, 40), (35.8, 26.9, 40), (37.5, 25.6, 60)] {
+            let mut run = run_at(fps, cpu, 18.0, "NVIDIA GeForce RTX 5070 Ti");
+            assert_eq!(run.phases.bound, Bound::Cpu);
+            run.preset.cap_fps = "40 FPS".into();
+            run.finish();
+            assert_eq!((run.phases.bound, run.scenes[0].phases.bound), (Bound::Unknown, Bound::Unknown));
+            assert!(!run.advice.contains("processeur limite"), "{}", run.advice);
+            let p = propose(&run, Goal::new(target), 1);
+            assert_eq!(p.changes.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(), [CAP_KEY], "{p:#?}");
+            assert_eq!(p.changes[0].to, if target == 40 { "0" } else { "60" });
+            assert!(p.text_fr.contains("La limite de 40 FPS") && !p.text_fr.contains("processeur"), "{}", p.text_fr);
+            // A cap this session put there is not moved back and forth.
+            run.applied = vec![Change::new(CAP_KEY, CAP_LABEL_FR, "0", "40", CAP_REASON_FR)];
+            let p = propose(&run, Goal::new(target), 2);
+            assert!(p.changes.is_empty() && !p.may_continue(), "{p:#?}");
+        }
+        // Far under the cap, the machine is what limits.
+        let mut run = run_at(34.2, 28.4, 20.2, "NVIDIA GeForce RTX 5070 Ti");
+        run.preset.cap_fps = "60 FPS".into();
+        run.finish();
+        assert_eq!(run.phases.bound, Bound::Cpu);
     }
 
     #[test]

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::real::{Count, join};
 use crate::stats::{hitches, microstutters, p99};
-use crate::ui::{Bound, Cause, Health, Memory, Phases, SendState, SendTarget};
+use crate::ui::{Bound, Cause, Health, Memory, Phases, SendState};
 
 pub const SCHEMA: u32 = 1;
 
@@ -407,6 +407,11 @@ impl Run {
             stream_ms: weighted(|s| s.phases.stream_ms),
             bound: bound_of(cpu, (gpu > 0.0).then_some(gpu)),
         };
+        // Under a frame cap the CPU time holds the limiter's wait: it says nothing about the CPU.
+        let held = self.held_by_cap().is_some();
+        if held {
+            self.phases.bound = Bound::Unknown;
+        }
         let first = |part: fn(&Memory) -> u32| scenes.iter().map(|s| part(&s.memory)).find(|&v| v > 0).unwrap_or(0);
         let last = |part: fn(&Memory) -> u32| scenes.iter().rev().map(|s| part(&s.memory)).find(|&v| v > 0).unwrap_or(0);
         let peak = |part: fn(&Memory) -> u32| scenes.iter().map(|s| part(&s.memory)).max().unwrap_or(0);
@@ -426,6 +431,19 @@ impl Run {
         self.gpu_p99_ms = p99(&known(|s| &s.gpu_ms));
         self.pipelines_missing = scenes.iter().map(|s| s.pipelines_missing).sum();
         self.draws_avg = weighted(|s| s.draws_avg);
+        if held {
+            for scene in &mut self.scenes {
+                scene.phases.bound = Bound::Unknown;
+            }
+        }
+    }
+
+    /// The frame cap when it, not the machine, set the measured rate: the
+    /// average sits at most [`crate::tune::CAP_HOLD`] under it, which is what
+    /// the frames slower than the cap cost it.
+    pub fn held_by_cap(&self) -> Option<u16> {
+        let shown = self.shown_fps().unwrap_or(0.0).max(self.overall.fps);
+        crate::tune::Current::from_run(self).cap().filter(|&c| shown >= f32::from(c) * crate::tune::CAP_HOLD)
     }
 
     pub fn presents(&self) -> usize {
@@ -491,15 +509,24 @@ pub const MASKED: &str = "<masqué>";
 
 /// The `LARP_*` variables of `vars`, sorted by name; a value whose name
 /// contains `TOKEN`, `SECRET`, `KEY`, `PASSWORD` or `WEBHOOK` is replaced
-/// with [`MASKED`], so that `LARP_ONLINE_TOKEN` never reaches a file.
+/// with [`MASKED`], so that `LARP_ONLINE_TOKEN` never reaches a file; so is a
+/// folder of the PC, which names the Windows account.
 pub fn larp_env(vars: impl Iterator<Item = (String, String)>) -> BTreeMap<String, String> {
     vars.filter(|(k, _)| k.starts_with("LARP_"))
         .map(|(k, v)| {
             let upper = k.to_ascii_uppercase();
             let secret = ["TOKEN", "SECRET", "KEY", "PASSWORD", "WEBHOOK"].iter().any(|w| upper.contains(w));
-            (k, if secret { MASKED.to_owned() } else { v })
+            (k, if secret || names_a_folder(&v) { MASKED.to_owned() } else { v })
         })
         .collect()
+}
+
+/// `C:\...`, `C:/...` or `\\server\...`, anywhere in the value; not `http://`.
+fn names_a_folder(value: &str) -> bool {
+    let b = value.as_bytes();
+    let drive = |i: usize| b[i].is_ascii_alphabetic() && (i == 0 || !b[i - 1].is_ascii_alphanumeric());
+    value.contains("\\\\")
+        || b.windows(3).enumerate().any(|(i, w)| w[1] == b':' && matches!(w[2], b'\\' | b'/') && drive(i))
 }
 
 /// The first line of `frames.csv`. Columns are only ever appended.
@@ -583,18 +610,6 @@ impl Store {
         Ok(folder)
     }
 
-    /// Whether the run's report was handed to the launcher for Discord, from
-    /// the marker files in its folder (section 8).
-    pub fn send_state(&self, id: &str) -> SendState {
-        send_state_in(&self.folder(id))
-    }
-
-    /// Asks the launcher to send the run to Discord: writes the request
-    /// marker (section 8). Fails when the run has no `run.json`.
-    pub fn request_send(&self, id: &str) -> std::io::Result<()> {
-        request_send_in(&self.folder(id))
-    }
-
     /// Newest first. Leaves out runs that can't be read or have another schema.
     pub fn latest(&self, limit: usize) -> Vec<Run> {
         let Ok(entries) = std::fs::read_dir(&self.0) else {
@@ -607,63 +622,20 @@ impl Store {
     }
 }
 
-/// The game asks the launcher to send a run: an empty file in the run's folder.
-pub const SEND_REQUEST_MARKER: &str = "envoi-discord.demande";
-/// The launcher sent the run (it deletes the request marker).
-pub const SEND_DONE_MARKER: &str = "envoi-discord.envoye";
-/// The launcher could not send the run: no webhook, or the webhook refused.
-pub const SEND_FAILED_MARKER: &str = "envoi-discord.refuse";
+/// In a run's folder once the server has it: when it went.
+pub const SEND_DONE_MARKER: &str = "envoi-serveur.envoye";
+/// The last send failed: the French reason.
+pub const SEND_FAILED_MARKER: &str = "envoi-serveur.refuse";
 
-/// The same two markers for the 7th server.
-pub const SERVER_DONE_MARKER: &str = "envoi-serveur.envoye";
-pub const SERVER_FAILED_MARKER: &str = "envoi-serveur.refuse";
-
-/// The `(sent, refused)` markers of a target.
-pub fn markers(target: SendTarget) -> (&'static str, &'static str) {
-    match target {
-        SendTarget::Discord => (SEND_DONE_MARKER, SEND_FAILED_MARKER),
-        SendTarget::Server => (SERVER_DONE_MARKER, SERVER_FAILED_MARKER),
-    }
-}
-
-/// The send states of a run folder, by `SendTarget`.
-pub fn send_states_in(folder: &Path) -> [SendState; 2] {
-    let server = if folder.join(SERVER_DONE_MARKER).is_file() {
-        SendState::Sent
-    } else if folder.join(SERVER_FAILED_MARKER).is_file() {
-        SendState::Failed
-    } else {
-        SendState::NotSent
-    };
-    [send_state_in(folder), server]
-}
-
-/// The send state a run folder's markers say: sent, then failed, then
-/// requested, else not sent.
+/// The send state a run folder's markers say.
 pub fn send_state_in(folder: &Path) -> SendState {
     if folder.join(SEND_DONE_MARKER).is_file() {
         SendState::Sent
     } else if folder.join(SEND_FAILED_MARKER).is_file() {
         SendState::Failed
-    } else if folder.join(SEND_REQUEST_MARKER).is_file() {
-        SendState::Requested
     } else {
         SendState::NotSent
     }
-}
-
-/// Writes the request marker atomically (a temporary file, then a rename),
-/// so the launcher never sees a half-written one. A failed marker from an
-/// earlier attempt is removed, so the request reads `Requested`.
-pub fn request_send_in(folder: &Path) -> std::io::Result<()> {
-    if !folder.join("run.json").is_file() {
-        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "run.json"));
-    }
-    let tmp = folder.join(format!("{SEND_REQUEST_MARKER}.tmp"));
-    std::fs::write(&tmp, b"")?;
-    std::fs::rename(&tmp, folder.join(SEND_REQUEST_MARKER))?;
-    let _ = std::fs::remove_file(folder.join(SEND_FAILED_MARKER));
-    Ok(())
 }
 
 /// A number with a French decimal comma.
@@ -895,14 +867,22 @@ mod tests {
             ("PATH", "C:\\x"),
             ("LARP_RR", "1"),
             ("LARP_ONLINE_TOKEN", "s3cret"),
-            ("LARP_DISCORD_WEBHOOK", "https://x"),
+            ("LARP_SOME_WEBHOOK", "https://x"),
             ("larp_lower", "kept"),
             ("LARP_API_KEY_FILE", "k"),
+            ("LARP_BENCH_UPLOAD", "http://192.0.2.1:7790"),
+            ("LARP_CACHE_DIR", "C:\\Users\\Ana\\cache"),
+            ("LARP_DATA_DIR", "0;d:/jeu/data"),
+            ("LARP_NET_DIR", "\\\\pc-ana\\jeu"),
         ];
         let env = larp_env(vars.iter().map(|(k, v)| (k.to_string(), v.to_string())));
-        assert_eq!(env.keys().map(String::as_str).collect::<Vec<_>>(), ["LARP_API_KEY_FILE", "LARP_DISCORD_WEBHOOK", "LARP_ONLINE_TOKEN", "LARP_RR"]);
+        assert_eq!(env.keys().map(String::as_str).collect::<Vec<_>>(), ["LARP_API_KEY_FILE", "LARP_BENCH_UPLOAD", "LARP_CACHE_DIR", "LARP_DATA_DIR", "LARP_NET_DIR", "LARP_ONLINE_TOKEN", "LARP_RR", "LARP_SOME_WEBHOOK"]);
+        for folder in ["LARP_CACHE_DIR", "LARP_DATA_DIR", "LARP_NET_DIR"] {
+            assert_eq!(env[folder], MASKED, "{folder}");
+        }
+        assert_eq!(env["LARP_BENCH_UPLOAD"], "http://192.0.2.1:7790");
         assert_eq!(env["LARP_ONLINE_TOKEN"], MASKED);
-        assert_eq!(env["LARP_DISCORD_WEBHOOK"], MASKED);
+        assert_eq!(env["LARP_SOME_WEBHOOK"], MASKED);
         assert_eq!(env["LARP_API_KEY_FILE"], MASKED);
         assert_eq!(env["LARP_RR"], "1");
         let mut run = a_run();
@@ -910,7 +890,7 @@ mod tests {
         let json = serde_json::to_string(&run).unwrap();
         assert!(!json.contains("s3cret") && json.contains("<masqué>"));
         let text = report_fr(&run, None);
-        assert!(text.contains("Variables LARP_ : 4\n  LARP_API_KEY_FILE=<masqué>\n"), "{text}");
+        assert!(text.contains("Variables LARP_ : 8\n  LARP_API_KEY_FILE=<masqué>\n"), "{text}");
         assert!(text.contains("  LARP_RR=1\n") && !text.contains("s3cret"));
         let empty: Run = serde_json::from_str(&serde_json::to_string(&a_run()).unwrap()).unwrap();
         assert!(empty.env.is_empty());
@@ -1122,38 +1102,6 @@ mod tests {
         let text = report_fr(&run, None);
         assert!(!text.contains("CPU 0,0 ms"), "no phase line without phases: {text}");
         assert!(!text.contains("Mémoire :"), "{text}");
-    }
-
-    #[test]
-    fn the_send_request_marker_is_written_atomically_and_the_markers_are_read() {
-        let dir = std::env::temp_dir().join(format!("larp-bench-send-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let store = Store::new(&dir);
-        let run = a_run();
-        assert!(store.request_send(&run.id).is_err(), "no run.json yet");
-        store.save(&run, "csv", "rapport").unwrap();
-        let folder = store.folder(&run.id);
-        assert_eq!(store.send_state(&run.id), SendState::NotSent);
-        store.request_send(&run.id).unwrap();
-        assert!(folder.join(SEND_REQUEST_MARKER).is_file());
-        assert!(!folder.join(format!("{SEND_REQUEST_MARKER}.tmp")).exists(), "the temporary file is renamed");
-        assert_eq!(store.send_state(&run.id), SendState::Requested);
-        // Asking twice is fine.
-        store.request_send(&run.id).unwrap();
-        assert_eq!(store.send_state(&run.id), SendState::Requested);
-        // The launcher refuses, then the player asks again, then it sends.
-        std::fs::remove_file(folder.join(SEND_REQUEST_MARKER)).unwrap();
-        std::fs::write(folder.join(SEND_FAILED_MARKER), b"").unwrap();
-        assert_eq!(store.send_state(&run.id), SendState::Failed);
-        store.request_send(&run.id).unwrap();
-        assert_eq!(store.send_state(&run.id), SendState::Requested, "a new request clears the refusal");
-        std::fs::remove_file(folder.join(SEND_REQUEST_MARKER)).unwrap();
-        std::fs::write(folder.join(SEND_DONE_MARKER), b"").unwrap();
-        assert_eq!(store.send_state(&run.id), SendState::Sent);
-        std::fs::write(folder.join(SEND_FAILED_MARKER), b"").unwrap();
-        assert_eq!(store.send_state(&run.id), SendState::Sent, "sent wins");
-        assert_eq!(send_state_in(&dir.join("nowhere")), SendState::NotSent);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

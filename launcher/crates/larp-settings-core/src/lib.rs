@@ -2,6 +2,9 @@
 
 #![forbid(unsafe_code)]
 
+/// The engine's own table, compiled from its one source file.
+#[path = "../../../../crates/larp-settings-core/src/controls.rs"]
+pub mod controls;
 pub mod lock;
 pub mod pipeline;
 pub mod presets;

@@ -3,7 +3,7 @@ use crate::bundle::BundleNotice;
 use crate::line::Line;
 use crate::settings::{SettingId, Settings, When};
 use crate::truth::PipelineBase;
-use larp_bench::ui::{BenchSnapshot, RunSummary, SendTarget};
+use larp_bench::ui::{BenchSnapshot, RunSummary};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum GamePauseState {
@@ -378,14 +378,14 @@ pub trait OverlayHost {
         None
     }
 
-    /// Where this PC can send a run, by `SendTarget`: a button each.
-    fn bench_can_send(&self) -> [bool; 2] {
-        [false; 2]
+    /// Whether this PC has a server to send runs to: no button without one.
+    fn bench_can_send(&self) -> bool {
+        false
     }
 
-    /// Sends the last run to `target` from the game; `RunSummary::sent` then follows it.
+    /// Sends the last run to the 7th server from the game; `RunSummary::sent` then follows it.
     /// The click in the game is the player's consent, nothing else is asked.
-    fn bench_request_send(&mut self, _target: SendTarget) -> Result<(), HostError> {
+    fn bench_request_send(&mut self, ) -> Result<(), HostError> {
         Err(HostError::Unsupported)
     }
 }

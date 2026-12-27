@@ -1,11 +1,11 @@
-# The native benchmark: camera flight, scoring, files, launcher, Discord
+# The native benchmark: camera flight, scoring, files, launcher, sending
 
 Design written 2026-12-27 for the 7th private build. Companion of
 `docs/ingame-ui-v3.md` (the screens). The aim: what the VItals mod does
 (`C:\Game\DEV\VItals-src`, MIT, by MistaOmega) built into the engine and the
 launcher, so that VItals and VISE are no longer needed to measure a build.
 Extended the same day with the per-frame phases, memory and pipeline
-figures (section 5.1), the 10-zone route and the Discord request from the
+figures (section 5.1), the 10-zone route and the send from the
 game (section 8): the benchmark is what we use to understand where a
 frame's time goes, so it has to say more than an FPS.
 
@@ -62,8 +62,6 @@ frame's time goes, so it has to say more than an FPS.
   stresses streaming the way driving does.
   `LARP_BENCH_ROUTE=<file>` keeps working as before (QA mode: no recording,
   no screens).
-- The webhook URL: `<install>\benchmarks\webhook.txt`, one line, written by
-  the launcher only, never logged, never zipped by `zip-logs`.
 
 ## 3. The crate `crates/larp-bench`
 
@@ -312,7 +310,8 @@ health, headline, advice, env: BTreeMap<String, String> }`.
 - `env`: the engine's `LARP_*` environment variables at `Done`, sorted by
   name, for A/B comparisons; a value whose name contains `TOKEN`, `SECRET`,
   `KEY`, `PASSWORD` or `WEBHOOK` is stored as `<masqué>` (`LARP_ONLINE_TOKEN`
-  never reaches a file). Absent from the JSON when empty.
+  never reaches a file), and so is a folder path, which would name the
+  Windows account. Absent from the JSON when empty.
 - `frames.csv` columns (`run::CSV_HEADER`, one row per real frame, an
   empty cell where nothing was measured; columns are only appended):
   `scene,frame,at_s,present_interval_ms,real_frame_ms,generated,cpu_ms,
@@ -376,16 +375,13 @@ New sidebar tab `Benchmark` (`ph::CHART_LINE`) in `launcher/apps/seventh`:
   chargez une partie, le benchmark part tout seul une fois dans le monde et
   dure environ 2 minutes.` Disabled while the game runs.
 - `Envoi des résultats` card: the name shown with the runs (`tester_name`),
-  and what a send answered. No address and no key in the interface.
+  if any. No address and no key in the interface.
 - The runs list (newest first) read from `benchmarks\*\run.json` through
   `larp_bench::run::Store`, refreshed when the folder changes: one card per
   run with the date, the headline (bad in `theme::BAD`), FPS, 1 % low, 0,1 %
   low, hitches, microstutters, a trace of the whole run (egui painter), the
-  engine / preset / hardware lines, and the buttons `Ouvrir le dossier`,
-  `Discord`, `Notre serveur` (each only when this PC can reach it).
-- A click on one of the two sends the run at once. No dialog, no switch: the
-  end of the run is offered in the game (section 8).
-- The message and its files: section 8.
+  engine / preset / hardware lines, whether the run was sent, and the button
+  `Ouvrir le dossier`. Nothing is sent from the launcher (section 8).
 
 ## 7. Tests and evidence
 
@@ -404,46 +400,37 @@ New sidebar tab `Benchmark` (`ph::CHART_LINE`) in `launcher/apps/seventh`:
 - `bench_route`: its existing tests stay; new tests for `start_runtime`
   refusing a second run and for the hooks firing at zone boundaries (the
   state machine is already tested without the game).
-- `larp_bench::send`: the upload protocol against a stub server, the direct
-  post, each target's way and markers. Launcher: a run is sent only on the
-  click, each target on its own.
+- `larp_bench::send`: the upload protocol against a stub server, the markers,
+  a refused key, no server.
 - Evidence for the user: one run on the installed build, its `rapport.txt`,
   and the launcher card shown on screen.
 
 ## 8. Sending a run
 
-Nothing leaves the machine without a click, and the click is all it takes:
-the results screen the game opens at the end of a run asks `Envoyer ce
-benchmark ?` above two buttons, `Envoyer sur Discord` and `Envoyer à notre
-serveur`. Either or both, in any order; the run leaves at once, nothing is
-asked again in the launcher. The launcher's run cards have the same two
-buttons for an older run. A target this PC cannot reach has no button. Both
-programs go through `larp_bench::send::Sender::send_run(folder, id, target)`:
+Nothing leaves the machine unless the player accepts at the end of the run:
+the results screen asks `Envoyer ce benchmark ?` above one button, `Envoyer à
+notre serveur`. The run leaves at once and nothing is asked again. There is no
+other way out, neither in the launcher nor for an older run, and no button on
+a PC without a server.
 
-1. **Our server** (`SendTarget::Server`), when this PC has one set
-   (`LARP_BENCH_UPLOAD`, `LARP_BENCH_KEY`): `POST
-   /bench/upload?machine=&run=&file=` for `run.json`, `frames.csv` and
-   `rapport.txt`, then `POST /bench/done` with `{"tester","build","discord":
-   false}`. The server keeps the run for the developers and posts nothing.
-   Plain HTTP; the key travels in `X-Bench-Key`.
-2. **Discord** (`SendTarget::Discord`): straight from this PC with the address
-   saved on it (`benchmarks\webhook.txt`, first line), over WinHTTP in the
-   game (`overlay/bench/discord.rs`) and `ureq` in the launcher; only
-   `https://` Discord hosts are accepted by the game. A PC without an address
-   but with a server uploads the run as above with `"discord": true`, and the
-   server posts the message with its own address; its answer says `sent`,
-   `skipped` or `failed`. A server asked without the field posts, as before.
+`larp_bench::send::Sender::send_run(folder, id)` uses the server and key the
+launcher passes (`LARP_BENCH_UPLOAD`, `LARP_BENCH_KEY`): `POST
+/bench/upload?machine=&run=&file=` for `run.json`, `frames.csv` and
+`rapport.txt`, then `POST /bench/done` with `{"tester","build"}`. The server
+keeps the run for the developers and passes it to nobody. Plain HTTP; the key
+travels in `X-Bench-Key`.
 
 The machine id is 12 hex digits hashed from the PC name and the GPU. The key
-and the Discord address never reach a log, an error, a marker, a bug report
-or a screen; `run.json` masks every variable named like a secret.
+never reaches a log, an error, a marker, a bug report or a screen; `run.json`
+masks every variable named like a secret.
 
-The run's folder keeps each outcome: `envoi-discord.envoye` (`2026-12-27
-10:12:34 UTC · serveur host` or `· direct`) or `envoi-discord.refuse` (the
-French reason), and `envoi-serveur.envoye` or `envoi-serveur.refuse` the same
-way. `RunSummary.sent`, one state per target, reads them back, and
-`Requested` while a send is in flight. A run the server kept but Discord did not get is not
-called sent.
+A public release carries a second key, which anyone can read in the download.
+The server limits it (the online design notes (not published)): it only adds whole benchmarks, 12 a
+day from one address, reads nothing and changes nothing already received.
+
+The run's folder keeps the outcome: `envoi-serveur.envoye` (`2026-12-27
+10:12:34 UTC`) or `envoi-serveur.refuse` (the French reason).
+`RunSummary.sent` reads it back, and `Requested` while the send is in flight.
 
 a private script copies the runs the server keeps to a local folder,
 with the read key (the online design notes (not published)).
@@ -464,6 +451,9 @@ A run with a target ends with `Run.proposal`, from `larp_bench::tune::propose`:
 - `scores`: quality (100 minus the cost of every step taken in the session),
   performance (predicted rate over the target), fluidity (1 % low,
   micro-stutters, frame generation, cap);
+- under a frame cap that held the rate (at least 85 % of it) the CPU time
+  contains the limiter's wait, so the run says nothing about the PC: only the
+  cap is proposed, and neither side is blamed;
 - a row the menu cannot change on this PC (`Run.locked`) is never proposed;
 - a target out of reach is said to be out of reach.
 

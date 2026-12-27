@@ -1,8 +1,7 @@
 //! The Benchmark screen (`docs/benchmark.md`, section 6): start a run, the
 //! runs found under `benchmarks\<id>\run.json` with their traces and the
-//! settings they propose, and the sends to Discord and to the 7th server
-//! (`larp_bench::send`, the same as the game's). Nothing leaves the machine
-//! without a click, and the click is all it takes.
+//! settings they propose. Nothing is sent from here: the game asks at the end
+//! of a run, and the cards only say what became of it.
 use crate::theme;
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, RichText, Sense, Stroke};
 use egui_phosphor::regular as ph;
@@ -11,10 +10,9 @@ use larp_bench::{
         Details, Extra, bound_tag, bound_word, date_label, engine_line, fr, go, join, pc_line,
         preset_line,
     },
-    run::Run,
-    send::{self, PostError, Sender},
+    run::{Run, SEND_DONE_MARKER, SEND_FAILED_MARKER},
     tune::{Goal, MAX_ITERATIONS, Proposal, TARGETS, Verdict, token_fr},
-    ui::{Bound, Health, SendTarget},
+    ui::{Bound, Health},
 };
 use larp_launcher::launch::{BENCH_TARGET_KEY, BENCH_TESTER_KEY, BenchSend, bench_target};
 use larp_settings::lmb_config::LmbConfig;
@@ -22,15 +20,12 @@ use larp_settings_core::toml::LmbDoc;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, mpsc},
     time::{Duration, Instant, SystemTime},
 };
 
 pub const DIR: &str = "benchmarks";
-const WEBHOOK_FILE: &str = "webhook.txt";
 const SECTION: &str = "launcher";
 const POLL: Duration = Duration::from_secs(2);
-const TIMEOUT: Duration = Duration::from_secs(20);
 
 // ---- files -------------------------------------------------------------------------------------
 
@@ -39,31 +34,20 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 pub enum Marker {
     #[default]
     None,
-    /// Sent: the UTC time and the way.
+    /// Sent: the UTC time.
     Sent(String),
     /// Not sent, for this French reason.
     Refused(String),
 }
 
-/// The marker of each target, by `SendTarget`: the first line of a sent one says when and
-/// which way the run went out, a refused one is the French reason it did not.
-pub fn markers_of(dir: &Path) -> [Marker; 2] {
-    SendTarget::ALL.map(|target| {
-        let (sent, refused) = larp_bench::run::markers(target);
-        if dir.join(sent).is_file() {
-            Marker::Sent(read_line(&dir.join(sent)))
-        } else if dir.join(refused).is_file() {
-            Marker::Refused(read_line(&dir.join(refused)))
-        } else {
-            Marker::None
-        }
-    })
-}
-
-fn target_name(target: SendTarget) -> &'static str {
-    match target {
-        SendTarget::Discord => "Discord",
-        SendTarget::Server => "notre serveur",
+/// The first line of a run's sent marker says when it went, of the refused one why it did not.
+pub fn marker_of(dir: &Path) -> Marker {
+    if dir.join(SEND_DONE_MARKER).is_file() {
+        Marker::Sent(read_line(&dir.join(SEND_DONE_MARKER)))
+    } else if dir.join(SEND_FAILED_MARKER).is_file() {
+        Marker::Refused(read_line(&dir.join(SEND_FAILED_MARKER)))
+    } else {
+        Marker::None
     }
 }
 
@@ -76,7 +60,7 @@ pub struct Loaded {
     /// Where each scene begins in `trace`, with its name.
     pub scene_starts: Vec<(usize, String)>,
     pub details: Details,
-    pub markers: [Marker; 2],
+    pub marker: Marker,
 }
 
 impl Loaded {
@@ -87,14 +71,14 @@ impl Loaded {
             scene_starts.push((trace.len(), scene.name.clone()));
             trace.extend_from_slice(&scene.frames);
         }
-        let markers = markers_of(&dir);
+        let marker = marker_of(&dir);
         Self {
             run,
             dir,
             trace,
             scene_starts,
             details,
-            markers,
+            marker,
         }
     }
 
@@ -127,7 +111,7 @@ pub fn load_runs(root: &Path) -> Vec<Loaded> {
 /// What changes when a run appears or the game asks for a send: the run
 /// folders, their `run.json` modification times and which request files
 /// are there. Cheap enough to take every two seconds.
-type Signature = Vec<(String, Option<SystemTime>, [Marker; 2])>;
+type Signature = Vec<(String, Option<SystemTime>, Marker)>;
 
 fn signature(root: &Path) -> Signature {
     let mut out = Vec::new();
@@ -138,7 +122,7 @@ fn signature(root: &Path) -> Signature {
                 .and_then(|m| m.modified())
                 .ok();
             if mtime.is_some() {
-                out.push((name, mtime, markers_of(&entry.path())));
+                out.push((name, mtime, marker_of(&entry.path())));
             }
         }
     }
@@ -153,38 +137,6 @@ fn read_line(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-// ---- HTTP --------------------------------------------------------------------------------------
-
-fn looks_like_webhook(url: &str) -> bool {
-    let url = url.trim();
-    url.starts_with("https://") && url.contains("/api/webhooks/")
-}
-
-fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .timeout_global(Some(TIMEOUT))
-        .http_status_as_error(false)
-        .user_agent("7th-launcher")
-        .build()
-        .new_agent()
-}
-
-/// POST to the Discord address; `Ok` on any 2xx. The error never carries the address.
-fn post(url: &str, boundary: &str, body: &[u8]) -> Result<(), PostError> {
-    if !looks_like_webhook(url) {
-        return Err(PostError::Unreachable);
-    }
-    let response = agent()
-        .post(url.trim())
-        .header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
-        .send(body)
-        .map_err(|_| PostError::Unreachable)?;
-    match response.status().as_u16() {
-        200..=299 => Ok(()),
-        status => Err(PostError::Status(status)),
-    }
-}
-
 // ---- the screen --------------------------------------------------------------------------------
 
 pub enum Event {
@@ -195,27 +147,16 @@ pub enum Event {
     Touched,
 }
 
-/// `(what to send with, run folder, run id, where to) -> the way it went, or why not`:
-/// [`Sender::send_run`], or a stub in tests.
-type SendRun = Arc<dyn Fn(&Sender, &Path, &str, SendTarget) -> Result<String, String> + Send + Sync>;
-/// The run being sent, where to, and the thread's answer.
-type Job = (String, SendTarget, mpsc::Receiver<Result<String, String>>);
-
 pub struct View {
     loaded: bool,
     runs: Vec<Loaded>,
     last_signature: Signature,
     next_poll: Instant,
-    webhook: String,
     /// The 7th server and the tester's name, from `lmb.toml`.
     server: BenchSend,
-    /// The sends on the way, one at most per target.
-    jobs: Vec<Job>,
-    notice: Option<String>,
     error: Option<String>,
     /// The run ids picked for the side-by-side, at most two.
     compare: Vec<String>,
-    sender: SendRun,
 }
 
 impl Default for View {
@@ -225,58 +166,23 @@ impl Default for View {
             runs: Vec::new(),
             last_signature: Vec::new(),
             next_poll: Instant::now(),
-            webhook: String::new(),
             server: BenchSend::default(),
-            jobs: Vec::new(),
-            notice: None,
             error: None,
             compare: Vec::new(),
-            sender: Arc::new(|sender, dir, id, target| sender.send_run(dir, id, target)),
         }
     }
 }
 
 impl View {
-    fn dir(root: &Path) -> PathBuf {
-        root.join(DIR)
-    }
-
     fn load(&mut self, root: &Path) {
-        self.webhook = read_line(&Self::dir(root).join(WEBHOOK_FILE));
         self.last_signature = signature(root);
         self.runs = load_runs(root);
         self.loaded = true;
     }
 
-    /// What a send of this PC works with.
-    fn run_sender(&self) -> Sender {
-        let url = self.webhook.clone();
-        let direct = looks_like_webhook(&url)
-            .then(|| -> send::Direct { Box::new(move |boundary, body| post(&url, boundary, body)) });
-        Sender {
-            url: self.server.url.clone(),
-            key: self.server.key.clone(),
-            tester: self.server.tester.clone(),
-            build: String::new(),
-            hostname: send::hostname(),
-            direct,
-        }
-    }
-
-    /// Where a run can go from this PC, by `SendTarget`.
-    fn can_send(&self) -> [bool; 2] {
-        let sender = self.run_sender();
-        SendTarget::ALL.map(|target| sender.reaches(target))
-    }
-
-    fn sending(&self, target: SendTarget) -> bool {
-        self.jobs.iter().any(|(_, to, _)| *to == target)
-    }
-
     /// Called every frame whatever the tab: watches the folder.
     pub fn tick(&mut self, root: &Path, doc: &LmbDoc) {
         self.server = BenchSend::read(doc);
-        self.poll_jobs();
         if !self.loaded {
             self.load(root);
             self.next_poll = Instant::now() + POLL;
@@ -293,62 +199,9 @@ impl View {
         }
     }
 
-    /// How long the app may sleep before the next `tick` has work: the
-    /// poll interval, shorter while a send runs.
+    /// How long the app may sleep before the next `tick` has work.
     pub fn wakeup(&self) -> Duration {
-        if !self.jobs.is_empty() {
-            Duration::from_millis(200)
-        } else {
-            self.next_poll
-                .saturating_duration_since(Instant::now())
-                .clamp(Duration::from_millis(50), POLL)
-        }
-    }
-
-    /// Takes the answers that are in; the markers are already in the folders.
-    fn poll_jobs(&mut self) {
-        let mut waiting = Vec::new();
-        for (id, target, rx) in std::mem::take(&mut self.jobs) {
-            let result = match rx.try_recv() {
-                Ok(result) => result,
-                Err(mpsc::TryRecvError::Disconnected) => Err("Envoi interrompu".into()),
-                Err(mpsc::TryRecvError::Empty) => {
-                    waiting.push((id, target, rx));
-                    continue;
-                }
-            };
-            if let Some(run) = self.runs.iter_mut().find(|r| r.run.id == id) {
-                run.markers = markers_of(&run.dir);
-            }
-            match result {
-                Ok(_) => {
-                    self.notice = Some(format!("Benchmark du {} envoyé : {}", date_label(&id), target_name(target)));
-                }
-                Err(e) => self.error = Some(format!("{} : {e}", target_name(target))),
-            }
-        }
-        self.jobs = waiting;
-    }
-
-    /// Sends a run at once: the click on the button is the consent.
-    fn send(&mut self, id: &str, target: SendTarget) {
-        if self.sending(target) {
-            return;
-        }
-        let Some(run) = self.runs.iter().find(|r| r.run.id == id) else {
-            self.error = Some("Ce benchmark n'est plus dans le dossier".into());
-            return;
-        };
-        let sender = self.run_sender();
-        let (dir, id, work) = (run.dir.clone(), id.to_string(), self.sender.clone());
-        let (tx, rx) = mpsc::channel();
-        let run_id = id.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(work(&sender, &dir, &run_id, target));
-        });
-        self.jobs.push((id, target, rx));
-        self.notice = None;
-        self.error = None;
+        self.next_poll.saturating_duration_since(Instant::now()).clamp(Duration::from_millis(50), POLL)
     }
 
     /// Adds the run to the side-by-side, or takes it out; the oldest pick
@@ -481,7 +334,6 @@ impl View {
         cfg: &mut LmbConfig,
     ) -> bool {
         let mut touched = false;
-        let busy = !self.jobs.is_empty();
         theme::card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -490,9 +342,9 @@ impl View {
             });
             theme::muted(
                 ui,
-                "À la fin du benchmark, le jeu propose Discord et notre serveur : un clic suffit, il part tout de suite. Rien ne part sans un clic.",
+                "À la fin du benchmark, le jeu demande si vous voulez l'envoyer à notre serveur. Sans votre accord, il reste sur ce PC.",
             );
-            if self.can_send() == [false; 2] {
+            if self.server.url.is_empty() {
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(format!("{} L'envoi est indisponible sur ce PC.", ph::WARNING))
@@ -520,17 +372,8 @@ impl View {
                 }
                 theme::muted(ui, "Le nom affiché avec vos benchmarks, si vous en voulez un.");
             });
-            if busy {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    theme::muted(ui, "Envoi en cours…");
-                });
-            }
             if let Some(e) = &self.error {
                 ui.label(RichText::new(format!("{} {e}", ph::WARNING)).color(theme::BAD));
-            }
-            if let Some(n) = &self.notice {
-                ui.label(RichText::new(format!("{} {n}", ph::CHECK)).color(theme::OK));
             }
         });
         touched
@@ -553,26 +396,20 @@ impl View {
             });
             return;
         }
-        let reach = self.can_send();
-        let can_send = SendTarget::ALL.map(|t| reach[t as usize].then(|| !self.sending(t)));
         let mut open: Option<PathBuf> = None;
-        let mut send: Option<(String, SendTarget)> = None;
         let mut toggled: Option<String> = None;
         if self.compare_card(ui) {
             ui.add_space(10.0);
         }
         for run in &self.runs {
             let picked = self.compare.iter().any(|c| c == &run.run.id);
-            run_card(ui, run, can_send, picked, &mut open, &mut send, &mut toggled);
+            run_card(ui, run, picked, &mut open, &mut toggled);
             ui.add_space(10.0);
         }
         if let Some(dir) = open
             && let Err(e) = crate::tools::open(&dir)
         {
             self.error = Some(format!("{e:#}"));
-        }
-        if let Some((id, target)) = send {
-            self.send(&id, target);
         }
         if let Some(id) = toggled {
             self.toggle_compare(&id);
@@ -852,11 +689,8 @@ fn stat(ui: &mut egui::Ui, value: &str, label: &str, color: Color32) {
 fn run_card(
     ui: &mut egui::Ui,
     run: &Loaded,
-    // By `SendTarget`: `None` when this PC cannot reach it, `false` while a send is on the way.
-    can_send: [Option<bool>; 2],
     picked: bool,
     open: &mut Option<PathBuf>,
-    send: &mut Option<(String, SendTarget)>,
     toggled: &mut Option<String>,
 ) {
     let r = &run.run;
@@ -892,25 +726,6 @@ fn run_card(
                 theme::muted(ui, &format!("route {}", r.route));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                for (target, icon, label) in [
-                    (SendTarget::Server, ph::HARD_DRIVES, "Notre serveur"),
-                    (SendTarget::Discord, ph::DISCORD_LOGO, "Discord"),
-                ] {
-                    let Some(free) = can_send[target as usize] else { continue };
-                    let button = egui::Button::new(
-                        RichText::new(format!("{icon}  {label}")).color(Color32::WHITE).family(theme::semibold()),
-                    )
-                    .fill(theme::ACCENT)
-                    .stroke(Stroke::NONE)
-                    .corner_radius(CornerRadius::same(10));
-                    let resp = ui
-                        .add_enabled(free, button)
-                        .on_hover_text("Envoie ce benchmark tout de suite")
-                        .on_disabled_hover_text("Envoi en cours");
-                    if resp.clicked() {
-                        *send = Some((r.id.clone(), target));
-                    }
-                }
                 if ui
                     .add(
                         egui::Button::new(format!("{}  Ouvrir le dossier", ph::FOLDER_OPEN))
@@ -922,14 +737,13 @@ fn run_card(
                 }
             });
         });
-        for target in SendTarget::ALL {
-            let name = target_name(target);
-            let (text, colour) = match &run.markers[target as usize] {
-                Marker::None => continue,
-                Marker::Sent(at) if at.is_empty() => (format!("{} Envoyé : {name}", ph::CHECK), theme::OK),
-                Marker::Sent(at) => (format!("{} Envoyé : {name} · {at}", ph::CHECK), theme::OK),
-                Marker::Refused(why) => (format!("{} Envoi refusé, {name} : {why}", ph::WARNING), theme::WARN),
-            };
+        let sent = match &run.marker {
+            Marker::None => None,
+            Marker::Sent(at) if at.is_empty() => Some((format!("{} Envoyé", ph::CHECK), theme::OK)),
+            Marker::Sent(at) => Some((format!("{} Envoyé · {at}", ph::CHECK), theme::OK)),
+            Marker::Refused(why) => Some((format!("{} Non envoyé : {why}", ph::WARNING), theme::WARN)),
+        };
+        if let Some((text, colour)) = sent {
             ui.label(RichText::new(text).color(colour).size(13.0));
         }
         if !r.headline.is_empty() {
@@ -1410,12 +1224,10 @@ fn trace(ui: &mut egui::Ui, run: &Loaded, height: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use larp_bench::run::{SEND_DONE_MARKER, SERVER_FAILED_MARKER};
     use larp_bench::{
         run::{Engine, Hardware, Hitch, Microstutter, Preset, SceneRun, Stats},
         ui::{Memory, Phases},
     };
-    use std::sync::Mutex;
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("7th-bench-{name}-{}", std::process::id()));
@@ -1558,18 +1370,6 @@ mod tests {
     }
 
     #[test]
-    fn only_https_webhook_urls_are_posted_to() {
-        assert!(looks_like_webhook("https://discord.com/api/webhooks/1/abc"));
-        assert!(looks_like_webhook(
-            " https://canary.discord.com/api/webhooks/1/abc "
-        ));
-        assert!(!looks_like_webhook("http://discord.com/api/webhooks/1/abc"));
-        assert!(!looks_like_webhook("https://example.com/"));
-        assert!(!looks_like_webhook(""));
-        assert_eq!(post("https://example.com/x", "b", b"x"), Err(PostError::Unreachable));
-    }
-
-    #[test]
     fn runs_load_newest_first_and_only_when_finished() {
         let dir = temp("load");
         let runs = dir.join(DIR);
@@ -1607,25 +1407,15 @@ mod tests {
         assert!(!loaded[0].details.run.has_phases());
         assert_eq!(loaded[0].details.run, Extra::default());
         assert_eq!(loaded[0].details.scenes, vec![Extra::default(); 2]);
-        assert_eq!(loaded[0].markers, [Marker::None, Marker::None]);
+        assert_eq!(loaded[0].marker, Marker::None);
         assert_eq!(signature(&dir).len(), 2);
         // The send markers are part of the signature and of the marker.
-        write_line(&runs.join("20261227-101200").join(SERVER_FAILED_MARKER), "Serveur injoignable").unwrap();
-        assert_eq!(signature(&dir)[0].2, [Marker::None, Marker::Refused("Serveur injoignable".into())]);
+        write_line(&runs.join("20261227-101200").join(SEND_FAILED_MARKER), "Serveur injoignable").unwrap();
+        assert_eq!(signature(&dir)[0].2, Marker::Refused("Serveur injoignable".into()));
         write_line(&runs.join("20261227-101200").join(SEND_DONE_MARKER), "2026-12-27 10:13:00 UTC").unwrap();
         assert_eq!(
-            markers_of(&runs.join("20261227-101200"))[0],
+            marker_of(&runs.join("20261227-101200")),
             Marker::Sent("2026-12-27 10:13:00 UTC".into())
-        );
-        // The webhook is a single line.
-        write_line(
-            &runs.join(WEBHOOK_FILE),
-            "  https://discord.com/api/webhooks/1/a  ",
-        )
-        .unwrap();
-        assert_eq!(
-            read_line(&runs.join(WEBHOOK_FILE)),
-            "https://discord.com/api/webhooks/1/a"
         );
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1679,55 +1469,4 @@ mod tests {
         assert_eq!(bound_tag(Bound::Unknown), "n/d");
     }
 
-    #[test]
-    fn a_run_leaves_on_the_click_only_and_each_target_on_its_own() {
-        let root = temp("send");
-        let folder = root.join(DIR).join("20261227-101200");
-        fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join("run.json"), serde_json::to_vec(&sample()).unwrap()).unwrap();
-        let mut cfg = LmbConfig::default();
-        let mut view = View::default();
-        view.tick(&root, &cfg.document());
-        assert_eq!(view.can_send(), [false; 2], "nowhere to send to");
-        cfg.edit_document(|doc| {
-            doc.set(SECTION, "bench_server", "http://127.0.0.1:1");
-            doc.set(SECTION, "bench_key", "cle-de-test");
-            doc.set(SECTION, BENCH_TESTER_KEY, "Dohko");
-        });
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let seen = calls.clone();
-        let mut view = View {
-            sender: Arc::new(move |sender, dir, id, target| {
-                seen.lock().unwrap().push((sender.url.clone(), sender.tester.clone(), id.to_string(), target == SendTarget::Server));
-                assert!(sender.direct.is_none(), "no address saved on this PC");
-                if target == SendTarget::Discord {
-                    return Ok("serveur".into());
-                }
-                write_line(&dir.join(SERVER_FAILED_MARKER), "Serveur injoignable").unwrap();
-                Err("Serveur injoignable".into())
-            }),
-            ..View::default()
-        };
-        view.tick(&root, &cfg.document());
-        assert_eq!(view.can_send(), [true; 2]);
-        assert!(calls.lock().unwrap().is_empty(), "nothing leaves before the click");
-        view.send("20261227-101200", SendTarget::Discord);
-        view.send("20261227-101200", SendTarget::Server);
-        view.send("20261227-101200", SendTarget::Server);
-        for _ in 0..500 {
-            view.tick(&root, &cfg.document());
-            if view.jobs.is_empty() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let mut calls = calls.lock().unwrap().clone();
-        calls.sort_by_key(|c| c.3);
-        let call = |server| ("http://127.0.0.1:1".to_string(), "Dohko".to_string(), "20261227-101200".to_string(), server);
-        assert_eq!(calls, [call(false), call(true)], "a send on the way is not repeated");
-        assert_eq!(view.runs[0].markers, [Marker::None, Marker::Refused("Serveur injoignable".into())]);
-        assert_eq!(view.error.as_deref(), Some("notre serveur : Serveur injoignable"));
-        assert!(view.notice.as_deref().is_some_and(|n| n.ends_with("Discord")));
-        let _ = fs::remove_dir_all(&root);
-    }
 }

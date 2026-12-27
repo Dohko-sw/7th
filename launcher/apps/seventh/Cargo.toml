@@ -1,6 +1,6 @@
 [package]
 name = "seventh-launcher"
-version = "0.9.5"
+version = "0.9.6"
 edition = "2024"
 publish = false
 description = "7th launcher: the private fork's launcher, a new interface on the larp-launcher library"
@@ -31,4 +31,9 @@ time = { version = "0.3", features = ["formatting", "local-offset"] }
 ureq = "3"
 
 [target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+tempfile = "3"
+zip = { version = "4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+sha2.workspace = true

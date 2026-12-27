@@ -23,8 +23,8 @@ The engine contract is small and the library already implements it:
 | presets | `preset_library::discover`, `preset_library::apply`, `presets::detect_active_preset` |
 | every setting with its type, choices and tab | `larp_settings_core::registry::REGISTRY` |
 
-What the new interface drops, on purpose: the upstream updater (the fork never
-updates from upstream), the v0.6 migration, the mod and VISE manager, offline
+What the new interface drops, on purpose: updates from upstream (it has its
+own, see "Updates"), the v0.6 migration, the mod and VISE manager, offline
 achievements, Steam shortcuts, the in-house soft-rendered UI toolkit
 (`larp-ui`, `larp-ui-d3d12`) and its Win32 window. None of it is deleted; it
 is simply not linked from the new binary.
@@ -93,6 +93,43 @@ launcher draws a few hundred rectangles. `rfd` for the folder picker.
 screen shows; `false`, it was left half-way and shows again; `true`, never
 again. An install that already named its game folder is not asked. Outils,
 "Refaire la configuration", opens it on demand.
+
+## "Touches" screen (2026-12-27)
+
+`keys.rs`, over `larp_settings_core::controls`: the same actions, French
+labels, groups, key names and one-action-per-context rule as the F10 panel,
+from one source file both programs compile. Profile (Moderne, Vodka,
+Classique, Personnalisé), the two mouse sensitivities, a search field, and two
+key plates per action: a click listens for the next key, mouse button or wheel
+notch; Esc cancels, Suppr empties the slot. Every change is written to
+`lmb.toml` at once. While the game runs the page only says to use F10.
+
+The keys are also kept outside the install, in
+`%LOCALAPPDATA%\7th\touches.toml` (`[controls]` only), written whenever the
+launcher loads or saves the settings and when the game closes. A new install
+folder starts from that copy, and `Reprendre mes touches` brings it back. A
+preset never replaces custom keys in the copy.
+
+## Updates (2026-12-27)
+
+`update.rs`, over `larp_launcher::updater`. At start and every two hours the
+launcher reads the releases of `Dohko-sw/7th` on GitHub (`[updates]
+check_on_startup`, on by default; nothing about the PC is sent). A newer one
+opens a window with its notes: `Installer`, `Plus tard` or `Ignorer cette
+version`. Nothing is downloaded before `Installer`.
+
+- The archive is the `7th-<version>-windows-x64.zip` of the release; source and
+  symbol archives are never taken. Every address must be under this project's
+  downloads, and the file must match the release's `SHA256SUMS.txt`.
+- Files are staged, swapped with a backup and put back if anything fails.
+  `lmb.toml`, `data`, saves, `mods`, `logs`, `benchmarks` and the caches are
+  never touched. The game must be closed.
+- The launcher then restarts; a cut update is finished or undone at the next
+  start (`--finish-update` is that helper's own argument).
+- A build with the `online` feature only links to the release: the public one
+  has no online mode.
+- `cargo test -p seventh-launcher real_release -- --ignored` installs the
+  published release over a fake older install.
 
 ## Online mode in a public build (2026-12-27)
 
@@ -174,7 +211,9 @@ Logs. Everything is in French, in the house cards.
 - **Envoi des résultats**: the tester's name
   (`tester_name`). The interface never mentions an address or a key; when
   this PC has neither a server nor an address, it says that sending is
-  unavailable. `[launcher] bench_server` and `bench_key` name the 7th server
+  unavailable. A public release may be compiled with a server and a limited
+  upload key (`SEVENTH_BENCH_SERVER`, `SEVENTH_BENCH_KEY` at build time, never
+  in the source). `[launcher] bench_server` and `bench_key` name the 7th server
   that keeps the runs; they are set by hand, `bench_key` is redacted in
   `launcher.log` and in bug reports.
 - **Résultats**: `<root>\benchmarks\*\run.json` (only finished runs have one)
@@ -187,9 +226,9 @@ Logs. Everything is in French, in the house cards.
   duration, the trace of the whole run drawn with the painter (each pixel
   column keeps the slowest frame of its slice of time, guide lines at 60 and
   30 FPS, scene names and boundaries, hitches as red dots), the engine,
-  settings and PC lines, the notes, and the buttons `Ouvrir le dossier`
-  (Explorer, through `tools::open`), `Discord` and `Notre serveur`, each
-  only when this PC can reach it. A click sends the run at once.
+  settings and PC lines, the notes, and the button `Ouvrir le dossier`
+  (Explorer, through `tools::open`). A run the player sent says so. Nothing
+  is sent from the launcher: the game asks at the end of the run.
 - **Phases, Mémoire and the scene table** (2026-12-27): `Run` and
   `SceneRun` carry `phases: Phases`, `memory: Memory`, `cpu_p99_ms`,
   `gpu_p99_ms`, `pipelines_missing` and `draws_avg` (serde defaults, so a
@@ -265,8 +304,7 @@ it to probe hardware in a process that can die without taking the game down.
 - `src/setup.rs`: the first-launch configuration.
 - `src/settings.rs`: the registry-driven settings screen.
 - `src/perf.rs`: knob table and the Performance screen.
-- `src/bench.rs`: the Benchmark screen, the run reader, the Discord message
-  and the multipart send.
+- `src/bench.rs`: the Benchmark screen and the run reader.
 - `src/logs.rs`: log tail, minute-line parser, sparklines.
 - `src/tools.rs`: the Outils screen.
 - `src/theme.rs`: egui visuals.

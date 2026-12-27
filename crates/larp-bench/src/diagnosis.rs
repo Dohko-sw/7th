@@ -106,6 +106,11 @@ pub fn phase_advice(run: &Run) -> Option<String> {
             fr(p.present_wait_ms, 1)
         ));
     }
+    if let Some(cap) = run.held_by_cap() {
+        return Some(format!(
+            "La limite de {cap} FPS tient le rythme, pas la puissance de la machine. Passez la fréquence d'images sur illimité pour mesurer ce que le PC peut faire."
+        ));
+    }
     match p.bound {
         Bound::Cpu => Some(format!(
             "Le processeur limite : {} ms par image contre {} ms pour la carte graphique (jeu et scripts {} ms, envoi des commandes {} ms). Une résolution plus basse ne changera rien.",
@@ -131,6 +136,9 @@ pub fn phase_advice(run: &Run) -> Option<String> {
 /// Whether the phases say the CPU side, not the picture, holds the frame rate.
 fn cpu_holds(run: &Run) -> bool {
     let p = &run.phases;
+    if run.held_by_cap().is_some() {
+        return false;
+    }
     p.bound == Bound::Cpu || (p.cpu_ms > 0.0 && p.present_wait_ms > p.game_ms && p.present_wait_ms > p.submit_ms && p.present_wait_ms > p.cpu_ms * 0.4)
 }
 

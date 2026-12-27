@@ -2,7 +2,7 @@
 
 ## 7th: what this build is
 
-7th (0.9.5) is a fork of **Larp More Better 0.9.0 "Moonshot"** (upstream commit
+7th (0.9.6) is a fork of **Larp More Better 0.9.0 "Moonshot"** (upstream commit
 `033aa7c`, GPL-3.0-or-later), itself the chain of releases below. Every
 upstream credit stands; this section says only what 7th changed on top and
 what was gained, with the measurement behind each figure when there is one.
@@ -17,7 +17,7 @@ engine research with its numbers is `docs/rd-v1.md`.
 | Ray Reconstruction on the hosted layout | G-buffer guides handed to Ray Reconstruction on the hosted layout, so the reference runs with RR are valid; native PC bindless stays off by default on the hosted layout (0.9.0's path drew nothing there). | RR usable on the hosted layout; a first-launch black screen on 0.9.0 fixed. |
 | Native benchmark | A camera flight over ten zones (192 s) started from the launcher; one record per present, real frames joined into scenes scored the VItals way (FPS, 1 % low, p99, hitches with causes, microstutters), and per frame the CPU phase split from the flight ring (game, submit window, present wait, pipeline waits, streaming), GPU busy, draws, VRAM, RAM, pipelines waiting. `run.json`, `frames.csv`, `rapport.txt` in `benchmarks\<stamp>\`. | Numbers instead of a stopwatch: the reference 1.0 (DLSS quality + RR, FG off, 1080p, RTX 5070 Ti, i9-10900K) reads 34.2 fps, CPU 28.4 ms per frame against GPU 20.2 ms, 96 % of the CPU inside the submit window; that is what the 1.0 work aims at (60 fps native). |
 | In-game interface | The F10 panel redone in French in the VItals style (opaque panel on the left edge, tabs, toggles, steppers), a live strip and a results screen for the benchmark, a key-binding panel that takes every key and mouse button with the two mouse sensitivities, new bindable controls, a full-screen pipeline compilation screen. | Everything the fork adds is reachable in the game, in French, without the launcher. |
-| Launcher | A new store-style launcher (`7th-launcher.exe`): home with play and preset, grouped settings with French titles and help, Mods tab (VISE installed from its releases on request), Benchmark tab (runs, comparison of two runs, Discord posting only on a click, the webhook never shown), pipeline cache preparation, a first-launch configuration (game folder, saves, shaders), one window at a time, round icon on both executables. | One place for the whole install; nothing is sent anywhere without the user's click. |
+| Launcher | A new store-style launcher (`7th-launcher.exe`): home with play and preset, grouped settings with French titles and help, Mods tab (VISE installed from its releases on request), Benchmark tab (runs, comparison of two runs), pipeline cache preparation, a first-launch configuration (game folder, saves, shaders), one window at a time, round icon on both executables. | One place for the whole install; nothing is sent anywhere without the user's click. |
 | Online mode | In preparation, locked in public builds (`--features online` of the launcher). | Not a shipped feature yet. |
 
 Not changed on purpose: shader translation, pipeline blob scoping, the

@@ -2540,6 +2540,9 @@ pub fn read_controls_entries(doc: &LmbDocument) -> (BTreeMap<String, String>, BT
     if let Some(f) = doc.get_f64("controls", "sensitivity") {
         controls.insert("sensitivity".to_owned(), format_float(f));
     }
+    if let Some(f) = doc.get_f64("controls", "ads_sensitivity") {
+        controls.insert("ads_sensitivity".to_owned(), format_float(f));
+    }
     if let Some(b) = doc.get_bool("controls", "invert_y") {
         controls.insert("invert_y".to_owned(), if b { "1" } else { "0" }.to_owned());
     }

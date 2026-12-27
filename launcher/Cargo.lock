@@ -2406,7 +2406,7 @@ dependencies = [
 
 [[package]]
 name = "seventh-launcher"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
  "anyhow",
  "eframe",
@@ -2420,9 +2420,12 @@ dependencies = [
  "serde",
  "serde_json",
  "seventh-proto",
+ "sha2",
+ "tempfile",
  "time",
  "ureq",
  "windows 0.62.2",
+ "zip",
 ]
 
 [[package]]

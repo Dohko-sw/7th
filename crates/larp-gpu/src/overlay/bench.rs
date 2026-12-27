@@ -31,11 +31,10 @@ use larp_bench::route::{Route, builtin, parse_route, route_hash, zone_label};
 use larp_bench::run::{self, Detail, Engine, Hardware, Preset, Run, SceneRun, Store};
 use larp_bench::send::{self, Sender};
 use larp_bench::tune::{self, Change, Goal, Proposal};
-use larp_bench::ui::{BenchPhase, BenchSnapshot, MAX_HISTORY, MAX_MARKS, RunSummary, SendState, SendTarget, TRACE_POINTS, Text};
+use larp_bench::ui::{BenchPhase, BenchSnapshot, MAX_HISTORY, MAX_MARKS, RunSummary, SendState, TRACE_POINTS, Text};
 use larp_core::flight::{FlightFrame, qpc_freq, qpc_to_us};
 use larp_ingame_ui::GamePauseState;
 
-mod discord;
 
 /// How the engine binary lets this module drive the camera flight.
 #[derive(Clone, Copy)]
@@ -64,7 +63,7 @@ static HISTORY: Mutex<Option<Vec<Box<RunSummary>>>> = Mutex::new(None);
 /// When the listed runs' send markers were last re-read.
 static MARKERS_READ: Mutex<Option<Instant>> = Mutex::new(None);
 /// The folder of the run a `larp-bench-send` thread is sending, while it does.
-static SENDING: Mutex<[Option<String>; 2]> = Mutex::new([None, None]);
+static SENDING: Mutex<Option<String>> = Mutex::new(None);
 
 /// Seconds of real frames the live graph keeps.
 const RECENT_SECONDS: f32 = 8.0;
@@ -495,7 +494,7 @@ fn summarize(run: &Run, store: &Store) -> Box<RunSummary> {
     let mut summary = Box::new(RunSummary::from(run));
     let folder = store.folder(&run.id);
     summary.folder = Text::from_str(&folder.to_string_lossy());
-    summary.sent = run::send_states_in(&folder);
+    summary.sent = run::send_state_in(&folder);
     summary
 }
 
@@ -510,13 +509,12 @@ fn refresh_markers(list: &mut [Box<RunSummary>]) {
     drop(read);
     let sending = lock(&SENDING).clone();
     for summary in list.iter_mut().filter(|s| !s.folder.is_empty()) {
-        summary.sent = run::send_states_in(Path::new(summary.folder.as_str()));
-        for target in SendTarget::ALL {
-            if sending[target as usize].as_deref() == Some(summary.folder.as_str()) {
-                // In flight: the marker on disk is the previous attempt's.
-                summary.sent[target as usize] = SendState::Requested;
-            }
-        }
+        // In flight: the marker on disk is the previous attempt's.
+        summary.sent = if sending.as_deref() == Some(summary.folder.as_str()) {
+            SendState::Requested
+        } else {
+            run::send_state_in(Path::new(summary.folder.as_str()))
+        };
     }
 }
 
@@ -936,31 +934,26 @@ pub fn last() -> Option<Box<RunSummary>> {
 }
 
 fn run_sender() -> Sender {
-    let webhook = discord::Webhook::of_install(&install_root());
     Sender {
         url: upload_url().unwrap_or_default(),
         key: std::env::var("LARP_BENCH_KEY").unwrap_or_default(),
         tester: std::env::var("LARP_BENCH_TESTER").unwrap_or_default(),
         build: engine().build_stamp,
         hostname: send::hostname(),
-        direct: webhook.map(|w| -> send::Direct { Box::new(move |boundary, body| discord::post(&w, boundary, body)) }),
     }
 }
 
-/// Where this PC can send a run, by `SendTarget`.
-pub fn send_targets() -> [bool; 2] {
-    let sender = run_sender();
-    SendTarget::ALL.map(|target| sender.reaches(target))
+/// Whether this PC has a server to send runs to.
+pub fn can_send() -> bool {
+    run_sender().ready()
 }
 
-/// Sends the newest saved run to `target` (section 8 of `docs/benchmark.md`),
-/// from the game itself, on a `larp-bench-send` thread. The summary reads
-/// `Requested` for that target while the send is in flight, then the marker
-/// the thread leaves (`run::markers`) says how it ended. A second click on
-/// the same target while its send is in flight is ignored; the two targets
-/// do not wait for each other. The error is French text for the player.
-pub fn request_send(target: SendTarget) -> Result<(), &'static str> {
-    let at = target as usize;
+/// Sends the newest saved run to the 7th server (section 8 of
+/// `docs/benchmark.md`), on a `larp-bench-send` thread. The summary reads
+/// `Requested` while the send is in flight, then the marker the thread leaves
+/// says how it ended. A second click meanwhile is ignored. The error is
+/// French text for the player.
+pub fn request_send() -> Result<(), &'static str> {
     let mut guard = lock(&HISTORY);
     let list = loaded_history(&mut guard);
     let Some(newest) = list.first_mut() else {
@@ -970,26 +963,26 @@ pub fn request_send(target: SendTarget) -> Result<(), &'static str> {
     let sender = run_sender();
     {
         let mut sending = lock(&SENDING);
-        if sending[at].is_some() {
+        if sending.is_some() {
             return Ok(());
         }
-        sending[at] = Some(newest.folder.as_str().to_owned());
+        *sending = Some(newest.folder.as_str().to_owned());
     }
-    newest.sent[at] = SendState::Requested;
+    newest.sent = SendState::Requested;
     let id = newest.id.as_str().to_owned();
-    eprintln!("bench: sending {id} to {target:?}");
+    eprintln!("bench: sending {id}");
     let spawned = std::thread::Builder::new().name("larp-bench-send".into()).spawn(move || {
-        match sender.send_run(&folder, &id, target) {
-            Ok(how) => eprintln!("bench: {id} sent to {target:?} ({how})"),
-            Err(reason) => eprintln!("bench: {id} not sent to {target:?}: {reason}"),
+        match sender.send_run(&folder, &id) {
+            Ok(()) => eprintln!("bench: {id} sent"),
+            Err(reason) => eprintln!("bench: {id} not sent: {reason}"),
         }
-        lock(&SENDING)[at] = None;
+        *lock(&SENDING) = None;
         // The next marker refresh is immediate, so the UI flips at once.
         *lock(&MARKERS_READ) = None;
     });
     if spawned.is_err() {
-        lock(&SENDING)[at] = None;
-        newest.sent[at] = SendState::Failed;
+        *lock(&SENDING) = None;
+        newest.sent = SendState::Failed;
         return Err("L'envoi n'a pas pu démarrer");
     }
     Ok(())
@@ -1260,17 +1253,17 @@ mod tests {
         store.save(&run, "csv", "rapport").unwrap();
         let mut summary = summarize(&run, &store);
         assert_eq!(summary.folder.as_str(), store.folder(&run.id).to_string_lossy());
-        assert_eq!(summary.sent[0], SendState::NotSent);
-        run::request_send_in(&store.folder(&run.id)).unwrap();
-        assert_eq!(summarize(&run, &store).sent[0], SendState::Requested);
+        assert_eq!(summary.sent, SendState::NotSent);
+        std::fs::write(store.folder(&run.id).join(run::SEND_FAILED_MARKER), b"").unwrap();
+        assert_eq!(summarize(&run, &store).sent, SendState::Failed);
         std::fs::write(store.folder(&run.id).join(run::SEND_DONE_MARKER), b"").unwrap();
         // The throttle: a refresh right after another changes nothing.
         *lock(&MARKERS_READ) = Some(Instant::now());
         refresh_markers(std::slice::from_mut(&mut summary));
-        assert_eq!(summary.sent[0], SendState::NotSent);
+        assert_eq!(summary.sent, SendState::NotSent);
         *lock(&MARKERS_READ) = None;
         refresh_markers(std::slice::from_mut(&mut summary));
-        assert_eq!(summary.sent[0], SendState::Sent);
+        assert_eq!(summary.sent, SendState::Sent);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1455,16 +1448,15 @@ mod tests {
         let folder = store.folder(&run.id);
         std::fs::write(folder.join(run::SEND_FAILED_MARKER), b"ancien").unwrap();
         let mut summary = summarize(&run, &store);
-        assert_eq!(summary.sent[0], SendState::Failed);
-        lock(&SENDING)[0] = Some(folder.to_string_lossy().into_owned());
+        assert_eq!(summary.sent, SendState::Failed);
+        *lock(&SENDING) = Some(folder.to_string_lossy().into_owned());
         *lock(&MARKERS_READ) = None;
         refresh_markers(std::slice::from_mut(&mut summary));
-        assert_eq!(summary.sent[0], SendState::Requested);
-        assert_eq!(summary.sent[1], SendState::NotSent, "the other target is not in flight");
-        lock(&SENDING)[0] = None;
+        assert_eq!(summary.sent, SendState::Requested);
+        *lock(&SENDING) = None;
         *lock(&MARKERS_READ) = None;
         refresh_markers(std::slice::from_mut(&mut summary));
-        assert_eq!(summary.sent[0], SendState::Failed);
+        assert_eq!(summary.sent, SendState::Failed);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

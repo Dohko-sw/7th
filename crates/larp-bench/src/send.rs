@@ -1,15 +1,11 @@
-//! The send of a saved run (`docs/benchmark.md`, section 8), shared by the
-//! game and the launcher. Two targets, each on its own click: the 7th server,
-//! over plain HTTP, and Discord, through the address of this PC and the
-//! caller's HTTPS client, or through the server when this PC has none. The key and
-//! the address never reach a text, a marker or a log.
+//! The send of a saved run to the 7th server (`docs/benchmark.md`, section 8),
+//! over plain HTTP, on the player's click. The key never reaches a text, a
+//! marker or a log.
 
 use std::path::Path;
 use std::time::Duration;
 
-use crate::message;
 use crate::run::{self, Run};
-use crate::ui::SendTarget;
 
 /// Splits `http://host[:port][/base]` into the authority (`host:port`, the
 /// port 80 added when absent) and the base path without a trailing slash.
@@ -47,7 +43,7 @@ pub fn machine_id_of(hostname: &str, gpu: &str) -> String {
     format!("{:016x}", fnv(&format!("{hostname}|{gpu}")))[4..].to_owned()
 }
 
-/// Why a send failed, as the `envoi-discord.refuse` marker says it.
+/// Why a send failed, as the refusal marker says it.
 #[derive(Debug, PartialEq)]
 pub enum SendError {
     /// No connection, a timeout, a bad URL or a reply that is not HTTP.
@@ -56,17 +52,12 @@ pub enum SendError {
     KeyRefused,
     /// The server answered 503: sends are switched off there.
     Disabled,
+    /// The server answered 429: this address sent its share for today.
+    TooMany,
     /// Any other status outside 2xx.
     Server(u16),
     /// One of the run's files could not be read.
     File(String),
-    /// The server kept the run but has no Discord address.
-    KeptOnly,
-    /// The server kept the run and Discord refused its message.
-    DiscordViaServer,
-    /// Discord answered this status to the game.
-    Discord(u16),
-    DiscordUnreachable,
     /// Neither a server nor an address on this PC.
     NoTarget,
 }
@@ -76,13 +67,10 @@ impl SendError {
         match self {
             SendError::Unreachable => "Serveur injoignable".into(),
             SendError::KeyRefused => "Clé d'envoi refusée".into(),
+            SendError::TooMany => "Trop d'envois aujourd'hui, réessayez demain".into(),
             SendError::Disabled => "Serveur : envoi désactivé".into(),
             SendError::Server(status) => format!("Erreur du serveur ({status})"),
             SendError::File(name) => format!("Fichier du benchmark illisible ({name})"),
-            SendError::KeptOnly => "Reçu par le serveur, qui n'est pas relié à Discord".into(),
-            SendError::DiscordViaServer => "Reçu par le serveur, mais Discord a refusé le message".into(),
-            SendError::Discord(status) => format!("Discord a refusé le message ({status})"),
-            SendError::DiscordUnreachable => "Discord injoignable".into(),
             SendError::NoTarget => "Aucune adresse d'envoi sur ce PC".into(),
         }
     }
@@ -91,6 +79,7 @@ impl SendError {
         match status {
             200..=299 => Ok(()),
             401 | 403 => Err(SendError::KeyRefused),
+            429 => Err(SendError::TooMany),
             503 => Err(SendError::Disabled),
             other => Err(SendError::Server(other)),
         }
@@ -98,21 +87,8 @@ impl SendError {
 }
 
 /// The files of a run the server receives, in upload order.
-const UPLOADED_FILES: [&str; 3] = crate::message::ATTACHED;
+const UPLOADED_FILES: [&str; 3] = ["run.json", "frames.csv", "rapport.txt"];
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
-/// `/bench/done` answers after the server's own Discord call (15 s at most there).
-const DONE_TIMEOUT: Duration = Duration::from_secs(25);
-
-/// Why a direct post to Discord failed.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum PostError {
-    Unreachable,
-    Status(u16),
-}
-
-/// Posts a multipart body (`boundary`, bytes) to the address saved on this
-/// PC. The caller brings the HTTPS client and keeps the address to itself.
-pub type Direct = Box<dyn Fn(&str, &[u8]) -> Result<(), PostError> + Send + Sync>;
 
 /// What a send needs besides the run: the server, the key, who tests.
 pub struct Sender {
@@ -123,32 +99,26 @@ pub struct Sender {
     /// Empty: the run's own build stamp.
     pub build: String,
     pub hostname: String,
-    pub direct: Option<Direct>,
 }
 
 impl Sender {
-    /// Whether the run can go to `target` from this PC.
-    pub fn reaches(&self, target: SendTarget) -> bool {
-        !self.url.is_empty() || (target == SendTarget::Discord && self.direct.is_some())
+    /// Whether this PC has a server to send to.
+    pub fn ready(&self) -> bool {
+        !self.url.is_empty()
     }
 
-    /// Sends the run to `target` and leaves its marker in the folder
-    /// (`run::markers`): the sent one with the time and the way it took, the
-    /// older refusal removed, else the refused one with the French reason.
-    /// Returns the way, `serveur <host>` or `direct`.
-    pub fn send_run(&self, folder: &Path, run_id: &str, target: SendTarget) -> Result<String, String> {
-        let outcome = match target {
-            SendTarget::Discord => self.to_discord(folder, run_id),
-            SendTarget::Server => self.to_server(folder, run_id),
-        };
-        let (done, refused) = run::markers(target);
+    /// Sends the run and leaves its marker in the folder: the sent one with
+    /// the time, the older refusal removed, else the refused one with the
+    /// French reason.
+    pub fn send_run(&self, folder: &Path, run_id: &str) -> Result<(), String> {
+        let outcome = self.upload(folder, run_id).map_err(|e| e.french());
         match &outcome {
-            Ok(how) => {
+            Ok(()) => {
                 let stamp = run::stamp(
                     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()),
                 );
                 let line = format!(
-                    "{}-{}-{} {}:{}:{} UTC · {how}\n",
+                    "{}-{}-{} {}:{}:{} UTC\n",
                     &stamp[0..4],
                     &stamp[4..6],
                     &stamp[6..8],
@@ -156,57 +126,22 @@ impl Sender {
                     &stamp[11..13],
                     &stamp[13..15]
                 );
-                let _ = std::fs::write(folder.join(done), line);
-                let _ = std::fs::remove_file(folder.join(refused));
-                if target == SendTarget::Discord {
-                    let _ = std::fs::remove_file(folder.join(run::SEND_REQUEST_MARKER));
-                }
+                let _ = std::fs::write(folder.join(run::SEND_DONE_MARKER), line);
+                let _ = std::fs::remove_file(folder.join(run::SEND_FAILED_MARKER));
             }
-            Err(e) => {
-                let _ = std::fs::write(folder.join(refused), format!("{}\n", e.french()));
+            Err(reason) => {
+                let _ = std::fs::write(folder.join(run::SEND_FAILED_MARKER), format!("{reason}\n"));
             }
         }
-        outcome.map_err(|e| e.french())
-    }
-
-    /// The server keeps the run and posts nothing.
-    fn to_server(&self, folder: &Path, run_id: &str) -> Result<String, SendError> {
-        if self.url.is_empty() {
-            return Err(SendError::NoTarget);
-        }
-        self.upload(folder, run_id, false).map(|(authority, _)| server_way(&authority))
-    }
-
-    /// Straight to Discord with the address of this PC; without one, through
-    /// the server, which posts with its own and keeps the run.
-    fn to_discord(&self, folder: &Path, run_id: &str) -> Result<String, SendError> {
-        let Some(direct) = &self.direct else {
-            if self.url.is_empty() {
-                return Err(SendError::NoTarget);
-            }
-            return match self.upload(folder, run_id, true)? {
-                (authority, discord) if discord == "sent" => Ok(server_way(&authority)),
-                (_, discord) if discord == "failed" => Err(SendError::DiscordViaServer),
-                _ => Err(SendError::KeptOnly),
-            };
-        };
-        let boundary = format!(
-            "7th-bench-{:016x}{:016x}",
-            fnv(&format!("{run_id}|{}", self.hostname)),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64)
-        );
-        let body = message::multipart(folder, &self.tester, &self.build, &boundary)
-            .ok_or_else(|| SendError::File("run.json".into()))?;
-        direct(&boundary, &body).map(|()| "direct".to_owned()).map_err(|e| match e {
-            PostError::Unreachable => SendError::DiscordUnreachable,
-            PostError::Status(status) => SendError::Discord(status),
-        })
+        outcome
     }
 
     /// The protocol of section 8.1: three `POST /bench/upload`, one
-    /// `POST /bench/done`. Returns the authority spoken to and the Discord
-    /// outcome the server reports; `relay` asks it to post the run there.
-    fn upload(&self, folder: &Path, run_id: &str, relay: bool) -> Result<(String, String), SendError> {
+    /// `POST /bench/done`.
+    fn upload(&self, folder: &Path, run_id: &str) -> Result<(), SendError> {
+        if !self.ready() {
+            return Err(SendError::NoTarget);
+        }
         let (authority, base) = parse_target(&self.url).ok_or(SendError::Unreachable)?;
         let gpu = std::fs::read(folder.join("run.json"))
             .ok()
@@ -217,28 +152,22 @@ impl Sender {
         for name in UPLOADED_FILES {
             let body = std::fs::read(folder.join(name)).map_err(|_| SendError::File(name.into()))?;
             let path = format!("{base}/bench/upload?machine={machine}&run={run_id}&file={name}");
-            let (status, _) = self.post(&authority, &path, "application/octet-stream", &body, SEND_TIMEOUT)?;
-            SendError::from_status(status)?;
+            SendError::from_status(self.post(&authority, &path, "application/octet-stream", &body)?)?;
         }
         let path = format!("{base}/bench/done?machine={machine}&run={run_id}");
-        let json = serde_json::json!({ "tester": self.tester, "build": self.build, "discord": relay }).to_string();
-        let (status, body) = self.post(&authority, &path, "application/json", json.as_bytes(), DONE_TIMEOUT)?;
-        SendError::from_status(status)?;
-        let discord = json_field(&body, "discord").unwrap_or_else(|| "inconnu".into());
-        Ok((authority, discord))
+        let json = serde_json::json!({ "tester": self.tester, "build": self.build }).to_string();
+        SendError::from_status(self.post(&authority, &path, "application/json", json.as_bytes())?)
     }
 
     /// One `POST` over a fresh connection (`Connection: close`), 10 s to
-    /// connect and write, `wait` for the answer. Returns the status and the
-    /// whole body.
+    /// connect, write and answer. Returns the status.
     fn post(
         &self,
         authority: &str,
         path: &str,
         content_type: &str,
         body: &[u8],
-        wait: Duration,
-    ) -> Result<(u16, Vec<u8>), SendError> {
+    ) -> Result<u16, SendError> {
         use std::io::{Read, Write};
         use std::net::{TcpStream, ToSocketAddrs};
         let addrs = authority.to_socket_addrs().map_err(|_| SendError::Unreachable)?;
@@ -250,7 +179,7 @@ impl Sender {
             }
         }
         let mut stream = stream.ok_or(SendError::Unreachable)?;
-        let _ = stream.set_read_timeout(Some(wait));
+        let _ = stream.set_read_timeout(Some(SEND_TIMEOUT));
         let _ = stream.set_write_timeout(Some(SEND_TIMEOUT));
         let head = format!(
             "POST {path} HTTP/1.1\r\nHost: {authority}\r\nX-Bench-Key: {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -263,26 +192,14 @@ impl Sender {
         let mut reply = Vec::new();
         stream.read_to_end(&mut reply).map_err(|_| SendError::Unreachable)?;
         let text = String::from_utf8_lossy(&reply);
-        let status = text
+        text
             .lines()
             .next()
             .filter(|l| l.starts_with("HTTP/1."))
             .and_then(|l| l.split_whitespace().nth(1))
             .and_then(|s| s.parse::<u16>().ok())
-            .ok_or(SendError::Unreachable)?;
-        let body_at = reply.windows(4).position(|w| w == b"\r\n\r\n").map_or(reply.len(), |i| i + 4);
-        Ok((status, reply[body_at..].to_vec()))
+            .ok_or(SendError::Unreachable)
     }
-}
-
-fn server_way(authority: &str) -> String {
-    format!("serveur {}", authority.strip_suffix(":80").unwrap_or(authority))
-}
-
-/// The string value `name` of a JSON object.
-fn json_field(json: &[u8], name: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_slice(json).ok()?;
-    Some(value.get(name)?.as_str()?.to_owned())
 }
 
 #[cfg(test)]
@@ -385,7 +302,6 @@ mod tests {
             tester: "Testeur \"7th\"".into(),
             build: "7th 2026-12-27".into(),
             hostname: "PC-TEST".into(),
-            direct: None,
         }
     }
 
@@ -406,19 +322,16 @@ mod tests {
         assert_eq!(parse_target("https://bench.example"), None);
         assert_eq!(parse_target("http://user:pw@bench.example"), None);
         assert_eq!(parse_target("http://"), None);
-        assert_eq!(json_field(br#"{"stored":true,"discord":"sent"}"#, "discord").as_deref(), Some("sent"));
-        assert_eq!(json_field(br#"{ "discord" : "skipped" }"#, "discord").as_deref(), Some("skipped"));
-        assert_eq!(json_field(br#"{"stored":true}"#, "discord"), None);
     }
 
     #[test]
-    fn a_run_is_posted_file_by_file_then_done_and_the_sent_marker_says_discord() {
+    fn a_run_is_posted_file_by_file_then_done_and_the_marker_says_when() {
         let (dir, store, run) = saved_run("send-ok");
         let folder = store.folder(&run.id);
         std::fs::write(folder.join(run::SEND_FAILED_MARKER), b"ancien").unwrap();
-        let (authority, server) = stub_server(4, 201, r#"{"stored":true,"discord":"sent"}"#);
+        let (authority, server) = stub_server(4, 201, r#"{"stored":true}"#);
         let s = sender(&authority);
-        assert_eq!(s.send_run(&folder, &run.id, SendTarget::Discord), Ok(format!("serveur {authority}")));
+        assert_eq!(s.send_run(&folder, &run.id), Ok(()));
         let seen = server.join().unwrap();
         assert_eq!(seen.len(), 4);
         let machine = machine_id_of("PC-TEST", "Carte de test");
@@ -439,9 +352,8 @@ mod tests {
         let body: serde_json::Value = serde_json::from_slice(&done.body).unwrap();
         assert_eq!(body["tester"], "Testeur \"7th\"");
         assert_eq!(body["build"], "7th 2026-12-27");
-        assert_eq!(body["discord"], true, "no address on this PC: the server posts");
         let marker = std::fs::read_to_string(folder.join(run::SEND_DONE_MARKER)).unwrap();
-        assert!(marker.ends_with(&format!(" UTC · serveur {authority}\n")), "{marker:?}");
+        assert!(marker.ends_with(" UTC\n"), "{marker:?}");
         assert_eq!(&marker[4..5], "-");
         assert_eq!(&marker[10..11], " ");
         assert!(!folder.join(run::SEND_FAILED_MARKER).exists(), "the older refusal is gone");
@@ -455,7 +367,7 @@ mod tests {
         let folder = store.folder(&run.id);
         let (authority, server) = stub_server(1, 401, r#"{"error":"key"}"#);
         let s = sender(&authority);
-        assert_eq!(s.send_run(&folder, &run.id, SendTarget::Discord), Err("Clé d'envoi refusée".to_owned()));
+        assert_eq!(s.send_run(&folder, &run.id), Err("Clé d'envoi refusée".to_owned()));
         assert_eq!(server.join().unwrap().len(), 1);
         assert_eq!(std::fs::read_to_string(folder.join(run::SEND_FAILED_MARKER)).unwrap(), "Clé d'envoi refusée\n");
         assert!(!folder.join(run::SEND_DONE_MARKER).exists());
@@ -467,22 +379,13 @@ mod tests {
     }
 
     #[test]
-    fn a_run_the_server_kept_but_did_not_post_is_not_called_sent() {
-        for (discord, reason) in [("skipped", SendError::KeptOnly), ("failed", SendError::DiscordViaServer)] {
-            let (dir, store, run) = saved_run(&format!("send-{discord}"));
-            let folder = store.folder(&run.id);
-            let body = if discord == "failed" { r#"{"stored":true,"discord":"failed"}"# } else { r#"{"stored":true,"discord":"skipped"}"# };
-            let (authority, server) = stub_server(4, 200, body);
-            assert_eq!(sender(&authority).send_run(&folder, &run.id, SendTarget::Discord), Err(reason.french()));
-            server.join().unwrap();
-            assert_eq!(run::send_state_in(&folder), SendState::Failed);
-            let _ = std::fs::remove_dir_all(&dir);
-        }
+    fn without_a_server_nothing_is_sent() {
         // Nothing set on this PC: said as such, without a connection.
         let (dir, store, run) = saved_run("send-none");
         let folder = store.folder(&run.id);
         let s = Sender { url: String::new(), ..sender("x") };
-        assert_eq!(s.send_run(&folder, &run.id, SendTarget::Discord), Err("Aucune adresse d'envoi sur ce PC".to_owned()));
+        assert!(!s.ready());
+        assert_eq!(s.send_run(&folder, &run.id), Err("Aucune adresse d'envoi sur ce PC".to_owned()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -495,52 +398,12 @@ mod tests {
             l.local_addr().unwrap().port()
         };
         let s = sender(&format!("127.0.0.1:{port}"));
-        assert_eq!(s.send_run(&folder, &run.id, SendTarget::Discord), Err("Serveur injoignable".to_owned()));
+        assert_eq!(s.send_run(&folder, &run.id), Err("Serveur injoignable".to_owned()));
         assert_eq!(std::fs::read_to_string(folder.join(run::SEND_FAILED_MARKER)).unwrap(), "Serveur injoignable\n");
         // An https URL is never spoken: unreachable too, and no key leaves the process.
         let s = Sender { url: "https://127.0.0.1:1".into(), ..sender("127.0.0.1:1") };
-        assert_eq!(s.send_run(&folder, &run.id, SendTarget::Discord), Err("Serveur injoignable".to_owned()));
+        assert_eq!(s.send_run(&folder, &run.id), Err("Serveur injoignable".to_owned()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn each_target_goes_its_own_way_and_leaves_its_own_marker() {
-        let (dir, store, run) = saved_run("send-two");
-        let folder = store.folder(&run.id);
-        let (authority, server) = stub_server(4, 200, r#"{"stored":true,"discord":"skipped"}"#);
-        let both = Sender { direct: Some(Box::new(|_, _| Ok(()))), ..sender(&authority) };
-        assert!(SendTarget::ALL.iter().all(|t| both.reaches(*t)));
-        assert_eq!(both.send_run(&folder, &run.id, SendTarget::Discord), Ok("direct".to_owned()), "the server is not asked");
-        assert_eq!(run::send_states_in(&folder), [SendState::Sent, SendState::NotSent]);
-        assert_eq!(both.send_run(&folder, &run.id, SendTarget::Server), Ok(format!("serveur {authority}")));
-        let done: serde_json::Value = serde_json::from_slice(&server.join().unwrap()[3].body).unwrap();
-        assert_eq!(done["discord"], false, "a send to the server posts nothing on Discord");
-        assert_eq!(run::send_states_in(&folder), [SendState::Sent; 2]);
-        let none = Sender { url: String::new(), ..sender("x") };
-        assert!(!SendTarget::ALL.iter().any(|t| none.reaches(*t)));
-        let webhook_only = Sender { url: String::new(), direct: Some(Box::new(|_, _| Ok(()))), ..sender("x") };
-        assert_eq!(SendTarget::ALL.map(|t| webhook_only.reaches(t)), [true, false]);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn the_direct_post_needs_no_server() {
-        use std::sync::{Arc, Mutex};
-        let (dir, store, run) = saved_run("send-direct");
-        let folder = store.folder(&run.id);
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let kept = seen.clone();
-        let direct: Direct = Box::new(move |boundary, body| {
-            assert!(String::from_utf8_lossy(body).contains(boundary));
-            kept.lock().unwrap().push(boundary.to_owned());
-            Ok(())
-        });
-        let s = Sender { url: String::new(), direct: Some(direct), ..sender("x") };
-        assert_eq!(s.send_run(&folder, &run.id, SendTarget::Discord), Ok("direct".to_owned()));
-        assert_eq!(seen.lock().unwrap().len(), 1);
-        assert_eq!(run::send_state_in(&folder), SendState::Sent);
-        let s = Sender { url: String::new(), direct: Some(Box::new(|_, _| Err(PostError::Status(404)))), ..sender("x") };
-        assert_eq!(s.send_run(&folder, &run.id, SendTarget::Discord), Err("Discord a refusé le message (404)".to_owned()));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }

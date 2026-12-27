@@ -1,7 +1,7 @@
 //! The window: state, background jobs, the frosted backdrop, the sidebar and
 //! the top bar. The screens live in `home.rs`, `online.rs`, `settings.rs`,
 //! `perf.rs`, `bench.rs`, `logs.rs` and `tools.rs`.
-use crate::{assets::Assets, bench, logs, mods, online, perf, play, settings, setup, theme, tools};
+use crate::{assets::Assets, bench, keys, logs, mods, online, perf, play, settings, setup, theme, tools, update};
 use anyhow::{Context, Result};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Sense, Stroke};
 use egui_phosphor::regular as ph;
@@ -32,6 +32,7 @@ pub enum Tab {
     Logs,
     Tools,
     Mods,
+    Keys,
 }
 
 impl Tab {
@@ -39,7 +40,7 @@ impl Tab {
     /// next by a line: play, configure, measure, maintain.
     pub const GROUPS: [(&'static str, &'static [Tab]); 4] = [
         ("Jouer", &[Tab::Home, Tab::Online]),
-        ("Configurer", &[Tab::Settings, Tab::Mods]),
+        ("Configurer", &[Tab::Settings, Tab::Keys, Tab::Mods]),
         ("Mesurer", &[Tab::Perf, Tab::Bench]),
         ("Entretenir", &[Tab::Logs, Tab::Tools]),
     ];
@@ -52,7 +53,7 @@ impl Tab {
             .unwrap_or((ph::CIRCLE, "?"))
     }
 
-    pub const ALL: [(Tab, &'static str, &'static str); 8] = [
+    pub const ALL: [(Tab, &'static str, &'static str); 9] = [
         (Tab::Home, ph::HOUSE, "Accueil"),
         (Tab::Online, ph::GLOBE, "En ligne"),
         (Tab::Settings, ph::SLIDERS_HORIZONTAL, "Réglages"),
@@ -61,6 +62,7 @@ impl Tab {
         (Tab::Logs, ph::FILE_TEXT, "Logs"),
         (Tab::Tools, ph::WRENCH, "Outils"),
         (Tab::Mods, ph::PUZZLE_PIECE, "Mods"),
+        (Tab::Keys, ph::KEYBOARD, "Touches"),
     ];
 }
 
@@ -104,6 +106,8 @@ pub struct App {
     pub logs: logs::View,
     pub tools: tools::View,
     pub mods: mods::View,
+    pub keys: keys::View,
+    pub update: update::View,
     /// The first-launch configuration, over every screen until it is done.
     pub setup: Option<setup::View>,
 }
@@ -173,6 +177,8 @@ impl App {
             search: String::new(),
             online: Default::default(),
             mods: Default::default(),
+            keys: Default::default(),
+            update: Default::default(),
             settings: Default::default(),
             perf: Default::default(),
             bench: Default::default(),
@@ -183,7 +189,16 @@ impl App {
         app.probe_hardware();
         app.probe_engine();
         app.find_game();
-        if setup::needed(&app.doc) {
+        let new_install = setup::needed(&app.doc);
+        if new_install && keys::restore_into_new(&mut app.cfg) {
+            app.touched();
+            match app.save() {
+                Ok(()) => app.say("Tes touches ont été reprises de ta dernière installation", false),
+                Err(e) => app.say(format!("Tes touches n'ont pas pu être reprises : {e:#}"), true),
+            }
+        }
+        keys::remember(&app.doc);
+        if new_install {
             app.open_setup();
         }
         Ok(app)
@@ -261,6 +276,7 @@ impl App {
                 self.cfg = cfg;
                 self.doc = self.cfg.document();
                 self.dirty = false;
+                keys::remember(&self.doc);
                 self.find_game();
             }
             Err(e) => self.say(format!("Relecture de lmb.toml impossible: {e:#}"), true),
@@ -392,6 +408,32 @@ impl App {
             fresh,
         };
         self.spawn_game(ctx, &hw, Some(&online), false, false);
+    }
+
+    /// The new version's window: nothing is downloaded before the player says so.
+    fn update_window(&mut self, ctx: &egui::Context) {
+        match self.update.window(ctx) {
+            update::Event::None => {}
+            update::Event::Install => {
+                if self.dirty
+                    && let Err(e) = self.save()
+                {
+                    self.say(format!("Enregistrement impossible: {e:#}"), true);
+                    return;
+                }
+                self.update.install(&self.root);
+            }
+            update::Event::Skip(version) => {
+                self.cfg.updates.skipped_version = version;
+                self.touched();
+                self.save_and_tell();
+            }
+            update::Event::Installed(relaunch) => match relaunch.map(|exe| larp_launcher::updater::relaunch_launcher(&exe)) {
+                Some(Ok(())) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Some(Err(e)) => self.say(format!("Mise à jour installée. Rouvre le launcher : {e:#}"), true),
+                None => self.say("Mise à jour installée. Ferme et rouvre 7th-launcher.exe", false),
+            },
+        }
     }
 
     fn spawn_game(
@@ -590,7 +632,7 @@ impl App {
             let (icon, label) = tab.entry();
             let row = egui::Rect::from_min_size(
                 egui::pos2(rect.left(), y),
-                egui::vec2(rect.width(), 42.0),
+                egui::vec2(rect.width(), 38.0),
             );
             let response = ui.interact(row, ui.scope_id().with(("nav", label)), Sense::click());
             let selected = self.tab == tab;
@@ -645,10 +687,11 @@ impl App {
             if response.clicked() {
                 clicked = Some(tab);
             }
-            y += 44.0;
+            y += 40.0;
         }
         }
         if let Some(tab) = clicked {
+            self.keys.leave();
             self.tab = tab;
         }
         let _ = y;
@@ -797,6 +840,10 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        self.keys.filter_input(input);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
@@ -812,9 +859,8 @@ impl eframe::App for App {
         }
         ctx.request_repaint_after(Duration::from_secs(1));
         // The benchmarks folder is watched whatever the tab: a run that
-        // appears while the game runs opens the Discord consent modal. The
-        // repaint keeps `tick`
-        // running at its poll interval while the window is in the
+        // appears while the game runs shows up by itself. The repaint keeps
+        // `tick` running at its poll interval while the window is in the
         // background, without any input.
         self.bench.tick(&self.root, &self.doc);
         ctx.request_repaint_after(self.bench.wakeup());
@@ -830,6 +876,10 @@ impl eframe::App for App {
             egui::pos2(full.left() + SIDEBAR_W + 28.0, full.top() + TOPBAR_H),
             egui::pos2(full.right() - 28.0, full.bottom() - 24.0),
         );
+        self.update.tick(ctx, &self.root, &self.cfg.updates);
+        if self.launch.is_none() {
+            self.update_window(ctx);
+        }
         if self.setup.is_some() {
             // Nothing behind the configuration takes a click until it is done.
             Self::drag_zone(ui, egui::Rect::from_min_size(full.min, egui::vec2(full.width(), TOPBAR_H)), "setup-drag");
@@ -879,9 +929,19 @@ impl eframe::App for App {
                     self.touched();
                 }
             }
+            Tab::Keys => {
+                let playing = self.launch.is_some();
+                if let keys::Event::Save(said) = self.keys.ui(ui, &mut self.cfg, playing) {
+                    self.touched();
+                    match self.save() {
+                        Ok(()) => self.say(said, false),
+                        Err(e) => self.say(format!("Touches non enregistrées : {e:#}"), true),
+                    }
+                }
+            }
             Tab::Tools => {
                 let game = self.game_dir();
-                match self.tools.ui(ui, &self.root, game.as_deref()) {
+                match self.tools.ui(ui, &self.root, game.as_deref(), &mut self.update) {
                     tools::Event::None => {}
                     tools::Event::Restored => {
                         self.reload(false);

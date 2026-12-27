@@ -2038,7 +2038,7 @@ pub fn bench_target(doc: &LmbDoc) -> u16 {
         .unwrap_or(BENCH_TARGET_DEFAULT)
 }
 
-/// Where the runs go besides Discord, and under which name: the 7th server
+/// Where the runs go, and under which name: the 7th server
 /// keeps them for the developers (`docs/benchmark.md`, section 8).
 #[derive(Clone, Default, PartialEq)]
 pub struct BenchSend {
@@ -2049,8 +2049,32 @@ pub struct BenchSend {
     pub tester: String,
 }
 
+/// The server and the upload key a build carries (`docs/benchmark.md`,
+/// section 8): set when a public release is compiled, never in the source.
+const BUILT_IN_SEND: (Option<&str>, Option<&str>) = (
+    option_env!("SEVENTH_BENCH_SERVER"),
+    option_env!("SEVENTH_BENCH_KEY"),
+);
+
 impl BenchSend {
     pub fn read(doc: &LmbDoc) -> Self {
+        Self::read_with(doc, BUILT_IN_SEND)
+    }
+
+    /// The server `lmb.toml` names goes before the one of the build.
+    fn read_with(doc: &LmbDoc, built_in: (Option<&str>, Option<&str>)) -> Self {
+        let mut read = Self::of_file(doc);
+        if let (true, (Some(url), Some(key))) = (read.url.is_empty(), built_in)
+            && !url.is_empty()
+            && !key.is_empty()
+        {
+            read.url = url.to_owned();
+            read.key = key.to_owned();
+        }
+        read
+    }
+
+    fn of_file(doc: &LmbDoc) -> Self {
         let key = doc_text(doc, "launcher", "bench_key");
         let url = if key.is_empty() {
             String::new()
@@ -3794,10 +3818,16 @@ mod preload_tests {
         let mut doc = LmbDoc::new();
         assert_eq!(bench_target(&doc), 60);
         doc.set("launcher", "bench_server", "http://bench.example:7790");
-        assert!(BenchSend::read(&doc).url.is_empty(), "no key, no upload");
+        assert!(BenchSend::of_file(&doc).url.is_empty(), "no key, no upload");
+        // The public build brings its own; a server set by hand goes first.
+        let built_in = (Some("http://all.example:7790"), Some("cle-publique"));
+        let public = BenchSend::read_with(&doc, built_in);
+        assert_eq!((public.url.as_str(), public.key.as_str()), ("http://all.example:7790", "cle-publique"));
+        assert!(BenchSend::read_with(&doc, (Some(""), Some(""))).url.is_empty());
         doc.set("launcher", "bench_key", "cle-secrete");
         doc.set("launcher", BENCH_TARGET_KEY, "0");
         assert_eq!(bench_target(&doc), 0);
+        assert_eq!(BenchSend::read_with(&doc, built_in).key, "cle-secrete");
         let mut vars = Map::default();
         BenchSend::read(&doc).apply(&mut vars);
         assert_eq!(vars["LARP_BENCH_UPLOAD"], "http://bench.example:7790");

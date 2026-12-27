@@ -1,8 +1,9 @@
+pub(super) use larp_settings_core::controls::french_label;
 use std::collections::BTreeMap;
 
 use larp_bench::run::Preset as BenchPreset;
 use larp_bench::tune;
-use larp_bench::ui::{BenchSnapshot, RunSummary, SendTarget};
+use larp_bench::ui::{BenchSnapshot, RunSummary};
 use larp_game::settings::When;
 use larp_ingame_ui::settings::{DEFAULT_LABEL, value};
 use larp_ingame_ui::host::{BindGroup, BindingRow, MAX_BENCH_ROUTES, MAX_BINDING_ROWS, Sensitivity};
@@ -2353,8 +2354,8 @@ impl OverlayHost for OverlaySettings {
         larp_gpu::bench::routes().get(usize::from(index)).map(|(_, text)| *text)
     }
 
-    fn bench_can_send(&self) -> [bool; 2] {
-        larp_gpu::bench::send_targets()
+    fn bench_can_send(&self) -> bool {
+        larp_gpu::bench::can_send()
     }
 
     fn bench_apply_proposal(&mut self, live_graph: bool) -> Result<bool, HostError> {
@@ -2403,99 +2404,22 @@ impl OverlayHost for OverlaySettings {
         larp_gpu::bench::compare(run, compare)
     }
 
-    fn bench_request_send(&mut self, target: SendTarget) -> Result<(), HostError> {
-        larp_gpu::bench::request_send(target).map_err(|e| {
+    fn bench_request_send(&mut self) -> Result<(), HostError> {
+        larp_gpu::bench::request_send().map_err(|e| {
             tracing::warn!(error = e, "in-game overlay: benchmark send not requested");
             HostError::Io
         })
     }
 }
 
-/// French labels of the bindable actions, by `ControlMeta.key`; an action
-/// not listed keeps its English label.
-const FRENCH_CONTROL_LABELS: &[(&str, &str)] = &[
-    ("move_up", "Avancer"),
-    ("move_down", "Reculer"),
-    ("move_left", "Gauche"),
-    ("move_right", "Droite"),
-    ("sprint", "Sprint"),
-    ("jump", "Sauter"),
-    ("reload", "Recharger"),
-    ("enter_vehicle", "Entrer / sortir du véhicule"),
-    ("interact", "Interagir"),
-    ("weapon_wheel", "Roue des armes"),
-    ("cover", "Se mettre à couvert"),
-    ("crouch", "S'accroupir"),
-    ("look_behind", "Regarder derrière"),
-    ("focus", "Focus"),
-    ("menu", "Menu"),
-    ("view", "Vue / caméra"),
-    ("dpad_up", "Croix haut"),
-    ("dpad_down", "Croix bas"),
-    ("dpad_left", "Croix gauche"),
-    ("dpad_right", "Croix droite"),
-    ("shoot_key", "Tirer"),
-    ("aim_key", "Viser"),
-    ("partial_trigger", "Gâchette partielle"),
-    ("vehicle_throttle", "Accélérer"),
-    ("vehicle_brake", "Freiner / reculer"),
-    ("handbrake", "Frein à main"),
-    ("horn", "Klaxon"),
-    ("radio_wheel", "Radio"),
-    ("headlights", "Phares"),
-    ("right_stick_mouse", "Souris sur le stick droit"),
-    ("walk", "Marcher"),
-    ("left_stick_drag", "Souris tient le stick gauche"),
-    ("right_stick_drag", "Souris tient le stick droit"),
-    ("flight_throttle_up", "Vol : gaz +"),
-    ("flight_throttle_down", "Vol : gaz -"),
-    ("flight_yaw_left", "Vol : lacet gauche"),
-    ("flight_yaw_right", "Vol : lacet droite"),
-    ("flight_pitch_down", "Vol : piquer"),
-    ("flight_pitch_up", "Vol : cabrer"),
-    ("flight_roll_left", "Vol : roulis gauche"),
-    ("flight_roll_right", "Vol : roulis droite"),
-    ("flight_fire", "Vol : tirer"),
-    ("flight_gear", "Vol : train d'atterrissage"),
-    ("melee", "Coup au corps à corps"),
-    ("confirm", "Confirmer"),
-    ("cancel", "Annuler"),
-    ("pause", "Pause"),
-    ("map", "Carte"),
-    ("camera_up", "Caméra vers le haut (clavier)"),
-    ("camera_down", "Caméra vers le bas (clavier)"),
-    ("camera_left", "Caméra à gauche (clavier)"),
-    ("camera_right", "Caméra à droite (clavier)"),
-    ("lean_forward", "Se pencher en avant"),
-    ("lean_back", "Se pencher en arrière"),
-    ("force_on_foot", "Forcer les touches à pied"),
-    ("cursor_toggle", "Capturer / libérer la souris"),
-    ("auto_center_cycle", "Recentrage caméra véhicule"),
-    ("sens_down", "Sensibilité souris -"),
-    ("sens_up", "Sensibilité souris +"),
-];
-
-/// The label of a bindable action for the panel: French where known.
-pub(super) fn french_label(meta: &crate::modules::gameinput::mouse::ControlMeta) -> &'static str {
-    FRENCH_CONTROL_LABELS
-        .iter()
-        .find(|(key, _)| *key == meta.key)
-        .map_or(meta.label, |(_, french)| french)
-}
-
-/// The group of the action at `index` in `mouse::all_controls()`: the F10
-/// Controls rows by where they act, the hidden binds under "other".
+/// The panel's group of the action at `index` in `mouse::all_controls()`.
 fn binding_group(index: usize) -> BindGroup {
-    use crate::modules::gameinput::mouse::{self, BindContext};
-    match mouse::all_controls().nth(index) {
-        // The window keys act everywhere; they sit with the other binds.
-        Some(meta) if matches!(meta.key, "force_on_foot" | "cursor_toggle" | "sens_down" | "sens_up") => BindGroup::Other,
-        Some(meta) if index < mouse::CONTROLS.len() => match mouse::bind_context(meta.key) {
-            BindContext::General => BindGroup::OnFoot,
-            BindContext::Driving => BindGroup::Driving,
-            BindContext::Flight => BindGroup::Flight,
-        },
-        _ => BindGroup::Other,
+    use larp_settings_core::controls::{ControlGroup, control_group};
+    match crate::modules::gameinput::mouse::all_controls().nth(index).map(control_group) {
+        Some(ControlGroup::OnFoot) => BindGroup::OnFoot,
+        Some(ControlGroup::Driving) => BindGroup::Driving,
+        Some(ControlGroup::Flight) => BindGroup::Flight,
+        Some(ControlGroup::Other) | None => BindGroup::Other,
     }
 }
 
@@ -2513,60 +2437,10 @@ fn binding_meta(
     Ok(meta)
 }
 
-/// The name of a key as the panel shows it: "—" for an empty slot, French
-/// for the mouse, the wheel and the common keys, the bindings' name otherwise.
+/// The name of a key as the panel shows it.
 pub(super) fn binding_key_label(vk: u8, out: &mut Line<16>) {
-    use crate::modules::gameinput::mouse::{WHEEL_DOWN_VK, WHEEL_UP_VK, vk_name};
     out.clear();
-    let french = match vk {
-        0 => "—",
-        0x01 => "Souris 1",
-        0x02 => "Souris 2",
-        0x04 => "Souris 3",
-        0x05 => "Souris 4",
-        0x06 => "Souris 5",
-        WHEEL_UP_VK => "Molette haut",
-        WHEEL_DOWN_VK => "Molette bas",
-        0x20 => "Espace",
-        0x0D => "Entrée",
-        0x1B => "Échap",
-        0x10 => "Maj",
-        0xA0 => "Maj gauche",
-        0xA1 => "Maj droite",
-        0x11 => "Ctrl",
-        0xA2 => "Ctrl gauche",
-        0xA3 => "Ctrl droite",
-        0x12 => "Alt",
-        0xA4 => "Alt gauche",
-        0xA5 => "Alt droite",
-        0x09 => "Tab",
-        0x08 => "Retour arrière",
-        0x2E => "Suppr",
-        0x2D => "Inser",
-        0x24 => "Début",
-        0x23 => "Fin",
-        0x21 => "Page haut",
-        0x22 => "Page bas",
-        0x26 => "Haut",
-        0x28 => "Bas",
-        0x25 => "Gauche",
-        0x27 => "Droite",
-        0x14 => "Verr. maj",
-        0x60..=0x69 => {
-            let _ = std::fmt::Write::write_fmt(out, format_args!("Pavé {}", vk - 0x60));
-            return;
-        }
-        0x6A => "Pavé *",
-        0x6B => "Pavé +",
-        0x6D => "Pavé -",
-        0x6E => "Pavé .",
-        0x6F => "Pavé /",
-        other => {
-            let _ = std::fmt::Write::write_fmt(out, format_args!("{}", vk_name(other)));
-            return;
-        }
-    };
-    let _ = std::fmt::Write::write_str(out, french);
+    let _ = std::fmt::Write::write_str(out, &larp_settings_core::controls::key_label_fr(vk));
 }
 
 fn refresh_hz() -> u16 {

@@ -926,6 +926,14 @@ conduite : écart 2,97 ms, 85 sauts pour mille, 25 % des images retenues,
 **La ville réelle est donc sous les 35 fps du critère** et plus lourde que
 le benchmark (33 à 40 fps). Le mur est le CPU, pas la carte.
 
+**Premier benchmark du moteur livré** (`20261227-173425`, a47ff78) :
+37,5 fps, 1 % low 24,5, p99 37,8 ms, écart 1,77 ms, 4,6 pics pour mille,
+aucune image de caméra manquée sur 5 631. C'est le run le plus régulier à
+ce jour, mais il était **bridé à 40 fps** (`frame_rate = 40`, 38 % des
+images à 25 ms) : ni la moyenne ni le temps CPU ne se comparent aux runs
+précédents, et limiteur, lissage et caméra corrigée ont changé ensemble.
+La référence 0.9.6 demande un run sans limite.
+
 ### Objectifs 0.9.6 (fixés par l'utilisateur)
 
 1. Réduire le temps d'image, d'abord en ville dense (point de départ :

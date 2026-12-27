@@ -5,7 +5,7 @@
 
 use larp_bench::ui::{
     BenchPhase, BenchSnapshot, Bound, Cause, Mark, MarkKind, Memory, Phases,
-    ProposalView, RunSummary, SceneSummary, SendState, SendTarget,
+    ProposalView, RunSummary, SceneSummary, SendState,
 };
 
 use crate::host::{MAX_BENCH_ROUTES, OverlayHost};
@@ -328,17 +328,13 @@ pub fn gpu_split(p: &Phases) -> Line<64> {
     out.fr()
 }
 
-/// The words of a send button in a state.
-pub fn send_label(target: SendTarget, sent: SendState) -> &'static str {
-    match (target, sent) {
-        (SendTarget::Discord, SendState::NotSent) => "Envoyer sur Discord",
-        (SendTarget::Discord, SendState::Requested) => "Envoi sur Discord…",
-        (SendTarget::Discord, SendState::Sent) => "Envoyé sur Discord",
-        (SendTarget::Discord, SendState::Failed) => "Discord : échec, réessayer",
-        (SendTarget::Server, SendState::NotSent) => "Envoyer à notre serveur",
-        (SendTarget::Server, SendState::Requested) => "Envoi au serveur…",
-        (SendTarget::Server, SendState::Sent) => "Envoyé à notre serveur",
-        (SendTarget::Server, SendState::Failed) => "Serveur : échec, réessayer",
+/// The words of the send button in a state.
+pub fn send_label(sent: SendState) -> &'static str {
+    match sent {
+        SendState::NotSent => "Envoyer à notre serveur",
+        SendState::Requested => "Envoi au serveur…",
+        SendState::Sent => "Envoyé à notre serveur",
+        SendState::Failed => "Serveur : échec, réessayer",
     }
 }
 
@@ -391,19 +387,19 @@ pub fn run_progress(route_text: Option<&str>, s: &BenchSnapshot) -> f32 {
 }
 
 /// The buttons of the results: apply the proposed settings and confirm them (the last run,
-/// while its session may go on), send to Discord, send to the 7th server (the last run, to
-/// the places this PC reaches), back. A new benchmark starts from the launcher only.
+/// while its session may go on), send to the 7th server (the last run, when this PC has
+/// one), back. A new benchmark starts from the launcher only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResultsAction {
-    Send(SendTarget),
+    Send,
     Apply,
     Back,
 }
 
 impl ResultsAction {
-    pub fn label(self, sent: [SendState; 2]) -> &'static str {
+    pub fn label(self, sent: SendState) -> &'static str {
         match self {
-            ResultsAction::Send(target) => send_label(target, sent[target as usize]),
+            ResultsAction::Send => send_label(sent),
             ResultsAction::Apply => "Appliquer et confirmer",
             ResultsAction::Back => "Retour",
         }
@@ -412,7 +408,7 @@ impl ResultsAction {
 
 /// The buttons of a results screen, in order.
 #[derive(Clone, Copy, Debug)]
-pub struct Actions([ResultsAction; 4], usize);
+pub struct Actions([ResultsAction; 3], usize);
 
 impl std::ops::Deref for Actions {
     type Target = [ResultsAction];
@@ -498,10 +494,10 @@ pub struct BenchState {
     /// Results screen: the focused button, 1-based into `actions()`; 0 while
     /// nothing has the focus, or the scene list of the details has it.
     pub action: usize,
-    /// What each send button shows, by `SendTarget`: the engine's word when it has one, else the shell's.
-    pub sent: [SendState; 2],
-    /// Where this PC can send a run, by `SendTarget`.
-    pub can_send: [bool; 2],
+    /// What the send button shows: the engine's word when it has one, else the shell's.
+    pub sent: SendState,
+    /// Whether this PC has a server to send runs to.
+    pub can_send: bool,
     /// When the shown run's send state was last read back from the host.
     pub sent_polled_at: f64,
     /// The sheet was opened by the run itself (the launcher started it): leaving the
@@ -530,8 +526,8 @@ impl Default for BenchState {
             mark: 0,
             details: false,
             action: 0,
-            sent: [SendState::NotSent; 2],
-            can_send: [false; 2],
+            sent: SendState::NotSent,
+            can_send: false,
             sent_polled_at: 0.0,
             adopted: false,
             progress: 0.0,
@@ -615,7 +611,7 @@ impl BenchState {
 
     /// The buttons under the results, in order.
     pub fn actions(&self) -> Actions {
-        let mut out = Actions([ResultsAction::Back; 4], 0);
+        let mut out = Actions([ResultsAction::Back; 3], 0);
         let mut push = |action| {
             out.0[out.1] = action;
             out.1 += 1;
@@ -623,10 +619,8 @@ impl BenchState {
         if self.apply_available() {
             push(ResultsAction::Apply);
         }
-        for target in SendTarget::ALL {
-            if self.is_last() && self.can_send[target as usize] {
-                push(ResultsAction::Send(target));
-            }
+        if self.is_last() && self.can_send {
+            push(ResultsAction::Send);
         }
         push(ResultsAction::Back);
         out
@@ -658,14 +652,14 @@ impl BenchState {
         }
     }
 
-    /// The send states to show: the engine's once it says more than the shell knows.
-    pub fn shown_sent(&self) -> [SendState; 2] {
-        let engine = self.shown.as_deref().map_or([SendState::NotSent; 2], |run| run.sent);
-        SendTarget::ALL.map(|t| match (self.sent[t as usize], engine[t as usize]) {
+    /// The send state to show: the engine's once it says more than the shell knows.
+    pub fn shown_sent(&self) -> SendState {
+        let engine = self.shown.as_deref().map_or(SendState::NotSent, |run| run.sent);
+        match (self.sent, engine) {
             (SendState::Requested, done @ (SendState::Sent | SendState::Failed)) => done,
             (SendState::NotSent, other) => other,
             (own, _) => own,
-        })
+        }
     }
 
     /// Whether a run is on: the strip is drawn and the input held.
@@ -794,8 +788,7 @@ mod tests {
         let scene = SceneSummary { phases: p, memory: m, ..SceneSummary::default() };
         assert_eq!(scene_compact(&scene).as_str(), "CPU 28,6 ms · GPU 21,1 ms · VRAM 10,1 Go");
         assert_eq!(scene_compact(&SceneSummary::default()).as_str(), "");
-        assert_eq!(send_label(SendTarget::Discord, SendState::Requested), "Envoi sur Discord…");
-        assert_eq!(send_label(SendTarget::Server, SendState::Failed), "Serveur : échec, réessayer");
+        assert_eq!(send_label(SendState::Failed), "Serveur : échec, réessayer");
     }
 
     #[test]
@@ -819,43 +812,39 @@ mod tests {
         run.id = larp_bench::ui::Text::from_str("20261227-101200");
         run.scene_len = 2;
         b.shown = Some(Box::new(run.clone()));
-        b.can_send = [true; 2];
+        b.can_send = true;
         assert!(!b.is_last(), "no last run: nothing to send");
         assert_eq!(&*b.actions(), [ResultsAction::Back]);
         b.last = Some(Box::new(run));
         assert!(b.is_last());
-        let (discord, server) = (ResultsAction::Send(SendTarget::Discord), ResultsAction::Send(SendTarget::Server));
-        assert_eq!(&*b.actions(), [discord, server, ResultsAction::Back]);
+        assert_eq!(&*b.actions(), [ResultsAction::Send, ResultsAction::Back]);
         assert_eq!(b.focused_action(), None, "nothing is sent by a key pressed too soon");
         // The summary has no scene list: the arrows walk the buttons.
         b.step_down();
-        assert_eq!((b.scene, b.focused_action()), (0, Some(discord)));
+        assert_eq!((b.scene, b.focused_action()), (0, Some(ResultsAction::Send)));
         b.step_up();
-        assert_eq!(b.focused_action(), Some(discord), "the first button holds");
+        assert_eq!(b.focused_action(), Some(ResultsAction::Send), "the first button holds");
         b.action = 0;
         b.details = true;
         b.step_down();
         assert_eq!((b.scene, b.action), (1, 0));
         b.step_down();
         assert_eq!((b.scene, b.action), (1, 1));
-        assert_eq!(b.focused_action(), Some(discord));
-        b.step_down();
-        assert_eq!(b.focused_action(), Some(server));
+        assert_eq!(b.focused_action(), Some(ResultsAction::Send));
         b.step_down();
         b.step_down();
         assert_eq!(b.focused_action(), Some(ResultsAction::Back), "the last button holds");
-        b.step_up();
         b.step_up();
         b.step_up();
         assert_eq!((b.scene, b.action), (1, 0));
         b.step_up();
         b.step_up();
         assert_eq!((b.scene, b.action), (0, 0), "the first scene holds");
-        b.sent[1] = SendState::Requested;
-        assert_eq!(b.shown_sent(), [SendState::NotSent, SendState::Requested]);
-        b.shown.as_mut().unwrap().sent[1] = SendState::Sent;
-        assert_eq!(b.shown_sent(), [SendState::NotSent, SendState::Sent], "the engine's word wins once it has one");
-        b.can_send = [false; 2];
+        b.sent = SendState::Requested;
+        assert_eq!(b.shown_sent(), SendState::Requested);
+        b.shown.as_mut().unwrap().sent = SendState::Sent;
+        assert_eq!(b.shown_sent(), SendState::Sent, "the engine's word wins once it has one");
+        b.can_send = false;
         assert_eq!(&*b.actions(), [ResultsAction::Back], "a PC with nowhere to send offers no send");
     }
 

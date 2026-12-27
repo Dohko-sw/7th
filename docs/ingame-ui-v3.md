@@ -159,11 +159,10 @@ player leaves it. It opens on the **summary**, one centred block, 1040 px wide:
 - `Réglages proposés`: the FPS to expect, the three scores in percent, one row
   per change (as many as fit, the rest counted), `Appliquer et confirmer` in
   accent. No change: the explanation. No target: where to choose one;
-- `Envoyer ce benchmark ?`: `Envoyer sur Discord` and `Envoyer à notre
-  serveur` (only for the last run saved, and each only when this PC can reach
-  it; a click sends at once, and each reads its own `Envoi…`, `Envoyé…` or
-  `échec, réessayer` from `RunSummary::sent`, read back every 0,5 s while a
-  send is on the way);
+- `Envoyer ce benchmark ?`: `Envoyer à notre serveur` (only for the last run
+  saved, on a PC with a server; the click sends at once and the button reads
+  `Envoi…`, `Envoyé…` or `échec, réessayer` from `RunSummary::sent`, read back
+  every 0,5 s while the send is on the way);
 - `Retour` and `Détails`.
 
 The arrows walk the buttons, Enter presses the focused one, and none has the
@@ -234,7 +233,6 @@ pub struct Phases { pub cpu_ms: f32, pub game_ms: f32, pub submit_ms: f32, pub p
 pub struct Memory { pub vram_start: u32, pub vram_end: u32, pub vram_peak: u32, pub vram_budget: u32,
                     pub ram_start: u32, pub ram_end: u32, pub ram_peak: u32 }   // MiB
 pub enum SendState { NotSent, Requested, Sent, Failed }
-pub enum SendTarget { Discord, Server }
 
 pub struct SceneSummary {
     pub name: Line<40>, pub fps: f32, pub low_1: f32, pub fps_shown: Option<f32>,
@@ -256,7 +254,7 @@ pub struct RunSummary {
     pub trace: [f32; TRACE_POINTS],
     pub phases: Phases, pub memory: Memory, pub pipelines_missing: u16,
     pub folder: Text<160>,            // where the files are
-    pub sent: [SendState; 2],         // by SendTarget
+    pub sent: SendState,
     pub proposal: Option<ProposalView>,  // a run with a target
 }
 ```
@@ -273,8 +271,8 @@ fn bench_stop(&mut self);
 fn bench_snapshot(&self) -> Option<BenchSnapshot>;                       // Some while a run is on or just ended
 fn bench_last(&self) -> Option<Box<RunSummary>>;                         // called on open and on Done, not in build()
 fn bench_compare(&self, run: &RunSummary, compare: u8) -> Option<Box<RunSummary>>;
-fn bench_can_send(&self) -> [bool; 2];                                   // by SendTarget
-fn bench_request_send(&mut self, target: SendTarget) -> Result<(), HostError>;
+fn bench_can_send(&self) -> bool;
+fn bench_request_send(&mut self) -> Result<(), HostError>;
 ```
 
 `Box` allocations happen in the host on `tick()` after a state change, never
@@ -289,4 +287,4 @@ shell shows `Requested` on `Ok`, `Failed` on `Err`, then whatever
 
 The host implementation (`crates/larp-hle/src/settings/overlay.rs`) calls
 `larp_gpu::bench::{routes, confirm, stop, snapshot, last, compare,
-send_targets, request_send}` whose signatures `docs/benchmark.md` section 4 fixes.
+can_send, request_send}` whose signatures `docs/benchmark.md` section 4 fixes.

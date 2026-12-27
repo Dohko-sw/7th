@@ -196,28 +196,15 @@ pub struct Memory {
     pub ram_peak: u32,
 }
 
-/// Whether the run's report was handed to the launcher for Discord.
+/// Whether the run was sent to the 7th server.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SendState {
     #[default]
     NotSent,
-    /// The request file is written; the launcher picks it up.
+    /// On its way.
     Requested,
     Sent,
-    /// The launcher has no webhook, or the request could not be written.
     Failed,
-}
-
-/// The two places a run can be sent to, each with its own button and its own state.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SendTarget {
-    Discord,
-    /// The 7th server, which keeps the run for the developers and posts nothing.
-    Server,
-}
-
-impl SendTarget {
-    pub const ALL: [SendTarget; 2] = [SendTarget::Discord, SendTarget::Server];
 }
 
 /// The live state of a run, polled every tick while the phase is not `Idle`.
@@ -428,8 +415,7 @@ pub struct RunSummary {
     pub pipelines_missing: u16,
     /// Where the files are, for the results screen.
     pub folder: Text<160>,
-    /// By `SendTarget`.
-    pub sent: [SendState; 2],
+    pub sent: SendState,
     /// What the run proposes for its target, when one was picked.
     pub proposal: Option<ProposalView>,
 }
@@ -460,7 +446,7 @@ impl Default for RunSummary {
             memory: Memory::default(),
             pipelines_missing: 0,
             folder: Text::new(),
-            sent: [SendState::NotSent; 2],
+            sent: SendState::NotSent,
             proposal: None,
         }
     }
@@ -673,7 +659,7 @@ mod tests {
         assert_eq!(s.scenes()[0].trace.iter().filter(|&&v| v == 90.0).count(), 1);
         // Without phases nothing is claimed.
         assert_eq!((s.phases.bound, s.pipelines_missing, s.memory.vram_peak), (Bound::Unknown, 0, 0));
-        assert_eq!((s.folder.as_str(), s.sent), ("", [SendState::NotSent; 2]));
+        assert_eq!((s.folder.as_str(), s.sent), ("", SendState::NotSent));
     }
 
     #[test]
