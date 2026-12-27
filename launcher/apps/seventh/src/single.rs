@@ -1,0 +1,70 @@
+//! One launcher window at a time. The first process holds a named mutex for
+//! as long as it runs; a second one finds the mutex taken, brings the first
+//! window forward and quits before drawing anything. The `--play` child
+//! never takes the slot: it has no window.
+use anyhow::Result;
+
+/// The slot's name: per session (`Local\`), so two Windows users on one
+/// machine each get their own launcher.
+#[cfg(windows)]
+const SLOT: windows::core::PCWSTR = windows::core::w!("Local\\SeventhLauncherGuiV1");
+/// The window's title, the one `app::run` sets, so the second process can
+/// find the first one's window without knowing its class name.
+pub const WINDOW_TITLE: &str = "7th";
+
+/// Held by the running launcher; dropping it frees the slot.
+pub struct Slot {
+    #[cfg(windows)]
+    _handle: std::os::windows::io::OwnedHandle,
+}
+
+/// `Ok(Some)` when this process is the launcher; `Ok(None)` when another
+/// window already is, in which case that window has been brought forward.
+pub fn claim() -> Result<Option<Slot>> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+        use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+        use windows::Win32::System::Threading::CreateMutexW;
+        // SAFETY: CreateMutexW takes no pointers of ours besides the static
+        // name; the handle it returns is owned here and closed on drop.
+        let (handle, taken) = unsafe {
+            let handle = CreateMutexW(None, false, SLOT)?;
+            let taken = GetLastError() == ERROR_ALREADY_EXISTS;
+            (OwnedHandle::from_raw_handle(handle.0), taken)
+        };
+        if taken {
+            focus_existing();
+            return Ok(None);
+        }
+        Ok(Some(Slot { _handle: handle }))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(Some(Slot {}))
+    }
+}
+
+/// Brings the first launcher's window forward: it may still be creating its
+/// window when the second process starts, hence the short retry.
+#[cfg(windows)]
+fn focus_existing() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
+    };
+    use windows::core::HSTRING;
+    let title = HSTRING::from(WINDOW_TITLE);
+    for _ in 0..40 {
+        // SAFETY: plain user32 calls on a window handle we only read.
+        unsafe {
+            if let Ok(hwnd) = FindWindowW(None, &title) {
+                if IsIconic(hwnd).as_bool() {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                }
+                let _ = SetForegroundWindow(hwnd);
+                return;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}

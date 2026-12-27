@@ -1,0 +1,17 @@
+[package]
+name = "larp-online"
+description = "7th online: the in-engine multiplayer client (LARP_ONLINE=1), on the seventh-proto wire protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+seventh-proto.workspace = true
+larp-weather.workspace = true
+larp-ui.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

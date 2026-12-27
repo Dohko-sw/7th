@@ -1,0 +1,34 @@
+[package]
+name = "seventh-launcher"
+version = "0.9.5"
+edition = "2024"
+publish = false
+description = "7th launcher: the private fork's launcher, a new interface on the larp-launcher library"
+
+[[bin]]
+name = "7th-launcher"
+path = "src/main.rs"
+
+[features]
+# The online mode. Off by default: a public build shows it as "Bientôt" and
+# refuses `--online`. The private install is built with `--features online`.
+online = []
+
+[dependencies]
+larp-launcher = { path = "../larp-launcher" }
+larp-settings = { path = "../../crates/larp-settings" }
+larp-settings-core.workspace = true
+seventh-proto = { path = "../../../crates/seventh-proto" }
+larp-bench = { path = "../../../crates/larp-bench" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "links"] }
+rfd = { version = "0.18", default-features = false }
+egui-phosphor = "0.15"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+time = { version = "0.3", features = ["formatting", "local-offset"] }
+ureq = "3"
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }

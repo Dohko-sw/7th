@@ -1,0 +1,13 @@
+# Vendored from https://github.com/MistaOmega/VItals (crates/vitals-host), MIT.
+# Workspace-inherited fields of the original replaced by their values.
+[package]
+name = "vitals-host"
+description = "Publishes a runtime's frame data to the VItals benchmark. No dependencies."
+version = "0.3.4"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+publish = false
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

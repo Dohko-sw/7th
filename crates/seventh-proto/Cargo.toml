@@ -1,0 +1,9 @@
+[package]
+name = "seventh-proto"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later AND MIT"
+publish = false
+description = "7th online wire protocol (derived from vimp-proto 0.1.0, MIT)"
+
+[dependencies]

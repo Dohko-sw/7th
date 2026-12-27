@@ -1,0 +1,40 @@
+#![forbid(unsafe_code)]
+
+pub mod achievements;
+pub mod anim;
+pub mod bench;
+pub mod bundle;
+mod canon;
+pub mod ext;
+pub mod host;
+pub mod input;
+pub mod line;
+pub mod paint;
+pub(crate) mod paint_bench;
+pub mod prewarm;
+pub mod restart;
+pub mod settings;
+pub mod shell;
+pub mod showcase;
+pub mod telemetry;
+pub mod truth;
+
+pub use achievements::{
+    AchievementFilter, AchievementNotice, AchievementRowView, AchievementSettingsView,
+    AchievementTier, AchievementToastPosition, AchievementToastsMode, AchievementsSnapshot,
+};
+pub use bundle::BundleNotice;
+pub use host::{
+    BindGroup, BindingRow, DisplayInfo, GamePauseState, HostError, MAX_BINDING_ROWS, OverlayHost,
+    ToastKind,
+};
+pub use input::{
+    Device, InputController, InputEvent, InputKind, Key, Owner, PadButton, PadFamily, Replay,
+    Replays, Routed, Verdict, WHEEL_DOWN_VK, WHEEL_UP_VK,
+};
+pub use prewarm::{PrewarmLook, PrewarmReport};
+pub use restart::{PendingSet, RestartTracker};
+pub use settings::{Canon, IdSet, SettingId, Settings, Tab, When};
+pub use shell::{HudMode, OverlayShell, Screen, SheetState, ToastState, ViewMode};
+pub use telemetry::{FgHealth, FrameSample, HudCorner, PerfStats, PerfStatus, Telemetry};
+pub use truth::{Feature, PipelineBase, Status, Truth};
