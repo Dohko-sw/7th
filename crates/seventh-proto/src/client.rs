@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::blob;
+use crate::pose::{self, Bones, FromServer};
 use crate::{newer16, ClockSync, Item, Moved, Msg, Pose, RelRecv, RelSend, Timeline, VERSION};
 
 /// An entity of someone else's, as this client knows it.
@@ -15,6 +16,10 @@ pub struct Remote {
     pub nodes: BTreeMap<u8, (u16, Vec<u8>)>,
     pub timeline: Timeline,
 }
+
+/// Poses kept for the caller at most, and how often this game says that it reads them.
+const BONES_KEPT: usize = 256;
+const READS_EVERY_MS: u64 = 3_000;
 
 /// An event from someone else: (entity, shared-clock time, kind, data).
 pub type Event = (u16, u32, u8, Vec<u8>);
@@ -42,6 +47,13 @@ pub struct Client {
     pub spawn: Option<[f32; 4]>,
     /// Chat lines received (speaker id, text), for the caller to take.
     pub chat: Vec<(u16, String)>,
+    /// This game shows the others' bones ([`crate::pose`]): said to the server.
+    pub reads_bones: bool,
+    /// The server passes them on.
+    pub relays_bones: bool,
+    /// Those received, for the caller to take.
+    pub bones: Vec<(u16, Bones)>,
+    asked_bones: Option<u64>,
     asm: blob::Asm,
     my_nodes: HashMap<(u16, u8), (u16, Vec<u8>)>,
     last_hello: Option<u64>,
@@ -72,6 +84,10 @@ impl Client {
             blobs: Vec::new(),
             spawn: None,
             chat: Vec::new(),
+            reads_bones: false,
+            relays_bones: false,
+            bones: Vec::new(),
+            asked_bones: None,
             asm: blob::Asm::default(),
             my_nodes: HashMap::new(),
             last_hello: None,
@@ -83,6 +99,16 @@ impl Client {
     }
 
     pub fn on_datagram(&mut self, b: &[u8], now: u64) {
+        match pose::from_server(b).filter(|_| self.reads_bones && self.id.is_some()) {
+            Some(FromServer::Relays) => return self.relays_bones = true,
+            Some(FromServer::Of(net, bones)) => {
+                if self.remotes.contains_key(&net) && self.bones.len() < BONES_KEPT {
+                    self.bones.push((net, bones));
+                }
+                return;
+            }
+            None => {}
+        }
         let Some(m) = Msg::decode(b) else { return };
         match m {
             Msg::Welcome { id, server_ms, .. } if self.id.is_none() => {
@@ -189,6 +215,13 @@ impl Client {
         self.out.push(Msg::Move { net, seq: self.move_seq, t, pose }.encode());
     }
 
+    /// My bones, if the server passes them on.
+    pub fn send_bones(&mut self, bones: &Bones) {
+        if self.id.is_some() && self.relays_bones {
+            self.out.push(bones.encode());
+        }
+    }
+
     /// A state node of mine: sent (reliably) only when it changes, and again after a rejoin.
     pub fn set_node(&mut self, net: u16, node: u8, data: Vec<u8>) {
         let e = self.my_nodes.entry((net, node)).or_insert((0, Vec::new()));
@@ -255,6 +288,11 @@ impl Client {
                 self.out.push(Msg::Ping { t: now }.encode());
                 self.last_ping = Some(now);
                 self.pings += 1;
+            }
+            // Again and again: one may be lost.
+            if self.reads_bones && self.asked_bones.is_none_or(|t| now.saturating_sub(t) >= READS_EVERY_MS) {
+                self.out.push(pose::reads());
+                self.asked_bones = Some(now);
             }
             for m in self.tx.due(now, 32) {
                 self.out.push(m.encode());

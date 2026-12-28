@@ -180,7 +180,7 @@ impl Street {
         }
         let riding = g.vehicle_of(ped);
         self.last_car = riding.or(self.last_car);
-        let mut keep: Vec<Entity> = [self.last_car, g.getting_in(ped).map(|v| v.0)].into_iter().flatten().collect();
+        let mut keep: Vec<Entity> = [self.last_car, g.boarding(ped).and_then(|v| v.0)].into_iter().flatten().collect();
         keep.extend(self.people.values().map(|p| p.ped).chain(cars.street()));
         if around {
             g.empty_streets(me.1, 2.0 * RADIUS_M, &keep);
@@ -306,7 +306,7 @@ fn number(next: &mut u16) -> u16 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::crowd::Ride;
     use crate::remotes::fake::FakeGame;
@@ -328,6 +328,10 @@ mod tests {
             train: false,
             ride: None,
         }
+    }
+
+    pub(crate) fn a_car() -> Near {
+        someone(77, Kind::Vehicle, 2.0)
     }
 
     struct Run {
@@ -426,7 +430,7 @@ mod tests {
         assert!(!out.iter().any(|o| matches!(o, Outgoing::Claim { .. })), "{out:?}");
         assert!(r.g.filled.iter().all(|f| *f == 0.0) && r.g.filled.len() == 5 && r.g.emptied.is_empty());
         r.g.facts.stars = 0;
-        r.g.getting_in = Some(([1, 0], -1));
+        r.g.getting_in = Some((Some([1, 0]), -1));
         (0..5).for_each(|_| drop(r.step(4, &other)));
         assert_eq!(r.g.emptied.last(), Some(&(AT, 2.0 * RADIUS_M, vec![[1, 0]])));
         // Alone again: its own street is back, once.
@@ -450,7 +454,7 @@ mod tests {
         r.g.seated.insert([2, 0], ([1, 0], -1));
         r.view.owned.remove(&net);
         let pose = Some(Pose { pos: [20.0, 0.0, 10.0], ..Pose::default() });
-        r.view.cars.push(crate::cars::CarInfo { net, model: Some(Model { model: 0x101, look: 0 }), pose, ahead: pose });
+        r.view.cars.push(crate::cars::CarInfo { net, model: Some(Model { model: 0x101, look: 0 }), pose, ahead: pose, condition: None });
         r.view.riders.push((9, net, -1));
         let out: Vec<_> = (0..6).flat_map(|_| r.step(4, &other)).collect();
         assert!(r.g.log.contains(&format!("get out {:?}", [2u64, 0])));

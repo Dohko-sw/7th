@@ -17,6 +17,7 @@ use crate::bench_route::{
     validate_created_cam,
 };
 use crate::spawn_spot::{Native, NativeContext, NativeFn, call_native, float_bits, vector_cells};
+use larp_online::pose::title as pose;
 
 /// Verified 1.0.2.1 handler (the same `bench_route` uses): `RENDER_SCRIPT_CAMS(render, ease,
 /// ease_time, p3, p4, p5)`.
@@ -190,6 +191,31 @@ const SCREEN_HOOKS: [Hook; 3] = [
     },
 ];
 
+/// What a body's bones go through, on the title's animation threads: both or neither
+/// ([`larp_online::pose`]).
+const POSE_HOOKS: [Hook; 2] = [
+    Hook {
+        name: "the working out of muscles",
+        without: "the others' animations are not shown, they only walk",
+        rva: pose::MUSCLES,
+        bytes: &pose::MUSCLES_BYTES,
+        displaced: 6,
+        rip_relative: &[],
+        to: || pose::muscles_detour as *const () as usize,
+        original: &pose::ORIG_MUSCLES,
+    },
+    Hook {
+        name: "the building of a skeleton",
+        without: "the others' animations are not shown, they only walk",
+        rva: pose::BUILD,
+        bytes: &pose::BUILD_BYTES,
+        displaced: 6,
+        rip_relative: &[],
+        to: || pose::build_detour as *const () as usize,
+        original: &pose::ORIG_BUILD,
+    },
+];
+
 unsafe extern "system" fn add_tab_detour(bar: usize, item: usize) {
     let at = ORIG_ADD_TAB.load(Ordering::Acquire);
     if at != 0 {
@@ -321,7 +347,7 @@ fn phone_off(base: usize) {
 }
 
 fn place_hooks(base: usize) {
-    for h in HOOKS.iter().chain(&STORY_HOOKS).chain(&SCREEN_HOOKS) {
+    for h in HOOKS.iter().chain(&STORY_HOOKS).chain(&SCREEN_HOOKS).chain(&POSE_HOOKS) {
         let target = base + h.rva;
         // SAFETY: the mapped image of the build checked by hash; a site is within its code.
         let same = unsafe { std::slice::from_raw_parts(target as *const u8, h.bytes.len()) } == h.bytes;
@@ -337,6 +363,7 @@ fn place_hooks(base: usize) {
             Err(e) => tracing::warn!("online: no hook on {} ({e}): {}", h.name, h.without),
         }
     }
+    tracing::info!("online: pose: {}", if pose::hooked() { "both hooks are in place" } else { "off: a hook is missing (see above)" });
 }
 
 fn keys(d: &larp_hle::modules::gameinput::OnlineDown) -> larp_hle::modules::gameinput::OnlineKeys {
@@ -396,12 +423,16 @@ fn paint(p: &mut larp_online::ui::Painter) {
     larp_online::ui::paint(p, larp_gpu::overlay::ingame::is_open());
 }
 
-/// The character menu's or the phone's.
+/// The character menu's, the phone's or the homes' page's.
 fn menu_open() -> bool {
-    larp_online::menu::is_open() || larp_online::phone::is_open()
+    larp_online::menu::is_open() || larp_online::phone::is_open() || larp_online::homes::page::is_open()
 }
 
 fn menu(i: &larp_hle::modules::gameinput::OnlineMenuInput) {
+    if !larp_online::menu::is_open() && larp_online::homes::page::is_open() {
+        let mouse = i.pointer.map(|(x, y, left)| larp_online::homes::page::Mouse { x, y, left, right: i.buttons[0], middle: i.buttons[1] });
+        return larp_online::homes::page::input(i.keys, mouse, i.wheel);
+    }
     if !larp_online::menu::is_open() {
         return larp_online::phone::input(i.keys, i.phone, i.pointer, i.wheel);
     }
@@ -421,8 +452,8 @@ fn camera() -> Option<larp_online::ui::CameraPose> {
     })
 }
 
-/// The phone's page is in `phone` beside the engine; what the browser keeps goes with the online
-/// profile.
+/// The phone's page is in `phone` beside the engine, the homes' in `home`; what the browser keeps
+/// goes with the online profile.
 #[cfg(windows)]
 fn phone_setup() {
     let bin = std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_path_buf));
@@ -430,11 +461,14 @@ fn phone_setup() {
         (Some(bin), Ok(c)) => {
             larp_online::circle::keep_in(c.data_dir.join("online-circles.txt"));
             larp_online::sellers::keep_in(c.data_dir.join("online-sellers.txt"));
-            larp_online::phone::set_up(larp_online::phone::Setup {
-                page: bin.join("phone"),
-                profile: c.data_dir.join("phone-web"),
+            larp_online::homes::studio::keep_in(&c.data_dir);
+            let page = |name: &str| larp_online::phone::Setup {
+                page: bin.join(name),
+                profile: c.data_dir.join(format!("{name}-web")),
                 window: larp_hle::modules::gameinput::mouse::game_window,
-            })
+            };
+            larp_online::phone::set_up(page("phone"));
+            larp_online::homes::page::set_up(page("home"));
         }
         _ => tracing::warn!("online: no phone: its folders are not known"),
     }
@@ -497,14 +531,15 @@ pub fn install(blake3_hex: &str, base: usize) {
     tracing::info!("online: overlay, camera and key hooks registered");
 }
 
-/// A character's photo, cut out of the next frame shown.
-fn photo(path: &std::path::Path, f: larp_online::photo::Frame) -> bool {
+/// A photo of a character or a home, cut out of the next frame shown.
+fn photo(path: &std::path::Path, f: larp_online::photo::Frame, most: usize) -> bool {
     larp_gpu::hdrshot::portrait(larp_gpu::hdrshot::Portrait {
         path: path.to_path_buf(),
         centre: f.centre,
         width: f.width,
         top: f.top,
         bottom: f.bottom,
+        most,
     })
 }
 
@@ -514,7 +549,7 @@ mod tests {
 
     #[test]
     fn each_hook_moves_whole_instructions_of_its_checked_bytes() {
-        for h in HOOKS.iter().chain(&STORY_HOOKS).chain(&SCREEN_HOOKS) {
+        for h in HOOKS.iter().chain(&STORY_HOOKS).chain(&SCREEN_HOOKS).chain(&POSE_HOOKS) {
             assert!((5..=19).contains(&h.displaced) && h.displaced < h.bytes.len(), "{}", h.name);
             assert!(h.rip_relative.iter().all(|at| at + 4 <= h.displaced), "{}", h.name);
         }

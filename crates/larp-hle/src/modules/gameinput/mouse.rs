@@ -3664,6 +3664,14 @@ pub(super) fn overlay_wheel_notches(open: bool) -> i8 {
     notches.clamp(i32::from(i8::MIN), i32::from(i8::MAX)) as i8
 }
 
+/// The settings panel's share of [`overlay_wheel_notches`]. Shut, it drops what was turned, but not
+/// while the online client's menu is up (`online`): that is asked next, in the same poll, and the
+/// notches are its own.
+#[cfg(windows)]
+pub(super) fn panel_wheel_notches(open: bool, online: bool) -> i8 {
+    if online && !open { 0 } else { overlay_wheel_notches(open) }
+}
+
 #[cfg(windows)]
 pub(super) fn refresh_overlay_cursor() {
     use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
@@ -7685,6 +7693,13 @@ melee = Mouse4
         assert_eq!(overlay_wheel_notches(true), 0, "the half notch from before the close is gone");
         assert!(window_message(hwnd, WM_MOUSEWHEEL, turn(60), 0, || true, || false));
         assert_eq!(overlay_wheel_notches(true), 1);
+        // The online client's menu is up, the panel shut: each poll asks for the panel first.
+        assert!(window_message(hwnd, WM_MOUSEWHEEL, turn(240), 0, || true, || false));
+        assert_eq!((panel_wheel_notches(false, true), overlay_wheel_notches(true)), (0, 2), "the menu's");
+        assert!(window_message(hwnd, WM_MOUSEWHEEL, turn(120), 0, || true, || false));
+        assert_eq!((panel_wheel_notches(true, true), overlay_wheel_notches(true)), (1, 0), "the panel is over the menu");
+        assert!(window_message(hwnd, WM_MOUSEWHEEL, turn(120), 0, || true, || false));
+        assert_eq!((panel_wheel_notches(false, false), overlay_wheel_notches(true)), (0, 0), "nobody's");
     }
 
     #[test]

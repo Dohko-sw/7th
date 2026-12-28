@@ -906,7 +906,7 @@ impl eframe::App for App {
             Tab::Online => online::online_panel(self, ui, ctx),
             Tab::Settings => {
                 let doc = self.doc.clone();
-                if self.settings.ui(ui, &mut self.cfg, &doc) {
+                if self.settings.ui(ui, &self.root, &mut self.cfg, &doc) {
                     self.touched();
                 }
             }

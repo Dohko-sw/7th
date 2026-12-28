@@ -1,0 +1,1309 @@
+//! A plan as what the game draws and what one bumps into: faces, one part per finish, and boxes.
+//! Metres from the plan's middle, x to the east, y to the north, z up from the floor. Everything
+//! is one-sided: a face shows to who has its normal towards them, and turns clockwise for them.
+//!
+//! Storeys stand over each other at [`Plan::base`]: `wells` has the holes in the floors between
+//! them, `stairs` what goes up through those.
+
+use std::hash::{DefaultHasher, Hasher};
+
+use crate::finish::{self, BARE_CEILING, BARE_FLOOR, FRAME, LEAF};
+use crate::plan::{Hole, Plan, SLAB};
+use crate::rooms::{self, along, far, left, sub, Corner as Meet, Cut, Graph, Rooms, Way, P2};
+
+mod stairs;
+mod wells;
+
+/// The most corners a part has. The game counts them in 16 bits, and what puts them in its format
+/// has some of them twice.
+pub const MOST_CORNERS: usize = 40_000;
+/// The most boxes the game takes with one part.
+pub const MOST_SOLIDS: usize = 384;
+/// A picture is not said to repeat more often than this over one face.
+const REPEATS: f64 = 6.0;
+/// Of a face: four, and one more for every line it is cut along.
+const MOST_SIDES: usize = 12;
+
+/// Centimetres: the skirting, and the frames around openings.
+const SKIRT: (f64, f64) = (1.2, 8.0);
+const FRAME_WIDE: f64 = 6.0;
+const FRAME_OUT: f64 = 1.5;
+/// With more stretches of wall than this, it is a trial of the drawing board: no skirting.
+const MOST_SKIRTED: usize = 600;
+/// What is left of a wall that is down (the editor's pointer takes it so), and what the top of a cut wall shows.
+const STUB: f64 = 14.0;
+const CUT: u8 = 5;
+/// The nothing all around: at least this far.
+const VOID: f64 = 3_000.0;
+/// And for an editor's camera, that goes 60 m away.
+const VOID_OPEN: f64 = 7_500.0;
+
+type P3 = [f64; 3];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Skin {
+    /// The nothing around the home.
+    Black,
+    /// [`finish::LIST`]
+    Finish(u8),
+    /// The panes of windows.
+    Night,
+    /// What is under the storey an editor is on, from the darkest to the lightest:
+    /// [`finish::GREYS`] of them.
+    Grey(u8),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Corner {
+    pub at: [f32; 3],
+    pub normal: [f32; 3],
+    /// In repeats of the picture, from its top: within 3 of 0.
+    pub uv: [f32; 2],
+}
+
+/// A box, turned around z, then up around the way across it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Solid {
+    pub centre: [f32; 3],
+    pub half: [f32; 3],
+    /// Radians, to the left.
+    pub turn: f32,
+    /// Radians, how much its own x goes up.
+    pub tilt: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct Part {
+    pub skin: Skin,
+    pub corners: Vec<Corner>,
+    pub faces: Vec<[u32; 3]>,
+    pub solids: Vec<Solid>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Shape {
+    pub parts: Vec<Part>,
+    /// For each part, the storey it comes and goes with in an editor's view; 0 for what is always
+    /// there, and for all of them when the whole home is shown.
+    pub storeys: Vec<usize>,
+}
+
+impl Skin {
+    pub fn picture(self) -> finish::Picture {
+        match self {
+            Skin::Finish(id) => finish::get(id).picture(),
+            Skin::Night => finish::night(),
+            Skin::Black => finish::black(),
+            Skin::Grey(tone) => finish::grey(tone),
+        }
+    }
+
+    /// Repeats per centimetre.
+    fn scale(self) -> f64 {
+        match self {
+            Skin::Finish(id) => 0.01 / f64::from(finish::get(id).tile),
+            Skin::Night | Skin::Black => 0.0001,
+            Skin::Grey(_) => 0.005,
+        }
+    }
+}
+
+impl Part {
+    fn new(skin: Skin) -> Part {
+        Part { skin, corners: Vec::new(), faces: Vec::new(), solids: Vec::new() }
+    }
+
+    /// The same for two parts that are the same.
+    pub fn mark(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        std::hash::Hash::hash(&self.skin, &mut h);
+        let mut put = |v: &[f32]| v.iter().for_each(|v| h.write_u32(v.to_bits()));
+        for c in &self.corners {
+            put(&c.at);
+            put(&c.normal);
+            put(&c.uv);
+        }
+        for s in &self.solids {
+            put(&s.centre);
+            put(&s.half);
+            put(&[s.turn, s.tilt]);
+        }
+        for f in &self.faces {
+            h.write_u32(f[0]);
+            h.write_u32(f[1]);
+            h.write_u32(f[2]);
+        }
+        h.finish()
+    }
+
+    pub fn bounds(&self) -> ([f32; 3], [f32; 3]) {
+        let (mut low, mut high) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for c in &self.corners {
+            for i in 0..3 {
+                low[i] = low[i].min(c.at[i]);
+                high[i] = high[i].max(c.at[i]);
+            }
+        }
+        (low, high)
+    }
+}
+
+/// The parts being filled: the open one of every skin.
+#[derive(Default)]
+struct Build {
+    parts: Vec<Part>,
+    /// For each part, whether it is of what changes with the walls that are down.
+    loose: Vec<bool>,
+    /// What is added now goes in such parts.
+    walls: bool,
+    /// Looked through for every face: seldom more than ten.
+    open: Vec<((Skin, bool), usize)>,
+    /// The storey each part goes with, and that of what is added now.
+    storeys: Vec<usize>,
+    storey: usize,
+    /// Heights are from this one: that of the storey's floor.
+    base: f64,
+    /// What is added now is under the storey one is on.
+    grey: bool,
+}
+
+fn less(a: P3, b: P3) -> P3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn cross(a: P3, b: P3) -> P3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+fn dot(a: P3, b: P3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn up(p: P2, z: f64) -> P3 {
+    [p[0], p[1], z]
+}
+
+/// Of a flat outline without hollows, what is on one side of the line where `f` is 0.
+fn cut_off(p: &[P3], f: impl Fn(P3) -> f64) -> Vec<P3> {
+    let mut out = Vec::with_capacity(p.len() + 1);
+    for i in 0..p.len() {
+        let (a, b) = (p[i], p[(i + 1) % p.len()]);
+        let (x, y) = (f(a), f(b));
+        if x >= 0.0 {
+            out.push(a);
+        }
+        if (x > 0.0 && y < 0.0) || (x < 0.0 && y > 0.0) {
+            // From the same end whichever side it is asked from: two halves meet exactly.
+            let (a, b, x, y) = if a < b { (a, b, x, y) } else { (b, a, y, x) };
+            let t = x / (x - y);
+            out.push([0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * t));
+        }
+    }
+    out
+}
+
+impl Build {
+    fn part(&mut self, skin: Skin, room: usize) -> &mut Part {
+        let skin = match skin {
+            Skin::Finish(id) if self.grey => Skin::Grey(finish::tone(id)),
+            Skin::Night if self.grey => Skin::Grey(0),
+            _ => skin,
+        };
+        let key = (skin, self.walls);
+        let open = self.open.iter().position(|o| o.0 == key).unwrap_or(self.open.len());
+        if open == self.open.len() || self.parts[self.open[open].1].corners.len() + room > MOST_CORNERS {
+            self.parts.push(Part::new(skin));
+            self.loose.push(self.walls);
+            self.storeys.push(if matches!(skin, Skin::Black | Skin::Grey(_)) { 0 } else { self.storey });
+            let new = (key, self.parts.len() - 1);
+            if open == self.open.len() { self.open.push(new) } else { self.open[open] = new }
+        }
+        &mut self.parts[self.open[open].1]
+    }
+
+    /// A flat outline without hollows, whichever way it turns. `uv` in repeats, straight.
+    fn flat(&mut self, skin: Skin, p: &[P3], normal: P3, uv: impl Fn(P3) -> [f64; 2]) {
+        for k in 0..2 {
+            let (low, high) = p.iter().map(|q| uv(*q)[k]).fold((f64::MAX, f64::MIN), |(l, h), v| (l.min(v), h.max(v)));
+            let line = (((low + 1e-6) / REPEATS).floor() + 1.0) * REPEATS;
+            if line < high - 1e-6 {
+                // One cell off, then the rest of it the same way.
+                self.flat(skin, &cut_off(p, |q| line - uv(q)[k]), normal, &uv as &dyn Fn(P3) -> [f64; 2]);
+                return self.flat(skin, &cut_off(p, |q| uv(q)[k] - line), normal, &uv as &dyn Fn(P3) -> [f64; 2]);
+            }
+        }
+        let same = |a: P3, b: P3| less(a, b).iter().all(|v| v.abs() < 1e-3);
+        let mut all = [[0.0; 3]; MOST_SIDES];
+        let mut n = 0;
+        for q in p.iter().take(MOST_SIDES) {
+            if n == 0 || !same(all[n - 1], *q) {
+                all[n] = *q;
+                n += 1;
+            }
+        }
+        while n > 1 && same(all[0], all[n - 1]) {
+            n -= 1;
+        }
+        if n < 3 {
+            return;
+        }
+        let p = &mut all[..n];
+        let turns: f64 = (1..n - 1).map(|i| dot(cross(less(p[i], p[0]), less(p[i + 1], p[0])), normal)).sum();
+        if turns > 0.0 {
+            p.reverse();
+        }
+        let t = &mut [[0.0; 2]; MOST_SIDES][..n];
+        t.iter_mut().zip(p.iter()).for_each(|(t, q)| *t = uv(*q));
+        let shift = [0, 1].map(|k| {
+            let middle = t.iter().map(|t| t[k]).sum::<f64>() / n as f64;
+            (middle / REPEATS).floor() * REPEATS + REPEATS * 0.5
+        });
+        let base = self.base;
+        let part = self.part(skin, n);
+        let mut at = [0; MOST_SIDES];
+        for (i, q) in p.iter().enumerate() {
+            let c = Corner {
+                at: [q[0], q[1], q[2] + base].map(|v| (v * 0.01) as f32),
+                normal: normal.map(|v| v as f32),
+                uv: [0, 1].map(|k| ((t[i][k] - shift[k]) as f32).clamp(-3.0, 3.0)),
+            };
+            let last = part.corners.len().saturating_sub(8);
+            let known = part.corners[last..].iter().position(|k| *k == c);
+            at[i] = known.map_or(part.corners.len(), |i| last + i) as u32;
+            if known.is_none() {
+                part.corners.push(c);
+            }
+        }
+        for i in 1..n - 1 {
+            let area = cross(less(p[i], p[0]), less(p[i + 1], p[0]));
+            if dot(area, area) > 1e-4 {
+                part.faces.push([at[0], at[i], at[i + 1]]);
+            }
+        }
+    }
+
+    /// An upright face between two points of the ground. `from`: where the first is along the
+    /// wall; the picture runs on from there.
+    fn upright(&mut self, skin: Skin, a: P2, b: P2, [low, high]: [f64; 2], normal: P2, from: f64) {
+        if high - low < 0.05 || far(a, b) < 0.05 {
+            return;
+        }
+        self.column(skin, a, b, &[low, high], &[low, high], normal, from);
+    }
+
+    /// The same whose sides have more corners: heights, going up.
+    #[allow(clippy::too_many_arguments)]
+    fn column(&mut self, skin: Skin, a: P2, b: P2, first: &[f64], second: &[f64], normal: P2, from: f64) {
+        let (d, s) = (rooms::unit(sub(b, a)), skin.scale());
+        // To the right for who looks at it.
+        let way = if d[0] * normal[1] - d[1] * normal[0] > 0.0 { -1.0 } else { 1.0 };
+        let uv = move |p: P3| {
+            let t = (p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1];
+            [way * (from + t) * s, -p[2] * s]
+        };
+        let n = up(normal, 0.0);
+        if first.len() == 2 && second.len() == 2 {
+            return self.flat(skin, &[up(a, first[0]), up(b, second[0]), up(b, second[1]), up(a, first[1])], n, uv);
+        }
+        let (mut i, mut j) = (0, 0);
+        while i + 1 < first.len() || j + 1 < second.len() {
+            let (p, q) = (up(a, first[i]), up(b, second[j]));
+            let up_first = j + 1 == second.len() || i + 1 < first.len() && first[i + 1] <= second[j + 1];
+            let r = if up_first {
+                i += 1;
+                up(a, first[i])
+            } else {
+                j += 1;
+                up(b, second[j])
+            };
+            self.flat(skin, &[p, q, r], n, uv);
+        }
+    }
+
+    /// A level face, seen from above or from below.
+    fn level(&mut self, skin: Skin, p: &[P2], z: f64, above: bool) {
+        let s = skin.scale();
+        let side = if above { -1.0 } else { 1.0 };
+        let p: Vec<P3> = p.iter().map(|p| up(*p, z)).collect();
+        self.flat(skin, &p, [0.0, 0.0, if above { 1.0 } else { -1.0 }], |p| [p[0] * s, side * p[1] * s]);
+    }
+
+    /// A box along a wall: `t` along it, `o` to its left, `z` up.
+    fn block(&mut self, skin: Skin, at: P2, d: P2, t: [f64; 2], o: [f64; 2], z: [f64; 2]) {
+        if t[1] - t[0] < 0.1 || o[1] - o[0] < 0.1 || z[1] - z[0] < 0.1 {
+            return;
+        }
+        let l = left(d);
+        let p = |t: f64, o: f64| along(along(at, d, t), l, o);
+        let back = |v: P2| [-v[0], -v[1]];
+        self.upright(skin, p(t[0], o[1]), p(t[1], o[1]), z, l, t[0]);
+        self.upright(skin, p(t[0], o[0]), p(t[1], o[0]), z, back(l), t[0]);
+        self.upright(skin, p(t[0], o[0]), p(t[0], o[1]), z, back(d), o[0]);
+        self.upright(skin, p(t[1], o[0]), p(t[1], o[1]), z, d, o[0]);
+        let flat = [p(t[0], o[0]), p(t[1], o[0]), p(t[1], o[1]), p(t[0], o[1])];
+        self.level(skin, &flat, z[1], true);
+        self.level(skin, &flat, z[0], false);
+    }
+}
+
+/// One side of a stretch of wall: from where to where along the way, and those points.
+#[derive(Clone, Copy)]
+struct Side {
+    from: f64,
+    to: f64,
+    first: P2,
+    last: P2,
+    /// Its start ends in the open; so does its end.
+    open: [bool; 2],
+    /// The face that closes its start.
+    cap: Option<(P2, P2)>,
+}
+
+fn sides(g: &Graph, around: &rooms::Around, more: f64) -> Vec<Side> {
+    let meets: Vec<Meet> = (0..g.edges.len() * 2).map(|w| g.corner(w, around.next[w], more)).collect();
+    let side = |w: Way| {
+        let (start, end) = (meets[w], meets[around.before[w ^ 1]]);
+        let cap = (start.cap && far(start.first, start.second) > 0.05).then_some((start.first, start.second));
+        Side { from: start.t, to: g.length(w) - end.u, first: start.first, last: end.second, open: [start.cap, end.cap], cap }
+    };
+    (0..meets.len()).map(side).collect()
+}
+
+impl Side {
+    /// The point `t` along the way.
+    fn at(&self, d: P2, t: f64) -> P2 {
+        if t <= self.from {
+            self.first
+        } else if t >= self.to {
+            self.last
+        } else {
+            along(self.first, d, t - self.from)
+        }
+    }
+}
+
+/// The cuts of an edge, less what the walls at its ends cover, in order.
+fn cuts(g: &Graph, all: &[Side], edge: usize) -> Vec<Cut> {
+    let len = g.length(edge * 2);
+    let (l, r) = (&all[edge * 2], &all[edge * 2 + 1]);
+    let (low, high) = (l.from.max(len - r.to), l.to.min(len - r.from));
+    let trim = |c: &Cut| Cut { from: c.from.max(low), to: c.to.min(high), ..*c };
+    let mut v: Vec<Cut> = g.edges[edge].cuts.iter().map(trim).filter(|c| c.to - c.from >= 5.0).collect();
+    v.sort_by(|a, b| a.from.total_cmp(&b.from));
+    v
+}
+
+pub fn build(plan: &Plan) -> Shape {
+    build_as(plan, &[], false)
+}
+
+/// The same with some walls down, or open from above, all storeys in colour: see [`build_on`].
+pub fn build_as(plan: &Plan, down: &[bool], open: bool) -> Shape {
+    build_on(plan, None, down, open)
+}
+
+/// The same as an editor shows it from a storey: that one as it is, those under it grey and
+/// without ceilings, those over it not at all. None: the whole home, as [`build`].
+///
+/// `down`: for each wall of that storey (the ground's when there is none), whether only its foot is
+/// drawn; none is when it is not one for each. `open`: no ceiling, the walls closed on top. What is
+/// drawn of these walls is then in parts of its own, without boxes: nothing else changes with
+/// `down`. One bumps into everything as in [`build`], whatever is shown: the boxes are on what is
+/// black, so they stay when one goes from a storey to another.
+pub fn build_on(plan: &Plan, storey: Option<usize>, down: &[bool], open: bool) -> Shape {
+    let on = storey.map(|n| n.min(plan.storeys() - 1));
+    let levels: Vec<Level> = (0..plan.storeys()).filter_map(|n| Some(Level::of(plan.storey(n)?, f64::from(plan.base(n))))).collect();
+    let top = levels.last().map_or(0.0, |l| l.base + l.h);
+    let (low, high) = levels.iter().map(|l| extent(&l.rooms.graph)).reduce(|(a, b), (c, d)| {
+        ([a[0].min(c[0]), a[1].min(c[1])], [b[0].max(d[0]), b[1].max(d[1])])
+    }).unwrap_or_default();
+    let reach = [low[0], low[1], high[0], high[1]].iter().fold(VOID, |m, v| m.max(v.abs() + 200.0));
+
+    let mut b = Build::default();
+    nothing(&mut b, low, high, top, if open { reach.max(VOID_OPEN) } else { reach }, !open);
+    // First what keeps one from falling, whatever the walls are.
+    let slab = |x: [f64; 2], y: [f64; 2], z: [f64; 2]| Solid {
+        centre: [x, y, z].map(|v| ((v[0] + v[1]) * 0.005) as f32),
+        half: [x, y, z].map(|v| ((v[1] - v[0]) * 0.005) as f32),
+        turn: 0.0,
+        tilt: 0.0,
+    };
+    let (r, all, tall) = (reach, [-reach, reach], [0.0, (top + 200.0).max(1000.0)]);
+    let (from, to) = ([low[0] - 100.0, low[1] - 100.0], [high[0] + 100.0, high[1] + 100.0]);
+    let mut solids = vec![
+        slab(all, all, [-100.0, 0.0]),
+        slab([from[0], to[0]], [from[1], to[1]], [top, top + 50.0]),
+        slab([r, r + 50.0], all, tall),
+        slab([-r - 50.0, -r], all, tall),
+        slab(all, [r, r + 50.0], tall),
+        slab(all, [-r - 50.0, -r], tall),
+    ];
+    let wells: Vec<Vec<wells::Well>> = (0..=levels.len()).map(|n| if n < levels.len() { plan.wells(n) } else { Vec::new() }).collect();
+    for (n, l) in levels.iter().enumerate().skip(1) {
+        solids.extend(wells::slab(from, to, [l.base - f64::from(SLAB), l.base], &wells[n]));
+    }
+    for l in &levels {
+        solids.extend(bumps(l));
+    }
+
+    let mut coming: Vec<stairs::Laid> = Vec::new();
+    for (n, l) in levels.iter().enumerate() {
+        let hidden = on.is_some_and(|on| n > on);
+        let under = on.is_some_and(|on| n < on);
+        // What is not shown is bumped into all the same.
+        let mut unseen = Build::default();
+        let b = if hidden { &mut unseen } else { &mut b };
+        (b.base, b.grey, b.storey) = (l.base, under, if on == Some(n) { n } else { 0 });
+        let laid: Vec<stairs::Laid> = l.plan.stairs.iter().map(|s| stairs::Laid::of(s, l.plan.height)).collect();
+        if !hidden {
+            let down = if n == on.unwrap_or(0) && down.len() == l.plan.walls.len() { down } else { &[] };
+            l.draw(b, down, open || under, !under && (open || down.contains(&true)), [&wells[n], &wells[n + 1]]);
+            if n > 0 && (open || on.is_some()) {
+                l.band(b);
+            }
+        }
+        for s in &coming {
+            s.guard(b, l, &mut solids);
+        }
+        for s in &laid {
+            s.draw(b, l, &mut solids);
+        }
+        coming = laid;
+    }
+    (b.base, b.grey) = (0.0, false);
+
+    let mut some = solids.chunks(MOST_SOLIDS);
+    b.parts[0].solids = some.next().unwrap_or_default().to_vec();
+    for some in some {
+        // Boxes go with something drawn: a speck under the floor.
+        b.open.clear();
+        b.level(Skin::Black, &[[0.0, 0.0], [5.0, 0.0], [5.0, 5.0], [0.0, 5.0]], -50.0, false);
+        b.parts.last_mut().expect("just drawn").solids = some.to_vec();
+    }
+    let (parts, storeys) = b.parts.into_iter().zip(b.storeys).filter(|(p, _)| !p.faces.is_empty()).unzip();
+    Shape { parts, storeys }
+}
+
+/// One storey, worked out.
+struct Level {
+    plan: Plan,
+    /// Its floor, over the ground's.
+    base: f64,
+    h: f64,
+    rooms: Rooms,
+    plain: Vec<Side>,
+    /// None when there are too many walls for a skirting.
+    skirts: Vec<Side>,
+    cuts: Vec<Vec<Cut>>,
+    /// For each edge, whether there is a room on both sides: between two one goes through, what
+    /// leads out stays shut.
+    inner: Vec<bool>,
+}
+
+impl Level {
+    fn of(plan: Plan, base: f64) -> Level {
+        let rooms = rooms::of(&plan);
+        let g = &rooms.graph;
+        let around = g.around(|_| true);
+        let plain = sides(g, &around, 0.0);
+        let skirts = if g.edges.len() <= MOST_SKIRTED { sides(g, &around, SKIRT.0) } else { Vec::new() };
+        let cuts = (0..g.edges.len()).map(|e| cuts(g, &plain, e)).collect();
+        let inner = (0..g.edges.len()).map(|e| rooms.beside(e * 2).is_some() && rooms.beside(e * 2 + 1).is_some()).collect();
+        Level { h: f64::from(plan.height), plan, base, rooms, plain, skirts, cuts, inner }
+    }
+
+    /// `split`: what is of the walls in parts of its own. `wells`: in its floor and in its ceiling.
+    fn draw(&self, b: &mut Build, down: &[bool], open: bool, split: bool, wells: [&[wells::Well]; 2]) {
+        let (g, h) = (&self.rooms.graph, self.h);
+        let low_wall: Vec<bool> = g.edges.iter().map(|e| down.get(e.wall).copied().unwrap_or(false)).collect();
+        // What is drawn in the walls: nothing in those that are down.
+        let shown: Vec<Vec<Cut>> = self.cuts.iter().zip(&low_wall).map(|(c, &l)| if l { Vec::new() } else { c.clone() }).collect();
+        b.walls = split;
+        let tall: Vec<f64> = low_wall.iter().map(|&l| if l { STUB.min(h) } else { h }).collect();
+        walls(b, g, &self.plain, &shown, &tall);
+        if open || split {
+            tops(b, g, &self.plain, &tall, h, open);
+        }
+        for w in (0..self.skirts.len()).filter(|&w| self.rooms.beside(w).is_some() && !low_wall[w / 2]) {
+            skirting(b, g, w, &self.plain[w], &self.skirts[w], &self.cuts[w / 2]);
+        }
+        for (e, cuts) in shown.iter().enumerate() {
+            for c in cuts {
+                opening(b, &self.plan, g, e, c, self.inner[e], h);
+            }
+        }
+        b.walls = false;
+        floors(b, self, !open, wells);
+        for w in wells[0] {
+            wells::edges(b, w);
+            // A wall that goes over it, from below.
+            for (e, edge) in g.edges.iter().enumerate() {
+                for p in footprint(g, &self.plain, e) {
+                    b.level(Skin::Finish(edge.left), &wells::within(&p, w), 0.0, false);
+                }
+            }
+        }
+    }
+
+    /// The edge of its floor, seen from outside.
+    fn band(&self, b: &mut Build) {
+        for (w, side) in self.plain.iter().enumerate().filter(|(w, _)| self.rooms.beside(*w).is_none()) {
+            let normal = left(self.rooms.graph.heading(w));
+            b.upright(Skin::Finish(CUT), side.first, side.last, [-f64::from(SLAB), 0.0], normal, 0.0);
+        }
+    }
+}
+
+fn extent(g: &Graph) -> (P2, P2) {
+    let start = ([f64::MAX; 2], [f64::MIN; 2]);
+    let (low, high) = g.nodes.iter().fold(start, |(l, h), p| {
+        ([l[0].min(p[0]), l[1].min(p[1])], [h[0].max(p[0]), h[1].max(p[1])])
+    });
+    if low[0] > high[0] { ([0.0; 2], [0.0; 2]) } else { (low, high) }
+}
+
+/// The black all around, seen from inside, and its back, which keeps the sun out. A roof too: a
+/// ceiling only shows from below, and lets light through from above.
+fn nothing(b: &mut Build, low: P2, high: P2, h: f64, r: f64, roof: bool) {
+    for (r, inside) in [(r, true), (r + 50.0, false)] {
+        for (d, side) in [([1.0, 0.0], [0.0, 1.0]), ([-1.0, 0.0], [0.0, 1.0]), ([0.0, 1.0], [1.0, 0.0]), ([0.0, -1.0], [1.0, 0.0])] {
+            let m = along([0.0; 2], d, r);
+            let normal = if inside { [-d[0], -d[1]] } else { d };
+            b.upright(Skin::Black, along(m, side, -r), along(m, side, r), [-r, r], normal, 0.0);
+        }
+        let all = [[-r, -r], [r, -r], [r, r], [-r, r]];
+        b.level(Skin::Black, &all, r, !inside);
+        b.level(Skin::Black, &all, -r, inside);
+    }
+    if !roof {
+        return;
+    }
+    let (l, m) = ([low[0] - 60.0, low[1] - 60.0], [high[0] + 60.0, high[1] + 60.0]);
+    for above in [true, false] {
+        b.level(Skin::Black, &[l, [m[0], l[1]], m, [l[0], m[1]]], if above { h + 12.0 } else { h + 10.0 }, above);
+    }
+}
+
+/// What only shows from above, or beside a wall that is down: the tops of the walls, and the ends
+/// of those that stand where they meet one that does not.
+fn tops(b: &mut Build, g: &Graph, all: &[Side], tall: &[f64], h: f64, open: bool) {
+    let mut cut = vec![false; g.nodes.len()];
+    for (edge, _) in g.edges.iter().zip(tall).filter(|(_, t)| **t < h) {
+        (cut[edge.a], cut[edge.b]) = (true, true);
+    }
+    for (e, (edge, &z)) in g.edges.iter().zip(tall).enumerate() {
+        let (a, c) = (g.nodes[edge.a], g.nodes[edge.b]);
+        let skin = Skin::Finish(CUT);
+        if open || z < h {
+            for p in footprint(g, all, e) {
+                b.level(skin, &p, z, true);
+            }
+        }
+        if z < h {
+            continue;
+        }
+        for (w, node, near) in [(e * 2, edge.a, a), (e * 2 + 1, edge.b, c)] {
+            if cut[node] && !all[w].open[0] {
+                // From its left round to its right, as an end in the open is.
+                for (p, q) in [(all[w].first, near), (near, all[w ^ 1].last)] {
+                    let to = rooms::unit(sub(q, p));
+                    b.upright(skin, p, q, [0.0, h], [to[1], -to[0]], 0.0);
+                }
+            }
+        }
+    }
+}
+
+/// What a stretch of wall covers of the floor. Both ends go on to where the middle lines meet. In a
+/// tight corner a piece would be inside out: the wall next to it covers that.
+fn footprint(g: &Graph, all: &[Side], e: usize) -> impl Iterator<Item = [P2; 3]> {
+    let (l, r) = (all[e * 2], all[e * 2 + 1]);
+    let (a, c) = (g.nodes[g.edges[e].a], g.nodes[g.edges[e].b]);
+    let pieces = [[r.last, r.first, l.last], [r.last, l.last, l.first], [r.first, c, l.last], [l.first, a, r.last]];
+    pieces.into_iter().filter(|p| rooms::twice_area(p) > 0.5)
+}
+
+fn walls(b: &mut Build, g: &Graph, all: &[Side], cuts: &[Vec<Cut>], tall: &[f64]) {
+    for (w, side) in all.iter().enumerate() {
+        let h = tall[w / 2];
+        let edge = &g.edges[w / 2];
+        let (back, len, d) = (w % 2 == 1, g.length(w), g.heading(w));
+        let normal = left(d);
+        let skin = Skin::Finish(if back { edge.right } else { edge.left });
+        // Where a point of the way is along the whole wall, counted on this way.
+        let from = |t: f64| if back { t - len - edge.from } else { t + edge.from };
+        if let Some((p, q)) = side.cap {
+            let to = rooms::unit(sub(q, p));
+            b.upright(skin, p, q, [0.0, h], [to[1], -to[0]], 0.0);
+        }
+        if side.to - side.from < 0.1 {
+            continue;
+        }
+        let mut at = side.from;
+        let mut edges = vec![0.0, h];
+        let turned: Vec<Cut> = if back {
+            cuts[w / 2].iter().rev().map(|c| Cut { from: len - c.to, to: len - c.from, ..*c }).collect()
+        } else {
+            cuts[w / 2].clone()
+        };
+        for c in &turned {
+            let mut next = vec![0.0];
+            next.extend([c.sill, c.top].into_iter().filter(|z| (0.05..h - 0.05).contains(z)));
+            next.push(h);
+            let (p, q) = (side.at(d, c.from), side.at(d, c.to));
+            if c.from - at > 0.05 {
+                b.column(skin, side.at(d, at), p, &edges, &next, normal, from(at));
+            }
+            b.upright(skin, p, q, [0.0, c.sill], normal, from(c.from));
+            b.upright(skin, p, q, [c.top, h], normal, from(c.from));
+            (at, edges) = (c.to, next);
+        }
+        if side.to - at > 0.05 {
+            b.column(skin, side.at(d, at), side.last, &edges, &[0.0, h], normal, from(at));
+        }
+    }
+}
+
+fn skirting(b: &mut Build, g: &Graph, w: Way, wall: &Side, out: &Side, cuts: &[Cut]) {
+    let (d, len) = (g.heading(w), g.length(w));
+    let skin = Skin::Finish(FRAME);
+    let mut gaps: Vec<[f64; 2]> = cuts.iter().filter(|c| c.sill < SKIRT.1).map(|c| {
+        if w % 2 == 1 { [len - c.to, len - c.from] } else { [c.from, c.to] }
+    }).collect();
+    gaps.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    // Its corners are nearer or further than the wall's, unless the wall is not there at all.
+    let (first, last) = (wall.from, wall.to);
+    let mut at = first;
+    for [from, to] in gaps.into_iter().chain([[last, last]]) {
+        let (start, end) = (at <= first, from >= last);
+        // In a tight corner its front would end before it starts.
+        let long = (if end { out.to } else { from }) - (if start { out.from } else { at });
+        if from - at > SKIRT.0 * 2.0 && long > 0.1 {
+            let p = [if start { wall.first } else { wall.at(d, at) }, if end { wall.last } else { wall.at(d, from) }];
+            let on = |t: f64| along(along(g.nodes[g.start(w)], left(d), g.edges[w / 2].half + SKIRT.0), d, t);
+            let q = [if start { out.first } else { on(at) }, if end { out.last } else { on(from) }];
+            let z = [0.0, SKIRT.1];
+            b.upright(skin, q[0], q[1], z, left(d), at);
+            b.level(skin, &[p[0], p[1], q[1], q[0]], z[1], true);
+            if !start || wall.open[0] {
+                b.upright(skin, p[0], q[0], z, [-d[0], -d[1]], 0.0);
+            }
+            if !end || wall.open[1] {
+                b.upright(skin, p[1], q[1], z, d, 0.0);
+            }
+        }
+        at = to;
+    }
+}
+
+/// The inside of an opening and what is in it.
+fn opening(b: &mut Build, plan: &Plan, g: &Graph, e: usize, c: &Cut, inner: bool, h: f64) {
+    let (at, d, edge) = (g.nodes[g.edges[e].a], g.heading(e * 2), &g.edges[e]);
+    let (o, half) = (&plan.openings[c.opening], edge.half);
+    let l = left(d);
+    let p = |t: f64, o: f64| along(along(at, d, t), l, o);
+    let skins = match o.kind {
+        Hole::Arch => [edge.left, edge.right],
+        Hole::Door | Hole::Window => [FRAME; 2],
+    }.map(Skin::Finish);
+    for (skin, out) in [(skins[0], half), (skins[1], -half)] {
+        b.upright(skin, p(c.from, 0.0), p(c.from, out), [c.sill, c.top], d, 0.0);
+        b.upright(skin, p(c.to, 0.0), p(c.to, out), [c.sill, c.top], [-d[0], -d[1]], 0.0);
+        let flat = [p(c.from, 0.0), p(c.to, 0.0), p(c.to, out), p(c.from, out)];
+        if c.sill > 0.05 {
+            b.level(skin, &flat, c.sill, true);
+        }
+        if c.top < h - 0.05 {
+            b.level(skin, &flat, c.top, false);
+        }
+    }
+    let frame = Skin::Finish(FRAME);
+    let mut block = |skin, t, o, z| b.block(skin, at, d, t, o, z);
+    match o.kind {
+        Hole::Arch => {}
+        Hole::Door => {
+            let deep = [-half - FRAME_OUT, half + FRAME_OUT];
+            let head = (c.top + FRAME_WIDE).min(h);
+            block(frame, [c.from - FRAME_WIDE, c.from + 2.0], deep, [c.sill, head]);
+            block(frame, [c.to - 2.0, c.to + FRAME_WIDE], deep, [c.sill, head]);
+            block(frame, [c.from + 2.0, c.to - 2.0], deep, [c.top - 2.0, head]);
+            if !inner {
+                leaf(&mut block, o.style, [c.from + 2.0, c.to - 2.0], [c.sill + 0.5, c.top - 2.0]);
+            }
+        }
+        Hole::Window => {
+            let (deep, bar) = ([-3.5, 3.5], 4.5);
+            block(frame, [c.from, c.from + bar], deep, [c.sill, c.top]);
+            block(frame, [c.to - bar, c.to], deep, [c.sill, c.top]);
+            let (t, z) = ([c.from + bar, c.to - bar], [c.sill + bar, c.top - bar]);
+            block(frame, t, deep, [c.sill, z[0]]);
+            block(frame, t, deep, [z[1], c.top]);
+            let (across, over) = [(0, 0), (1, 0), (1, 1), (2, 2)][usize::from(o.style % 4)];
+            for i in 1..=across {
+                let m = t[0] + (t[1] - t[0]) * f64::from(i) / f64::from(across + 1);
+                block(frame, [m - 1.5, m + 1.5], [-2.5, 2.5], z);
+            }
+            for i in 1..=over {
+                let m = z[0] + (z[1] - z[0]) * f64::from(i) / f64::from(over + 1);
+                block(frame, t, [-2.2, 2.2], [m - 1.5, m + 1.5]);
+            }
+            if c.sill > 5.0 {
+                block(frame, [c.from - 4.0, c.to + 4.0], [-half - 3.0, half + 3.0], [c.sill - 3.0, c.sill + 0.6]);
+            }
+            if !inner {
+                for (side, out) in [(l, 0.4), ([-l[0], -l[1]], -0.4)] {
+                    let q = [p(t[0], out), p(t[1], out)];
+                    let (w, tall) = ((t[1] - t[0]).max(1.0), (z[1] - z[0]).max(1.0));
+                    let uv = |q: P3| {
+                        let s = (q[0] - at[0]) * d[0] + (q[1] - at[1]) * d[1];
+                        [(s - t[0]) / w, (z[1] - q[2]) / tall]
+                    };
+                    let face = [up(q[0], z[0]), up(q[1], z[0]), up(q[1], z[1]), up(q[0], z[1])];
+                    b.flat(Skin::Night, &face, up(side, 0.0), uv);
+                }
+            }
+        }
+    }
+}
+
+/// A shut door.
+fn leaf(block: &mut impl FnMut(Skin, [f64; 2], [f64; 2], [f64; 2]), style: u8, t: [f64; 2], z: [f64; 2]) {
+    let (wood, white) = (Skin::Finish(LEAF), Skin::Finish(FRAME));
+    let (wide, tall) = (t[1] - t[0], z[1] - z[0]);
+    let part = |a: f64, b: f64, c: f64, d: f64| ([t[0] + wide * a, t[0] + wide * b], [z[0] + tall * c, z[0] + tall * d]);
+    match style % 4 {
+        1 => {
+            block(wood, t, [-2.0, 2.0], z);
+            for (t, z) in [part(0.14, 0.86, 0.07, 0.42), part(0.14, 0.86, 0.52, 0.94)] {
+                block(wood, t, [-2.8, 2.8], z);
+            }
+        }
+        2 => {
+            let (_, low) = part(0.0, 1.0, 0.0, 0.32);
+            block(wood, t, [-2.0, 2.0], low);
+            block(wood, [t[0], t[0] + 12.0], [-2.0, 2.0], [low[1], z[1]]);
+            block(wood, [t[1] - 12.0, t[1]], [-2.0, 2.0], [low[1], z[1]]);
+            block(wood, [t[0] + 12.0, t[1] - 12.0], [-2.0, 2.0], [z[1] - 12.0, z[1]]);
+            block(Skin::Night, [t[0] + 12.0, t[1] - 12.0], [-0.5, 0.5], [low[1], z[1] - 12.0]);
+        }
+        3 => {
+            let m = (t[0] + t[1]) * 0.5;
+            block(wood, [t[0], m - 0.4], [-2.0, 2.0], z);
+            block(wood, [m + 0.4, t[1]], [-2.0, 2.0], z);
+            block(wood, [m - 0.4, m + 0.4], [-1.0, 1.0], z);
+        }
+        _ => block(wood, t, [-2.0, 2.0], z),
+    }
+    let hand = if style % 4 == 3 { (t[0] + t[1]) * 0.5 + 6.0 } else { t[1] - 9.0 };
+    block(white, [hand - 1.2, hand + 1.2], [-6.0, 6.0], [z[0] + 100.0, z[0] + 102.4]);
+}
+
+fn floors(b: &mut Build, l: &Level, ceilings: bool, wells: [&[wells::Well]; 2]) {
+    let (plan, rooms, h) = (&l.plan, &l.rooms, l.h);
+    let mut chosen = vec![(BARE_FLOOR, BARE_CEILING); rooms.all.len()];
+    for r in plan.rooms.iter().rev() {
+        if let Some(i) = rooms.holding([r.at[0] as f32, r.at[1] as f32]) {
+            chosen[i] = (r.floor, r.ceiling);
+        }
+    }
+    for (room, (floor, ceiling)) in rooms.all.iter().zip(chosen) {
+        let all = rooms::floor(room);
+        let all: Vec<&[P2]> = all.iter().map(|t| &t[..]).collect();
+        wells::cover(b, Skin::Finish(floor), &all, wells[0], 0.0, true);
+        if ceilings {
+            wells::cover(b, Skin::Finish(ceiling), &all, wells[1], h, false);
+        }
+    }
+    if rooms.all.is_empty() {
+        // Walls being drawn: something to stand on all the same.
+        let (low, high) = extent(&rooms.graph);
+        let all = [low, [high[0], low[1]], high, [low[0], high[1]]];
+        wells::cover(b, Skin::Finish(BARE_FLOOR), &[&all], wells[0], 0.0, true);
+        if ceilings {
+            wells::cover(b, Skin::Finish(BARE_CEILING), &[&all], wells[1], h, false);
+        }
+    }
+}
+
+/// The walls as boxes, less the openings one goes through.
+fn bumps(l: &Level) -> Vec<Solid> {
+    let Level { plan, base, h, rooms: Rooms { graph: g, .. }, cuts, inner, .. } = l;
+    let (base, h) = (*base, *h);
+    let mut out = Vec::new();
+    for (i, wall) in plan.walls.iter().enumerate() {
+        let [a, z] = g.ends[i];
+        let (d, len) = (rooms::unit(sub(z, a)), far(a, z));
+        let mut free: Vec<Cut> = Vec::new();
+        for &(e, back) in &g.of_wall[i] {
+            let n = sub(g.nodes[g.edges[e].a], a);
+            let start = n[0] * d[0] + n[1] * d[1];
+            for c in cuts[e].iter().filter(|c| inner[e] && plan.openings[c.opening].kind != Hole::Window) {
+                let (from, to) = if back { (start - c.to, start - c.from) } else { (start + c.from, start + c.to) };
+                free.push(Cut { from, to, ..*c });
+            }
+        }
+        free.sort_by(|a, b| a.from.total_cmp(&b.from));
+        let half = (f64::from(wall.thick) * 0.005) as f32;
+        let mut put = |from: f64, to: f64, low: f64, high: f64| {
+            if to - from > 1.0 && high - low > 1.0 {
+                let m = along(a, d, (from + to) * 0.5);
+                out.push(Solid {
+                    centre: up(m, base + (low + high) * 0.5).map(|v| (v * 0.01) as f32),
+                    half: [((to - from) * 0.005) as f32, half, ((high - low) * 0.005) as f32],
+                    turn: d[1].atan2(d[0]) as f32,
+                    tilt: 0.0,
+                });
+            }
+        };
+        let mut at = 0.0;
+        for c in &free {
+            put(at, c.from, 0.0, h);
+            put(c.from, c.to, 0.0, c.sill);
+            put(c.from, c.to, c.top, h);
+            at = c.to;
+        }
+        put(at, len, 0.0, h);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+    use crate::plan::{Opening, Room, Wall, FINISHES, MOST_OPENINGS, MOST_WALLS};
+
+    mod storeys;
+
+    /// The same numbers every time.
+    struct Dice(u64);
+    impl Dice {
+        fn roll(&mut self) -> f64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 11) as f64 / (1u64 << 53) as f64
+        }
+        fn within(&mut self, low: f64, high: f64) -> f64 {
+            low + (high - low) * self.roll()
+        }
+    }
+
+    fn wall(a: [i32; 2], b: [i32; 2], thick: i32) -> Wall {
+        Wall { a, b, thick, left: 3, right: 12 }
+    }
+
+    fn hole(wall: usize, kind: Hole, style: u8, at: i32, wide: i32, sill: i32, high: i32) -> Opening {
+        Opening { wall, kind, style, at, wide, sill, high }
+    }
+
+    fn square(more: &[Wall], openings: &[Opening]) -> Plan {
+        let mut p = Plan::default();
+        p.walls.extend(more);
+        p.openings = openings.to_vec();
+        p.check().unwrap();
+        p
+    }
+
+    fn nasty() -> Vec<(&'static str, Plan)> {
+        let door = |w, at| hole(w, Hole::Door, 0, at, 90, 0, 210);
+        let across = wall([0, -400], [0, 400], 10);
+        let mut list = vec![
+            ("the first", Plan::default()),
+            ("a T", square(&[across], &[door(4, 400), door(0, 200)])),
+            ("a cross", square(&[across, wall([-400, 0], [400, 0], 30)], &[door(4, 200), door(5, 600)])),
+            ("over the edge", square(&[wall([0, -700], [0, 700], 20)], &[door(4, 700)])),
+            ("a dead end", square(&[wall([0, -400], [0, 100], 25)], &[door(4, 45)])),
+            ("a wall alone", square(&[wall([-100, 0], [100, 40], 25)], &[])),
+            ("slanted", square(&[wall([-400, -400], [400, 400], 12), wall([-400, 100], [100, 400], 40)], &[door(4, 700), door(5, 200)])),
+            ("narrow", square(&[wall([-400, -400], [400, -330], 20), wall([-400, 0], [400, 20], 50)], &[])),
+            ("openings at the ends", square(&[across], &[
+                door(4, 45), door(4, 755), hole(0, Hole::Window, 2, 75, 150, 90, 120), hole(1, Hole::Arch, 0, 400, 600, 0, 280),
+                hole(2, Hole::Window, 3, 660, 280, 0, 280), hole(3, Hole::Door, 2, 60, 120, 0, 210), hole(3, Hole::Door, 3, 200, 160, 0, 210),
+            ])),
+            ("an opening over a T", square(&[wall([0, -400], [0, 0], 15), wall([-400, 0], [400, 0], 15)], &[
+                hole(5, Hole::Arch, 0, 400, 300, 0, 230), hole(0, Hole::Window, 1, 400, 200, 80, 130),
+            ])),
+            ("short walls", square(&[
+                wall([0, 0], [20, 0], 50), wall([20, 0], [20, 20], 8), wall([20, 20], [40, 20], 50), wall([40, 20], [40, 41], 20),
+                wall([400, 100], [380, 100], 50), wall([-390, 390], [-370, 370], 50),
+            ], &[])),
+            ("other widths", {
+                let mut p = Plan::default();
+                for (w, t) in p.walls.iter_mut().zip([8, 50, 20, 33]) {
+                    w.thick = t;
+                }
+                p.walls.push(wall([-400, 0], [0, 0], 8));
+                p.walls.push(wall([0, 0], [400, 0], 50));
+                p
+            }),
+            ("one over the other", square(&[wall([-300, -400], [600, -400], 30), wall([400, 400], [400, -400], 10)], &[door(0, 200), door(5, 300)])),
+            ("open", {
+                let mut p = Plan::default();
+                p.walls.pop();
+                p
+            }),
+        ];
+        // A round room, and a block in the middle of it.
+        let ring = |n: i32, r: f64| -> Vec<Wall> {
+            let at = |i: i32| {
+                let a = f64::from(i % n) / f64::from(n) * std::f64::consts::TAU;
+                [(a.cos() * r) as i32, (a.sin() * r) as i32]
+            };
+            (0..n).map(|i| wall(at(i), at(i + 1), 15)).collect()
+        };
+        let round = Plan { walls: [ring(40, 900.0), ring(12, 200.0)].concat(), openings: vec![door(3, 70)], ..Plan::default() };
+        list.push(("round", round));
+        list
+    }
+
+    fn largest() -> Plan {
+        let mut walls = Vec::new();
+        for i in 0..80 {
+            let at = -2_900 + i * 73;
+            walls.push(Wall { a: [at, -3_000], b: [at, 3_000], thick: 10, left: (i % 32) as u8, right: 5 });
+            walls.push(Wall { a: [-3_000, at], b: [3_000, at], thick: 12, left: 7, right: (i % 32) as u8 });
+        }
+        let opening = |i: usize| hole(i, Hole::Window, 3, 3_000, 40, 60, 100);
+        Plan { height: 600, openings: (0..MOST_OPENINGS).map(opening).collect(), walls, ..Plan::default() }
+    }
+
+    /// As many walls and openings as a plan has, the way one draws them: rooms side by side.
+    fn full() -> Plan {
+        let mut walls = Vec::new();
+        for i in 0..=8 {
+            for j in 0..8 {
+                let (at, from) = (i * 400 - 1_600, j * 400 - 1_600);
+                walls.push(wall([at, from], [at, from + 400], 15));
+                walls.push(wall([from, at], [from + 400, at], 15));
+            }
+        }
+        for i in 0..16 {
+            let [x, y] = [i % 4, i / 4].map(|v| v * 800 - 1_600);
+            walls.push(wall([x + 200, y], [x + 200, y + 250], 10));
+        }
+        let kinds = [Hole::Door, Hole::Window, Hole::Arch];
+        let opening = |i: usize| hole(i, kinds[i % 3], i as u8, 200, 100, if i % 3 == 1 { 90 } else { 0 }, 120);
+        Plan { openings: (0..MOST_OPENINGS).map(opening).collect(), walls, ..Plan::default() }
+    }
+
+    fn random(d: &mut Dice) -> Plan {
+        let mut p = Plan::default();
+        let n = 3 + (d.roll() * 40.0) as usize;
+        while p.walls.len() < n {
+            // Often on a grid, often from where another one is.
+            let mut end = |p: &Plan| {
+                if d.roll() < 0.5 {
+                    let w = p.walls[(d.roll() * p.walls.len() as f64) as usize];
+                    return if d.roll() < 0.5 { w.a } else { w.b };
+                }
+                let step = if d.roll() < 0.7 { 50.0 } else { 1.0 };
+                [0, 1].map(|_| ((d.within(-600.0, 600.0) / step).round() * step) as i32)
+            };
+            let w = Wall { a: end(&p), b: end(&p), thick: d.within(8.0, 50.0) as i32, left: 1, right: 4 };
+            if w.length() >= 20.0 {
+                p.walls.push(w);
+            }
+        }
+        for _ in 0..20 {
+            let i = (d.roll() * n as f64) as usize;
+            let wide = d.within(40.0, 200.0) as i32;
+            let at = d.within(0.0, f64::from(p.walls[i].length())) as i32;
+            let kind = [Hole::Door, Hole::Window, Hole::Arch][(d.roll() * 3.0) as usize];
+            let sill = if kind == Hole::Window { 80 } else { 0 };
+            p.openings.push(hole(i, kind, (d.roll() * 4.0) as u8, at, wide, sill, 200));
+            if p.check().is_err() {
+                p.openings.pop();
+            }
+        }
+        p.check().unwrap();
+        p
+    }
+
+    fn sound(name: &str, s: &Shape) {
+        for p in &s.parts {
+            assert!(!p.faces.is_empty() && p.corners.len() <= MOST_CORNERS && p.faces.len() <= 65_535, "{name}");
+            assert!(p.solids.len() <= MOST_SOLIDS, "{name}");
+            for c in &p.corners {
+                assert!(c.at.iter().chain(&c.normal).chain(&c.uv).all(|v| v.is_finite()), "{name}: {c:?}");
+                assert!(c.uv.iter().all(|v| v.abs() <= 3.0), "{name}: {c:?}");
+                assert!((c.normal.iter().map(|v| v * v).sum::<f32>() - 1.0).abs() < 1e-3, "{name}: {c:?}");
+            }
+            for f in &p.faces {
+                let [a, b, c] = f.map(|i| p.corners[i as usize]);
+                let v = |p: Corner| p.at.map(f64::from);
+                let turn = cross(less(v(b), v(a)), less(v(c), v(a)));
+                assert!(dot(turn, turn).sqrt() > 1e-8, "{name}: a face of nothing {a:?} {b:?} {c:?}");
+                assert!(dot(turn, a.normal.map(f64::from)) < 0.0, "{name}: it turns the wrong way {a:?} {b:?} {c:?}");
+                assert!(a.normal == b.normal && b.normal == c.normal);
+            }
+            for q in &p.solids {
+                assert!(q.half.iter().all(|h| *h > 0.0) && q.centre.iter().all(|c| c.is_finite()), "{name}: {q:?}");
+            }
+        }
+    }
+
+    struct Face {
+        a: P3,
+        u: P3,
+        v: P3,
+        out: P3,
+    }
+
+    fn faces(s: &Shape) -> Vec<Face> {
+        s.parts.iter().flat_map(|p| p.faces.iter().map(|f| {
+            let [a, b, c] = f.map(|i| p.corners[i as usize].at.map(f64::from));
+            let (u, v) = (less(b, a), less(c, a));
+            Face { a, u, v, out: cross(v, u) }
+        })).collect()
+    }
+
+    /// The nearest thing that way: how far, and whether its front is what is seen.
+    fn look(faces: &[Face], from: P3, d: P3) -> Option<(f64, bool)> {
+        let mut best: Option<(f64, bool)> = None;
+        for f in faces {
+            let h = cross(d, f.v);
+            let det = dot(f.u, h);
+            if det.abs() < 1e-12 {
+                continue;
+            }
+            let s = less(from, f.a);
+            let u = dot(s, h) / det;
+            let q = cross(s, f.u);
+            let v = dot(d, q) / det;
+            let t = dot(f.v, q) / det;
+            if u < 0.0 || v < 0.0 || u + v > 1.0 || t < 1e-6 || best.is_some_and(|b| b.0 <= t) {
+                continue;
+            }
+            best = Some((t, dot(f.out, d) < 0.0));
+        }
+        best
+    }
+
+    /// From anywhere in a room, whichever way one looks there is the front of something, and it
+    /// is not the nothing outside.
+    fn closed(name: &str, p: &Plan, s: &Shape, looks: usize) {
+        closed_at(name, p, 0.0, &[], s, looks);
+    }
+
+    /// The same for one storey, whose floor is at `base`; not from where stairs are.
+    fn closed_at(name: &str, p: &Plan, base: f64, stairs: &[[P2; 4]], s: &Shape, looks: usize) {
+        let rooms = rooms::of(p);
+        let faces = faces(s);
+        let mut d = Dice(0x5EED);
+        let (low, high) = extent(&rooms.graph);
+        let clear = |q: P2| {
+            let on_stairs = |w: &[P2; 4]| (0..4).all(|i| {
+                let d = rooms::unit(sub(w[(i + 1) % 4], w[i]));
+                rooms::cross(d, sub(q, w[i])) > -12.0
+            });
+            !stairs.iter().any(on_stairs) && rooms.graph.ends.iter().zip(&p.walls).all(|([a, b], w)| {
+                let (d, len) = (rooms::unit(sub(*b, *a)), far(*a, *b));
+                let r = sub(q, *a);
+                let t = (r[0] * d[0] + r[1] * d[1]).clamp(0.0, len);
+                far(q, along(*a, d, t)) > f64::from(w.thick) * 0.75 + 9.0
+            })
+        };
+        let mut done = 0;
+        for _ in 0..looks * 40 {
+            let q = [d.within(low[0], high[0]), d.within(low[1], high[1])];
+            if done == looks || rooms.find(q).is_none() || !clear(q) {
+                continue;
+            }
+            done += 1;
+            let from = up(q, base + d.within(12.0, f64::from(p.height) - 5.0)).map(|v| v * 0.01);
+            for _ in 0..8 {
+                let way = [d.within(-1.0, 1.0), d.within(-1.0, 1.0), d.within(-0.6, 0.6)];
+                let seen = look(&faces, from, way);
+                assert!(seen.is_some_and(|s| s.1), "{name}: from {from:?} towards {way:?}: {seen:?}");
+                let (t, _) = seen.unwrap();
+                let at = [0, 1].map(|k| (from[k] + way[k] * t) * 100.0);
+                let near = (0..2).all(|k| at[k] > low[k] - 60.0 && at[k] < high[k] + 60.0);
+                // Nothing is in an arch, even one that leads out.
+                let out = p.openings.iter().any(|o| o.kind == Hole::Arch && o.wall < 4);
+                assert!(near || out, "{name}: out of the home from {from:?} towards {way:?}");
+            }
+        }
+        assert!(done > 0 || rooms.all.is_empty(), "{name}: no place to look from");
+    }
+
+    #[test]
+    fn a_home_is_closed_and_every_face_shows_to_who_is_in_it() {
+        for (name, p) in nasty() {
+            let s = build(&p);
+            sound(name, &s);
+            closed(name, &p, &s, 150);
+        }
+    }
+
+    #[test]
+    fn whatever_is_drawn_makes_a_shape_the_game_takes() {
+        let mut d = Dice(7);
+        for i in 0..150 {
+            sound(&format!("random {i}"), &build(&random(&mut d)));
+        }
+    }
+
+    fn inside(s: &Solid, p: [f32; 3]) -> bool {
+        let (x, y) = (p[0] - s.centre[0], p[1] - s.centre[1]);
+        let (sin, cos) = s.turn.sin_cos();
+        let (x, y, z) = (x * cos + y * sin, y * cos - x * sin, p[2] - s.centre[2]);
+        let (sin, cos) = s.tilt.sin_cos();
+        let q = [x * cos + z * sin, y, z * cos - x * sin];
+        (0..3).all(|k| q[k].abs() <= s.half[k])
+    }
+
+    fn solid(s: &Shape, p: [f32; 3]) -> bool {
+        s.parts.iter().any(|q| q.solids.iter().any(|b| inside(b, p)))
+    }
+
+    #[test]
+    fn one_walks_through_a_door_between_two_rooms_and_not_through_what_leads_out() {
+        let across = wall([0, -400], [0, 400], 10);
+        let p = square(&[across], &[
+            hole(4, Hole::Door, 0, 400, 90, 0, 210), hole(4, Hole::Window, 0, 600, 100, 90, 120),
+            hole(0, Hole::Door, 0, 200, 90, 0, 210), hole(1, Hole::Window, 0, 400, 100, 90, 120), hole(2, Hole::Arch, 0, 200, 100, 0, 210),
+        ]);
+        let s = build(&p);
+        assert!(!solid(&s, [0.0, 0.0, 1.0]), "the door inside");
+        assert!(solid(&s, [0.0, 0.0, 2.3]) && solid(&s, [0.0, 0.6, 1.0]), "around it");
+        assert!(solid(&s, [0.0, 2.0, 1.5]), "a window inside");
+        assert!(solid(&s, [-2.0, -4.0, 1.0]) && solid(&s, [4.0, 0.0, 1.5]) && solid(&s, [2.0, 4.0, 1.0]), "outside");
+        assert!(solid(&s, [1.0, 1.0, -0.01]) && !solid(&s, [1.0, 1.0, 0.01]), "the floor");
+        assert!(solid(&s, [1.0, 1.0, 2.81]) && !solid(&s, [1.0, 1.0, 2.79]), "the ceiling");
+        // A slanted wall is where it is drawn.
+        let s = build(&square(&[wall([-200, -200], [200, 100], 20)], &[]));
+        assert!(solid(&s, [0.0, -0.5, 1.0]) && !solid(&s, [0.0, -0.8, 1.0]) && !solid(&s, [-1.5, 0.5, 1.0]));
+    }
+
+    #[test]
+    fn each_room_has_the_floor_that_was_chosen_for_it() {
+        let mut p = square(&[wall([0, -400], [0, 400], 10)], &[]);
+        p.rooms = vec![Room { at: [-200, 0], floor: 23, ceiling: 15, is: Default::default() }, Room { at: [900, 0], floor: 25, ceiling: 25, is: Default::default() }];
+        let s = build(&p);
+        let area = |skin| -> f64 {
+            let parts = s.parts.iter().filter(|p| p.skin == skin);
+            parts.flat_map(|p| p.faces.iter().map(|f| {
+                let [a, b, c] = f.map(|i| p.corners[i as usize].at.map(f64::from));
+                let level = p.corners[f[0] as usize].normal[2].abs();
+                dot(cross(less(b, a), less(c, a)), cross(less(b, a), less(c, a))).sqrt() * 0.5 * f64::from(level)
+            })).sum()
+        };
+        for (skin, want) in [(23, 32.0), (15, 32.0), (BARE_FLOOR, 32.0), (BARE_CEILING, 32.0), (25, 0.0)] {
+            assert!((area(Skin::Finish(skin)) - want).abs() < 0.01, "{skin}: {}", area(Skin::Finish(skin)));
+        }
+    }
+
+    #[test]
+    fn a_part_that_did_not_change_keeps_its_mark() {
+        let (p, mut q) = (Plan::default(), Plan::default());
+        q.walls[2].left = 12;
+        let marks = |p: &Plan| -> HashMap<Skin, u64> { build(p).parts.iter().map(|p| (p.skin, p.mark())).collect() };
+        let (a, b) = (marks(&p), marks(&q));
+        assert_eq!(a, marks(&p));
+        assert_eq!(a[&Skin::Black], b[&Skin::Black]);
+        assert_ne!(a[&Skin::Finish(0)], b[&Skin::Finish(0)]);
+        assert!(b.contains_key(&Skin::Finish(12)) && !a.contains_key(&Skin::Finish(12)));
+        assert!(FINISHES as usize >= a.len());
+    }
+
+    #[test]
+    fn the_largest_plan_fits() {
+        let p = full();
+        assert_eq!((p.walls.len(), p.check()), (MOST_WALLS, Ok(())));
+        sound("full", &build(&p));
+        closed("full", &p, &build(&p), 60);
+        let p = largest();
+        assert_eq!((p.walls.len(), p.check()), (MOST_WALLS, Ok(())));
+        let s = build(&p);
+        sound("the largest", &s);
+        let boxes: usize = s.parts.iter().map(|p| p.solids.len()).sum();
+        assert!(boxes >= MOST_WALLS && s.parts.len() <= 64, "{boxes} {}", s.parts.len());
+    }
+
+    /// `cargo test --release -p seventh-house fast -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a time, for a release build"]
+    fn the_largest_plan_is_fast() {
+        for (name, p) in [("a full plan", full()), ("the first", Plan::default()), ("80 walls across 80", largest())] {
+            let mut best = f64::MAX;
+            for _ in 0..10 {
+                let t = std::time::Instant::now();
+                let s = std::hint::black_box(build(&p));
+                best = best.min(t.elapsed().as_secs_f64() * 1e3);
+                std::hint::black_box(s.parts.iter().map(Part::mark).sum::<u64>());
+            }
+            let s = build(&p);
+            let sum = |f: fn(&Part) -> usize| s.parts.iter().map(f).sum::<usize>();
+            println!("{name}: {best:.2} ms, {} parts, {} corners, {} faces, {} boxes",
+                s.parts.len(), sum(|p| p.corners.len()), sum(|p| p.faces.len()), sum(|p| p.solids.len()));
+            // The last is 6,241 rooms nobody draws: only said.
+            assert!(best < 20.0 || s.parts.len() > 30);
+        }
+    }
+
+    /// One view of each: open with none, one, every other and all of the walls down.
+    fn views(p: &Plan) -> Vec<Vec<bool>> {
+        let n = p.walls.len();
+        vec![vec![], (0..n).map(|i| i == 0).collect(), (0..n).map(|i| i % 2 == 0).collect(), vec![true; n]]
+    }
+
+    #[test]
+    fn from_above_one_sees_only_fronts_whatever_walls_are_down() {
+        for (name, p) in nasty() {
+            for down in views(&p) {
+                let s = build_as(&p, &down, true);
+                sound(name, &s);
+                let faces = faces(&s);
+                let (low, high) = extent(&rooms::of(&p).graph);
+                let mut d = Dice(0xCAFE);
+                let mut wrong = 0;
+                for _ in 0..600 {
+                    let from = [d.within(-15.0, 15.0), d.within(-15.0, 15.0), d.within(6.0, 20.0)];
+                    let to = [d.within(low[0], high[0]) * 0.01, d.within(low[1], high[1]) * 0.01, 0.0];
+                    let seen = look(&faces, from, less(to, from));
+                    wrong += usize::from(!seen.is_some_and(|s| s.1));
+                }
+                // Tight corners may have a sliver.
+                assert!(wrong <= 3, "{name}, {down:?}: {wrong} looks of 600 see a back");
+            }
+        }
+    }
+
+    #[test]
+    fn a_wall_that_is_down_leaves_its_foot_and_what_one_bumps_into() {
+        let p = square(&[], &[hole(0, Hole::Door, 0, 400, 90, 0, 210)]);
+        let (up, down) = (build_as(&p, &[], true), build_as(&p, &[true, false, false, false], true));
+        let boxes = |s: &Shape| s.parts.iter().flat_map(|p| p.solids.clone()).collect::<Vec<_>>();
+        assert_eq!(boxes(&up), boxes(&down));
+        assert_eq!(boxes(&up), boxes(&build(&p)));
+        // Straight down on the middle of the first wall, off its door.
+        let (a, b) = (p.walls[0].a.map(f64::from), p.walls[0].b.map(f64::from));
+        let at = along(a, rooms::unit(sub(b, a)), 100.0).map(|v| v * 0.01);
+        let height = |s: &Shape| 20.0 - look(&faces(s), [at[0], at[1], 20.0], [0.0, 0.0, -1.0]).unwrap().0;
+        assert!((height(&up) - f64::from(p.height) * 0.01).abs() < 0.01, "{}", height(&up));
+        assert!((height(&down) - 0.14).abs() < 0.01, "{}", height(&down));
+    }
+
+    #[test]
+    fn a_wall_that_flips_changes_no_part_with_boxes_nor_the_floors() {
+        for (name, p) in nasty() {
+            let marks = |down: &[bool]| -> Vec<(bool, u64)> {
+                build_as(&p, down, true).parts.iter().map(|p| (!p.solids.is_empty(), p.mark())).collect()
+            };
+            let (a, b) = (marks(&[]), marks(&views(&p)[2]));
+            let solid = |v: &[(bool, u64)]| v.iter().filter(|m| m.0).copied().collect::<Vec<_>>();
+            assert_eq!(solid(&a), solid(&b), "{name}");
+            assert!(a.iter().filter(|m| b.contains(m)).count() >= 2, "{name}: the nothing and the floor");
+        }
+    }
+
+    #[test]
+    fn a_wrong_number_of_walls_down_is_none() {
+        let p = Plan::default();
+        let marks = |s: Shape| s.parts.iter().map(Part::mark).collect::<Vec<_>>();
+        assert_eq!(marks(build_as(&p, &[true], false)), marks(build(&p)));
+        assert_eq!(marks(build_as(&p, &[false; 4], false)), marks(build(&p)));
+    }
+}

@@ -1,0 +1,11 @@
+[package]
+name = "seventh-house"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+description = "7th online homes: the plan of an interior, its shape, and what the game and the server say about them"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

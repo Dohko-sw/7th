@@ -32,6 +32,7 @@ larp-weather = { path = "crates/larp-weather" }
 larp-online = { path = "crates/larp-online" }
 larp-phone = { path = "crates/larp-phone" }
 seventh-proto = { path = "crates/seventh-proto" }
+seventh-house = { path = "crates/seventh-house" }
 larp-bench = { path = "crates/larp-bench" }
 
 # External crates

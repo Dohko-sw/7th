@@ -26,6 +26,11 @@
 //! What only makes sense for one player (slow motion, the focus, the choice of a protagonist, the
 //! criminal profile) is off online: [`solo`].
 //!
+//! What the others' bodies do, bone by bone, is in [`pose`]; what they hold, in [`arms`].
+//!
+//! What the character owns ([`things`]) is read from the game's inventory ([`bag`]), kept by the
+//! server and given back; what its menu takes off or puts on follows on the body ([`marks`]).
+//!
 //! The phone ([`phone`]) is a web page at the bottom right, on its own thread.
 //!
 //! The overlay ([`ui`]) is painted by the in-game overlay's pass through a hook the engine
@@ -33,19 +38,25 @@
 
 #![cfg_attr(not(windows), allow(dead_code))]
 
+pub mod arms;
 mod atlas;
 mod atlas_places;
+pub mod bag;
 pub mod body;
 pub mod cars;
 pub mod crowd;
 pub mod street;
 pub mod clothes;
+pub mod condition;
 pub mod config;
 pub mod deeds;
 pub mod dress;
 pub mod engine;
 pub mod faces;
+pub mod fight;
 pub mod gate;
+pub mod homes;
+pub mod house;
 pub mod guard;
 pub mod hub;
 pub mod hub_paint;
@@ -53,6 +64,7 @@ pub mod keep;
 mod look;
 pub mod manner;
 pub mod manner_title;
+pub mod marks;
 pub mod menu;
 pub mod menu_paint;
 pub mod natives;
@@ -60,7 +72,9 @@ pub mod net;
 pub mod phone;
 pub mod rank;
 pub mod remotes;
+pub mod ride;
 pub mod photo;
+pub mod pose;
 mod pictos;
 pub mod shape;
 pub mod circle;
@@ -70,14 +84,16 @@ pub mod shops;
 pub mod shops_paint;
 pub mod solo;
 pub mod stage;
+pub mod things;
 pub mod tick;
+mod typist;
 pub mod ui;
 pub mod walk;
 pub mod wallet;
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
@@ -164,13 +180,16 @@ pub fn install(
         engine::Title::at(image.0, image.1),
         clothes::Clothes::at(image.0),
         wallet::Wallet::at(image.0),
+        bag::Pockets::at(image.0),
         faces::Tailor::at(image.0),
         shape::Shapes::at(image.0),
         manner::Manners::at(image.0),
         solo::Solo::at(image.0),
         crowd::Crowd::at(image.0, image.1),
+        pose::title::Bodies::at(image.0),
         camera,
     );
+    house::at(image.0, image.1);
     let (shared, tx) = net::start(&cfg)?;
     let machine = tick::Machine::new(&cfg);
     menu::FIRST.store(cfg.character, Ordering::Relaxed);
@@ -178,6 +197,7 @@ pub fn install(
     #[cfg(windows)]
     guard::start(tx.clone());
     phone::start(shared.clone(), tx.clone());
+    homes::page::start();
     let _ = SHARED.set(shared.clone());
     let _ = TX.set(tx.clone());
     *RUNTIME.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -252,6 +272,14 @@ pub unsafe fn on_script_tick() {
     }));
     TICKING.store(false, Ordering::Release);
     if r.is_err() {
-        stop("a panic in the tick");
+        // One bad frame is not the end of the evening; one after the other is.
+        static BAD_FRAMES: AtomicU32 = AtomicU32::new(0);
+        const MOST: u32 = 20;
+        let n = BAD_FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+        if n >= MOST {
+            stop("a panic in the tick");
+        } else {
+            tracing::error!("online: a panic in the tick ({n} of {MOST}): the next frame goes on");
+        }
     }
 }

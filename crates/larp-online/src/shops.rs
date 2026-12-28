@@ -52,10 +52,9 @@ const HEIGHT_M: f32 = 6.0;
 /// The people around are looked at for a seller this often, and this far.
 const SELLERS_EVERY_MS: u64 = 1_000;
 const SELLERS_M: f32 = 45.0;
-/// Someone this near a shop for so long, and no seller seen: its circle is at the door.
+/// Someone this near a shop for so long, and no seller seen: the log says who is there.
 const DOOR_M: f32 = 25.0;
 const DOOR_MS: u64 = 8_000;
-const DOOR_LEFT_M: f32 = 60.0;
 /// The game's table and ours put one shop at two points this near.
 const SAME_M: f32 = 40.0;
 /// What was asked of the game shows within this long; clothes take longer.
@@ -385,9 +384,18 @@ pub(crate) fn bring_circle() {
 }
 
 pub(crate) fn tell_player(text: &str) {
-    if let Some(shared) = crate::shared() {
-        let mut sh = shared.lock().unwrap_or_else(|e| e.into_inner());
-        sh.chat.push_back(crate::net::ChatLine { from: "7th".into(), text: text.into(), at: crate::now_ms() });
+    let line = crate::net::ChatLine { from: "7th".into(), text: text.into(), at: crate::now_ms() };
+    TOLD.lock().unwrap_or_else(|e| e.into_inner()).push(line);
+}
+
+/// Said to the player and not in the chat yet: whoever says it may hold the lock the chat is behind.
+static TOLD: std::sync::Mutex<Vec<crate::net::ChatLine>> = std::sync::Mutex::new(Vec::new());
+
+/// Puts it there; from the overlay, each time it draws.
+pub(crate) fn told(chat: &mut VecDeque<crate::net::ChatLine>) {
+    chat.extend(TOLD.lock().unwrap_or_else(|e| e.into_inner()).drain(..));
+    while chat.len() > crate::net::CHAT_KEPT {
+        chat.pop_front();
     }
 }
 
@@ -608,8 +616,8 @@ pub struct Shops {
     /// Who stands behind the counters, and when to look at them again.
     sellers: Sellers,
     sellers_at: u64,
-    /// The shops near by whose seller is not known, since when.
-    doors: Vec<([f32; 3], u64)>,
+    /// The last shop near by whose seller is not known, since when; 0: said.
+    bare: Option<([f32; 3], u64)>,
     circles: Circles,
     teller: Teller,
     /// For the server.
@@ -753,7 +761,7 @@ impl Shops {
                 None => tell_player("aucun commerce ni distributeur près de toi : approche-toi encore"),
             }
         }
-        let open = self.open(now, pos);
+        let open = self.open(g, now, pos);
         let circle = self.circles.step(g, now, pos, &open, !crate::ui::map_shows());
         let Some(circle) = circle else {
             d.offer(None, *body.look());
@@ -794,21 +802,35 @@ impl Shops {
         self.sellers.place(&mut self.points);
     }
 
-    /// The points that have their circle now. One whose seller may still be seen waits: a circle at
-    /// the door that goes to the counter as one comes in is no good.
-    fn open(&mut self, now: u64, pos: [f32; 3]) -> Vec<Point> {
-        self.doors.retain(|d| flat(d.0, pos) <= DOOR_LEFT_M);
+    /// The points that have their circle: never a shop's door. One whose seller is not known yet has
+    /// none, unless the player put it somewhere (`/boutique`).
+    fn open(&mut self, g: &mut impl Game, now: u64, pos: [f32; 3]) -> Vec<Point> {
         let mut open = Vec::new();
+        let mut bare = None;
         for p in &self.points {
-            if p.stand.is_some() || !has_seller(p.kind) {
+            if p.stand.is_some() || !has_seller(p.kind) || self.circles.is_moved(p) {
                 open.push(*p);
-                continue;
+            } else if flat(p.at, pos) <= DOOR_M {
+                bare = Some(*p);
             }
-            match self.doors.iter().find(|d| d.0 == p.at) {
-                Some(d) if now.saturating_sub(d.1) >= DOOR_MS => open.push(*p),
-                None if flat(p.at, pos) <= DOOR_M => self.doors.push((p.at, now)),
-                _ => {}
+        }
+        // Whoever stands there is said once, for the table of sellers.
+        match (bare, self.bare) {
+            (Some(p), Some((at, since))) if p.at == at => {
+                if since != 0 && now.saturating_sub(since) >= DOOR_MS {
+                    self.bare = Some((at, 0));
+                    let mut people = g.streets(pos, DOOR_M).unwrap_or_default();
+                    people.retain(|n| n.kind == crate::crowd::Kind::Person && !n.player && n.ride.is_none());
+                    let people: Vec<String> = people
+                        .iter()
+                        .take(24)
+                        .map(|n| format!("{:#018x} at {:.1?}{}", n.model, n.pos, if n.mission { " (kept)" } else { "" }))
+                        .collect();
+                    tracing::info!("online: no seller known at the {:?} at {at:?}, no circle; people near: {}", p.kind, people.join(", "));
+                }
             }
+            (Some(p), _) => self.bare = Some((p.at, now.max(1))),
+            (None, _) => {}
         }
         open
     }
@@ -1121,9 +1143,12 @@ pub(crate) mod tests {
             g.coords.insert(g.player.unwrap(), [SHOP[0] + 1.0, SHOP[1], SHOP[2] + 1.0]);
             g.ground = Some(SHOP[2]);
             let (d, b) = (Desk::default(), Body::new(Look::plain(JASON)));
-            // No seller there, for long enough.
-            let s = Shops { doors: vec![(SHOP, 0)], ..Shops::default() };
-            Run { g, s, d, b, now: DOOR_MS, bank: Some(300), calls: Vec::new(), said: VecDeque::new() }
+            // Its seller is known.
+            let mut s = Shops::default();
+            if has_seller(kind) {
+                s.sellers = Sellers::with(kind, SHOP);
+            }
+            Run { g, s, d, b, now: 0, bank: Some(300), calls: Vec::new(), said: VecDeque::new() }
         }
 
         fn pass(&mut self, ms: u64) {
@@ -1201,10 +1226,10 @@ pub(crate) mod tests {
     #[test]
     fn the_circle_of_a_shop_is_in_front_of_its_seller() {
         let mut r = Run::at(Kind::Grocery);
-        r.s.doors.clear();
+        r.s.sellers = Sellers::default();
         r.stand(1.0);
-        r.pass(2_000);
-        assert_eq!((r.d.kind(), r.g.marks.len()), (None, 0), "none at the door while a seller may be seen");
+        r.pass(30_000);
+        assert_eq!((r.d.kind(), r.g.marks.len()), (None, 0), "none at the door, however long");
         let model = 0xDA82_F898_AF0D_7473;
         r.g.street.push(crate::crowd::Near {
             handle: [9, 9],
@@ -1228,6 +1253,19 @@ pub(crate) mod tests {
         r.g.street.clear();
         r.pass(20_000);
         assert_eq!((r.d.kind(), r.g.marks.len()), (Some(Kind::Grocery), 1));
+    }
+
+    #[test]
+    fn a_circle_the_player_puts_down_needs_no_seller() {
+        let mut r = Run::at(Kind::Clothes);
+        r.s.sellers = Sellers::default();
+        r.stand(6.0);
+        r.pass(1_000);
+        assert!(r.g.marks.is_empty());
+        let me = r.g.coords[&r.g.player.unwrap()];
+        assert_eq!(r.s.circles.bring(&r.s.points, me, INSIDE_M), Some(Kind::Clothes));
+        r.pass(1_000);
+        assert_eq!((r.d.kind(), r.g.marks.len()), (Some(Kind::Clothes), 1));
     }
 
     #[test]
@@ -1465,5 +1503,15 @@ pub(crate) mod tests {
         assert_eq!(d.poll(&[vk::ESCAPE], &[E], true, 40), Taken { act: true, panel: true });
         assert!(!d.open);
         assert_eq!(d.poll(&[], &[E], true, 50), Taken { act: true, panel: false });
+    }
+
+    /// The tick holds the lock the chat is behind while it steps, and says things from there.
+    #[test]
+    fn something_can_be_said_while_the_chat_is_locked() {
+        let shared = std::sync::Mutex::new(crate::net::Shared::new("Ana"));
+        let mut held = shared.lock().unwrap();
+        tell_player("Ce véhicule est complet.");
+        told(&mut held.chat);
+        assert!(held.chat.iter().any(|l| l.text == "Ce véhicule est complet."));
     }
 }

@@ -1,6 +1,7 @@
 //! The page's thread: the browser, its visual over the game's picture, and what goes in and out.
 
 use std::path::Path;
+use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 
@@ -26,7 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows_core::{Interface, PCWSTR, PWSTR, w};
 
-use crate::{Heard, Key, Setup, Tell, files, keys};
+use crate::{Areas, Heard, Key, Place, Setup, Tell, files, keys};
 
 /// Wakes the thread: something was told.
 const WAKE: u32 = WM_APP + 7;
@@ -43,6 +44,7 @@ pub struct Phone {
     rx: Receiver<Heard>,
     thread_id: u32,
     thread: Option<JoinHandle<()>>,
+    areas: Mutex<Areas>,
 }
 
 impl Phone {
@@ -69,17 +71,36 @@ impl Phone {
             })
             .map_err(|e| e.to_string())?;
         let thread_id = id_rx.recv().map_err(|e| e.to_string())?;
-        Ok(Phone { tx, rx, thread_id, thread: Some(thread) })
+        Ok(Phone { tx, rx, thread_id, thread: Some(thread), areas: Mutex::default() })
     }
 
     /// `false` once the thread is gone.
     pub fn tell(&self, what: Tell) -> bool {
+        if let Tell::Show(on) = what {
+            self.areas().show(on);
+        }
         // SAFETY: posts a message to a thread of ours, or to none.
         self.tx.send(what).is_ok() && unsafe { PostThreadMessageW(self.thread_id, WAKE, WPARAM(0), LPARAM(0)) }.is_ok()
     }
 
+    /// What the page said next, but for which parts of the window are its own.
     pub fn heard(&self) -> Option<Heard> {
-        self.rx.try_recv().ok()
+        self.rx.try_iter().find(|h| !matches!(h, Heard::Said(s) if self.areas().hears(s)))
+    }
+
+    /// For a page that has the whole window: whether the pointer is its own there (then it is told
+    /// [`Tell::Pointer`], else [`Tell::PointerGone`]). A drag stays whose it began.
+    pub fn wants(&self, x: i32, y: i32, down: bool) -> bool {
+        self.areas().wants(x, y, down)
+    }
+
+    /// Whether one of its fields has the keyboard.
+    pub fn typing(&self) -> bool {
+        self.areas().typing()
+    }
+
+    fn areas(&self) -> std::sync::MutexGuard<'_, Areas> {
+        self.areas.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -187,6 +208,7 @@ struct View {
     controller: ICoreWebView2Controller,
     composition: ICoreWebView2CompositionController,
     core: ICoreWebView2,
+    place: Place,
     window: (i32, i32),
     shown: bool,
     /// The pointer's last place on the page.
@@ -226,7 +248,8 @@ impl View {
                 .cast::<ICoreWebView2Controller2>()?
                 .SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 0, R: 0, G: 0, B: 0 })?;
             let device: IDCompositionDevice = DCompositionCreateDevice(None::<&IDXGIDevice>)?;
-            let target = device.CreateTargetForHwnd(game, true)?;
+            // A window has two places for visuals, both over its picture: the phone's is the upper.
+            let target = device.CreateTargetForHwnd(game, setup.place == Place::Corner)?;
             let visual = device.CreateVisual()?;
             composition.SetRootVisualTarget(&visual)?;
             device.Commit()?;
@@ -239,6 +262,7 @@ impl View {
                 controller,
                 composition,
                 core,
+                place: setup.place,
                 window: (0, 0),
                 shown: false,
                 pointer: None,
@@ -264,7 +288,7 @@ impl View {
         match what {
             Tell::Window(w, h) if (w, h) != self.window && w > 0 && h > 0 => {
                 self.window = (w, h);
-                let (left, top, wide, high) = crate::place(self.window);
+                let (left, top, wide, high) = self.place.of(self.window);
                 // SAFETY: this thread's objects.
                 unsafe {
                     self.controller.SetBounds(RECT { left: 0, top: 0, right: wide, bottom: high })?;
@@ -323,7 +347,7 @@ impl View {
     }
 
     fn pointer(&mut self, x: i32, y: i32, down: bool) -> windows_core::Result<()> {
-        let (left, top, wide, high) = crate::place(self.window);
+        let (left, top, wide, high) = self.place.of(self.window);
         let at = POINT { x: x - left, y: y - top };
         let inside = at.x >= 0 && at.y >= 0 && at.x < wide && at.y < high;
         // A drag goes on outside.

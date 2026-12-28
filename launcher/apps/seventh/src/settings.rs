@@ -103,6 +103,7 @@ fn number_label(v: f64) -> String {
 pub struct View {
     pub group: usize,
     pub filter: String,
+    dlss5: crate::dlss5::View,
     text_edits: std::collections::BTreeMap<SettingId, String>,
 }
 
@@ -111,6 +112,7 @@ impl Default for View {
         Self {
             group: 0,
             filter: String::new(),
+            dlss5: Default::default(),
             text_edits: Default::default(),
         }
     }
@@ -121,10 +123,10 @@ const CONTROL_WIDTH: f32 = 300.0;
 
 impl View {
     /// Returns true when the configuration changed.
-    pub fn ui(&mut self, ui: &mut egui::Ui, cfg: &mut LmbConfig, doc: &LmbDoc) -> bool {
+    pub fn ui(&mut self, ui: &mut egui::Ui, root: &std::path::Path, cfg: &mut LmbConfig, doc: &LmbDoc) -> bool {
         let mut changed = false;
         if !self.filter.trim().is_empty() {
-            return self.search_results(ui, cfg, doc);
+            return self.search_results(ui, root, cfg, doc);
         }
         let groups_len = GROUPS.len() + usize::from(!orphans().is_empty());
         self.group = self.group.min(groups_len.saturating_sub(1));
@@ -160,6 +162,7 @@ impl View {
                                     write(cfg, def, &raw);
                                     changed = true;
                                 }
+                                self.under(ui, root, doc, def, &value);
                             }
                         });
                     });
@@ -264,7 +267,7 @@ impl View {
     }
 
     /// The rows that match the top bar's search, each under its group.
-    fn search_results(&mut self, ui: &mut egui::Ui, cfg: &mut LmbConfig, doc: &LmbDoc) -> bool {
+    fn search_results(&mut self, ui: &mut egui::Ui, root: &std::path::Path, cfg: &mut LmbConfig, doc: &LmbDoc) -> bool {
         let mut changed = false;
         ui.horizontal(|ui| {
             ui.label(theme::icon(ph::MAGNIFYING_GLASS, 18.0, theme::MUTED));
@@ -295,10 +298,21 @@ impl View {
                             write(cfg, def, &raw);
                             changed = true;
                         }
+                        self.under(ui, root, doc, def, &value);
                     }
                 });
             });
         changed
+    }
+
+    /// What a setting needs besides its control: the file of DLSS 5.
+    fn under(&mut self, ui: &mut egui::Ui, root: &std::path::Path, doc: &LmbDoc, def: &SettingDef, value: &str) {
+        if def.id == SettingId::DlssNr {
+            let on = parse_tolerant_bool(value).unwrap_or(false);
+            let dlss = def_of(SettingId::Upscaler).is_none_or(|d| current(doc, d).starts_with("dlss"));
+            let auto = def_of(SettingId::DlssNrBuild).is_none_or(|d| current(doc, d).eq_ignore_ascii_case("auto"));
+            self.dlss5.ui(ui, root, on, dlss, auto);
+        }
     }
 
     /// One setting: title and help on the left, the control on the right.

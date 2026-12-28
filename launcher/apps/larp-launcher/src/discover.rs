@@ -372,6 +372,14 @@ pub fn steam_roots() -> Vec<PathBuf> {
     roots
 }
 
+/// Every folder Steam keeps games in.
+pub fn steam_libraries() -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = steam_roots().iter().flat_map(|r| parse_steam_library_folders(r)).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 pub fn xbox_roots() -> Vec<PathBuf> {
     if cfg!(windows) {
         ('C'..='G')

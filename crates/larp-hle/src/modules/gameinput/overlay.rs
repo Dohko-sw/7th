@@ -411,7 +411,7 @@ fn focused() -> bool {
 #[cfg(windows)]
 fn pointer(bridge: &mut Bridge, focused: bool) {
     let open = ingame::is_open();
-    let notches = super::mouse::overlay_wheel_notches(open);
+    let notches = super::mouse::panel_wheel_notches(open, super::online_menu_open());
     if focused && notches != 0 {
         ingame::route_wheel(notches);
     }

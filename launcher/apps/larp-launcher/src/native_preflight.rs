@@ -606,6 +606,16 @@ fn pack_gpu_match(bytes: &[u8], gpu: Option<&GpuCapabilities>) -> PackGpuMatch {
     }
 }
 
+pub(crate) fn file_version(path: &Path) -> Option<[u32; 4]> {
+    #[cfg(windows)]
+    return windows_probe::dll_version(path);
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 #[cfg(windows)]
 mod windows_probe {
     use super::*;
@@ -1043,7 +1053,7 @@ mod windows_probe {
         })
     }
 
-    fn dll_version(path: &Path) -> Option<[u32; 4]> {
+    pub(super) fn dll_version(path: &Path) -> Option<[u32; 4]> {
         let path = HSTRING::from(path);
         let len = unsafe { GetFileVersionInfoSizeW(&path, None) };
         if len == 0 || len > 1 << 20 {

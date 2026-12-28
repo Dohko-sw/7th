@@ -8,6 +8,7 @@
 //!
 //! The method comes from FasterMP (GPL-3.0, `crates/sixm-nui-host`). See CREDITS.md.
 
+mod areas;
 mod files;
 mod keys;
 #[cfg(windows)]
@@ -15,6 +16,7 @@ mod view;
 
 use std::path::PathBuf;
 
+pub use areas::Areas;
 pub use keys::Key;
 
 /// The part of the window the page has, from its bottom right corner, as shares of the height.
@@ -27,6 +29,27 @@ pub fn place(window: (i32, i32)) -> (i32, i32, i32, i32) {
     let wide = ((h as f32 * WIDE).round() as i32).clamp(1, w);
     let high = ((h as f32 * HIGH).round() as i32).clamp(1, h);
     (w - wide, h - high, wide, high)
+}
+
+/// Which part of the window a page has. A window takes one page of each kind at a time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Place {
+    /// The phone's corner ([`place`]).
+    #[default]
+    Corner,
+    /// All of it, under the phone. The page is only given the pointer where it wants it
+    /// ([`Phone::wants`]): it is clear elsewhere, over the game's picture.
+    Full,
+}
+
+impl Place {
+    /// Left, top, width, height, in a window of this size.
+    pub fn of(self, window: (i32, i32)) -> (i32, i32, i32, i32) {
+        match self {
+            Place::Corner => place(window),
+            Place::Full => (0, 0, window.0.max(1), window.1.max(1)),
+        }
+    }
 }
 
 /// What the client tells the page's thread.
@@ -64,8 +87,9 @@ pub struct Setup {
     pub window: isize,
     /// The page's folder, with its `index.html`.
     pub page: PathBuf,
-    /// The browser's own files.
+    /// The browser's own files; each page has a folder of its own.
     pub profile: PathBuf,
+    pub place: Place,
 }
 
 /// The page's thread.
@@ -89,6 +113,14 @@ impl Phone {
     pub fn heard(&self) -> Option<Heard> {
         None
     }
+
+    pub fn wants(&self, _x: i32, _y: i32, _down: bool) -> bool {
+        false
+    }
+
+    pub fn typing(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]
@@ -102,6 +134,7 @@ mod tests {
             let (x, y, w, h) = place(size);
             assert!(x >= 0 && y >= 0 && w > 0 && h > 0, "{size:?}");
             assert!(x + w <= size.0.max(1) && y + h <= size.1.max(1), "{size:?}");
+            assert_eq!((Place::Corner.of(size), Place::Full.of(size)), ((x, y, w, h), (0, 0, size.0.max(1), size.1.max(1))));
         }
     }
 }

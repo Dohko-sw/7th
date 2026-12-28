@@ -589,7 +589,7 @@ pub fn text(id: S) -> (&'static str, &'static str) {
         ),
         S::DlssNr => (
             "DLSS 5 Neural Rendering",
-            "Le rendu neuronal de DLSS 5. Expérimental.",
+            "Le rendu neuronal de NVIDIA. Expérimental, prévu pour les cartes RTX 50.",
         ),
         S::DlssNrBuild => (
             "Modèle DLSS 5",

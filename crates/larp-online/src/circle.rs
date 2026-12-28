@@ -6,8 +6,8 @@
 //! is called, its models and its limits: FasterMP (GPL-3.0, `mods/sixm/src/script_markers.rs`,
 //! `world_markers.rs`).
 //!
-//! A shop's circle is inside, in front of its seller ([`crate::sellers`]); at the point itself, its
-//! door, only where none is seen.
+//! A shop's circle is inside, in front of its seller ([`crate::sellers`]), never at the point
+//! itself, its door.
 //!
 //! `/boutique` moves the nearest shop's circle to the player's feet, for one that cannot be
 //! reached; where they were moved to is kept in a file of the player's.
@@ -146,6 +146,10 @@ impl Circles {
         self.moved.get_or_insert_with(|| {
             FILE.get().and_then(|f| std::fs::read_to_string(f).ok()).map_or_else(Vec::new, |t| read_moved(&t))
         })
+    }
+
+    pub(crate) fn is_moved(&mut self, p: &Point) -> bool {
+        self.moved().iter().any(|m| m.0 == p.at)
     }
 
     /// Where a point's circle is.

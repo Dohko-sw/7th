@@ -745,6 +745,8 @@ pub struct OnlineMenuInput<'a> {
     pub phone: &'a [u8],
     /// The pointer over the game's picture, from its top left, 0 to 1, and its left button.
     pub pointer: Option<(f32, f32, bool)>,
+    /// The right and the middle button: they are not among `keys`.
+    pub buttons: [bool; 2],
     /// Wheel notches since the last poll, away from the player positive.
     pub wheel: i8,
     /// A pad's right stick, sideways.
@@ -824,16 +826,17 @@ fn online_menu(pads: &[Option<PadState>; PADS], keys: &[KeyState]) {
     let keys = menu_keys_of(pads, keys);
     let turn = pads.iter().flatten().map(|p| p.right_x).fold(0.0, |a: f32, b| if b.abs() > a.abs() { b } else { a });
     #[cfg(windows)]
-    let (pointer, wheel) = (
+    let (pointer, buttons, wheel) = (
         mouse::overlay_pointer()
             .filter(|_| mouse::game_window_focused())
             .map(|p| (p.x / p.client.0, p.y / p.client.1, p.left)),
+        [0x02, 0x04].map(mouse::mouse_button_down),
         mouse::overlay_wheel_notches(true),
     );
     #[cfg(not(windows))]
-    let (pointer, wheel) = (None, 0);
+    let (pointer, buttons, wheel) = (None, [false; 2], 0);
     let phone = mouse::online_binds().phone;
-    (h.menu)(&OnlineMenuInput { keys: &keys, phone: &phone, pointer, wheel, turn });
+    (h.menu)(&OnlineMenuInput { keys: &keys, phone: &phone, pointer, buttons, wheel, turn });
 }
 
 /// Hands the keys held to the online client and leaves the title what it answers.

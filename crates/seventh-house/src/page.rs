@@ -1,0 +1,618 @@
+//! What the homes' page (`home/`, shown full window by `larp_phone`) and the client say. The same
+//! types in TypeScript are in `home/src/messages.ts`: change both together.
+//!
+//! The page: `{"n": 3, "route": "save", "data": {..}}` ([`Said`]), `n` from 1 when it waits for an
+//! answer, else 0. The client: `{"n": 3, "answer": ..}` or `{"n": 3, "error": "why"}` ([`Answer`]),
+//! and `{"push": "editor", ..}` ([`Push`]) when there is something new to show. What an error says
+//! is for the player, in French. Every length is in centimetres and every angle in degrees, as in
+//! the plan; a model's key is 16 hexadecimal digits; a finish is its number in the plan.
+//!
+//! What waits for an answer: `save` ([`Saved`]), and with `null` for an answer `shell.open`,
+//! `shell.new`, `shell.rename`, `shell.delete`, `shell.place`, `home.photo`, `home.save`,
+//! `home.delete`, `home.visit`, `home.enter`, `home.buy`, `home.ring`, `home.key`, `admin.set`. The lists that change are
+//! pushed again.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::catalogue::{Category, Place};
+use crate::plan::{key, Flight, Hole};
+use crate::talk::{Admin, Owner, ShellCard};
+use crate::uses::{LOOKS, USES, Use};
+
+/// A message of the page.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Said {
+    #[serde(default)]
+    pub n: u32,
+    #[serde(flatten)]
+    pub what: FromPage,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "route", content = "data")]
+pub enum FromPage {
+    /// It is there: say again all it needs.
+    #[serde(rename = "ui.ready")]
+    Ready {},
+    /// Which parts of the window are the page's (left, top, width, height, in pixels), and whether
+    /// what is typed is for one of its fields. `larp_phone::Phone` keeps them (`wants`, `typing`).
+    #[serde(rename = "ui.areas")]
+    Areas { areas: Vec<[i32; 4]>, typing: bool },
+    /// Something went wrong in the page, for the log.
+    #[serde(rename = "ui.error")]
+    Wrong { text: String },
+    /// The player shuts what is shown (all but the editor, which says [`FromPage::Leave`]).
+    #[serde(rename = "ui.close")]
+    Close {},
+
+    /// For the editor: [`crate::edit::Editor::command`].
+    #[serde(rename = "do")]
+    Do(Do),
+    /// Keep the interior under this name.
+    #[serde(rename = "save")]
+    Save { name: String },
+    /// The photos of these objects of the catalogue, those the page shows now: [`Push::Pictures`]
+    /// brings the ones there are.
+    #[serde(rename = "pictures")]
+    Pictures {
+        #[serde(with = "keys")]
+        keys: Vec<u64>,
+    },
+    /// Starts photographing the objects that have no photo yet, or stops ([`Push::Studio`]).
+    #[serde(rename = "studio")]
+    Studio { on: bool },
+    /// Out of the editor; what is not saved is lost, and the player was told so.
+    #[serde(rename = "leave")]
+    Leave {},
+
+    /// To the list of interiors, or of administrators.
+    #[serde(rename = "shells")]
+    Shells {},
+    #[serde(rename = "admins")]
+    Admins {},
+    /// Draws a new interior.
+    #[serde(rename = "shell.new")]
+    ShellNew {},
+    /// Draws on this one.
+    #[serde(rename = "shell.open")]
+    ShellOpen { id: i64 },
+    #[serde(rename = "shell.rename")]
+    ShellRename { id: i64, name: String },
+    #[serde(rename = "shell.delete")]
+    ShellDelete { id: i64 },
+    /// A new home with this interior, its door where the administrator stands: the client answers
+    /// and shows `home_edit`.
+    #[serde(rename = "shell.place")]
+    ShellPlace { id: i64 },
+
+    /// Takes the photo of the home being set: the page hides itself, the client films, then pushes
+    /// [`Push::Photo`].
+    #[serde(rename = "home.photo")]
+    HomePhoto {},
+    /// The home as the form says; `id` 0 is a new one. The client adds the door: where the
+    /// administrator stands when `here` (always for a new one), else the one it has.
+    #[serde(rename = "home.save")]
+    HomeSave { id: i64, shell: i64, name: String, about: String, price: i64, here: bool },
+    #[serde(rename = "home.delete")]
+    HomeDelete { id: i64 },
+    /// From a home's card, by an administrator: shows `home_edit`.
+    #[serde(rename = "home.edit")]
+    HomeEdit { id: i64 },
+    #[serde(rename = "home.visit")]
+    HomeVisit { id: i64 },
+    #[serde(rename = "home.enter")]
+    HomeEnter { id: i64 },
+    /// The player confirmed.
+    #[serde(rename = "home.buy")]
+    HomeBuy { id: i64, card: bool },
+    #[serde(rename = "home.ring")]
+    HomeRing { id: i64 },
+    /// A double of the keys given to a character, or taken back.
+    #[serde(rename = "home.key")]
+    HomeKey { id: i64, who: String, give: bool },
+
+    /// A login, or the name of a character in the world.
+    #[serde(rename = "admin.set")]
+    AdminSet { who: String, on: bool },
+}
+
+/// The client's word on a message that waited for one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Answer {
+    Done { n: u32, answer: Value },
+    Refused { n: u32, error: String },
+}
+
+/// What `save` is answered with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Saved {
+    pub id: i64,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// Nothing on the screen.
+    None,
+    Editor,
+    Shells,
+    HomeEdit,
+    Card,
+    Admins,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "push", rename_all = "snake_case")]
+pub enum Push {
+    /// What to show. What it shows is pushed before, or just after.
+    Mode { mode: Mode },
+    /// Once, after `ui.ready`: what one builds and furnishes with ([`Stock::new`]).
+    Stock(Stock),
+    /// The editor's state, each time it is not the one said last. `name`: of the interior, empty
+    /// for a new one.
+    Editor { name: String, view: Box<View> },
+    /// Photos of the catalogue's objects.
+    Pictures { pictures: Vec<Picture> },
+    /// Of the objects of the catalogue, how many were photographed; `on`: it is at it.
+    Studio { on: bool, done: usize, of: usize },
+    /// The player wants out (Escape with nothing to let go of): the page shuts its question or its
+    /// list, and asks before it leaves an editor with something not saved.
+    Leaving {},
+    /// The player pressed on the picture: no field keeps the keyboard.
+    Blur {},
+    Shells { shells: Vec<ShellCard> },
+    Home { home: HomeForm },
+    /// A photo as a `data:image/jpeg;base64,` address, for `home` or the form; `None`: it failed.
+    Photo { home: i64, photo: Option<String> },
+    Card { card: Card },
+    /// `me`: the login of the one who looks.
+    Admins { me: String, admins: Vec<Admin> },
+    /// A word that goes by itself.
+    Told { text: String, good: bool },
+}
+
+/// The photo of an object, or that the game does not have the object: it is not to be offered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Picture {
+    #[serde(with = "key")]
+    pub key: u64,
+    /// A `data:` address; `None`: the game does not have it.
+    pub picture: Option<String>,
+}
+
+mod keys {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    #[derive(serde::Serialize, Deserialize)]
+    struct One(#[serde(with = "crate::plan::key")] u64);
+
+    pub fn serialize<S: Serializer>(all: &[u64], s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(all.iter().map(|k| One(*k)))
+    }
+
+    pub fn deserialize<'d, D: Deserializer<'d>>(d: D) -> Result<Vec<u64>, D::Error> {
+        Ok(Vec::<One>::deserialize(d)?.into_iter().map(|k| k.0).collect())
+    }
+}
+
+/// The form of a home.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HomeForm {
+    pub id: i64,
+    pub shell: i64,
+    pub name: String,
+    pub about: String,
+    pub price: i64,
+    /// Where its door is, in words ("Ocean Drive").
+    pub place: String,
+    /// Someone lives there: it is not for deleting.
+    pub owned: bool,
+    /// Those it can have.
+    pub shells: Vec<ShellCard>,
+}
+
+/// A home as a player sees it at its door.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Card {
+    pub id: i64,
+    pub name: String,
+    pub about: String,
+    pub price: i64,
+    pub place: String,
+    pub owner: Owner,
+    /// What the player has, on the account and on them.
+    pub bank: i64,
+    pub cash: i64,
+    /// An administrator looks.
+    pub admin: bool,
+    /// The player has a double of the keys.
+    pub key: bool,
+    /// For the owner: who has one, and the players close by.
+    pub keys: Vec<String>,
+    pub near: Vec<String>,
+}
+
+/// What one builds and furnishes with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Stock {
+    pub categories: Vec<CategorySays>,
+    pub objects: Vec<ObjectSays>,
+    pub openings: Vec<Style>,
+    pub finishes: Vec<Finish>,
+    pub uses: Vec<UseSays>,
+    pub looks: Vec<LookSays>,
+}
+
+/// What a room can be for. `look`: the place of the finishes a new one starts with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UseSays {
+    pub is: Use,
+    pub name: String,
+    pub look: usize,
+}
+
+/// Finishes that go together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LookSays {
+    pub name: String,
+    pub walls: u8,
+    pub floor: u8,
+    pub ceiling: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CategorySays {
+    pub id: Category,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ObjectSays {
+    #[serde(with = "key")]
+    pub key: u64,
+    /// The game's name of it, which the page picks a drawing by.
+    pub model: String,
+    pub name: String,
+    pub category: Category,
+    pub place: Place,
+    /// Wide, deep and high, about, in centimetres.
+    pub size: [i32; 3],
+}
+
+/// A door, a window or an arch of the catalogue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Style {
+    pub hole: Hole,
+    pub style: u8,
+    pub name: String,
+    pub wide: i32,
+    pub high: i32,
+    pub sill: i32,
+}
+
+/// A finish, its number the place in the list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Finish {
+    pub name: String,
+    /// Where it is offered.
+    pub wall: bool,
+    pub floor: bool,
+    pub ceiling: bool,
+    /// A small picture of it, as a `data:` address.
+    pub picture: String,
+}
+
+/// The side of a finish's small picture.
+const SWATCH: usize = 80;
+
+impl Finish {
+    /// From the finish the game shows: where it goes (walls 1, floors 2, ceilings 4) and its
+    /// picture, `side` rows from the top, four bytes a pixel.
+    pub fn new(name: &str, kinds: u8, side: usize, rgba: &[u8]) -> Finish {
+        let bytes = SWATCH * SWATCH * 3;
+        let mut bmp = b"BM".to_vec();
+        for n in [54 + bytes as u32, 0, 54, 40, SWATCH as u32, SWATCH as u32, 1 | 24 << 16, 0, bytes as u32, 0, 0, 0, 0] {
+            bmp.extend(n.to_le_bytes());
+        }
+        // Rows from the bottom, blue first; each pixel is the middle colour of what it covers.
+        let part = |i: usize| i * side / SWATCH..((i + 1) * side).div_ceil(SWATCH);
+        for y in (0..SWATCH).rev() {
+            for x in 0..SWATCH {
+                for c in [2, 1, 0] {
+                    let all = part(y).flat_map(|v| part(x).map(move |u| (v * side + u) * 4 + c));
+                    let (sum, n) = all.filter_map(|i| rgba.get(i)).fold((0u32, 0u32), |(s, n), v| (s + u32::from(*v), n + 1));
+                    bmp.push((sum / n.max(1)) as u8);
+                }
+            }
+        }
+        let picture = format!("data:image/bmp;base64,{}", crate::base64::encode(&bmp));
+        Finish { name: name.into(), wall: kinds & 1 != 0, floor: kinds & 2 != 0, ceiling: kinds & 4 != 0, picture }
+    }
+}
+
+/// The styles are those `shape` draws.
+const OPENINGS: [(Hole, u8, &str, i32, i32, i32); 12] = [
+    (Hole::Door, 0, "Porte simple", 90, 210, 0),
+    (Hole::Door, 1, "Porte à panneaux", 90, 210, 0),
+    (Hole::Door, 2, "Porte vitrée", 90, 210, 0),
+    (Hole::Door, 3, "Double porte", 160, 210, 0),
+    (Hole::Window, 0, "Fenêtre simple", 120, 120, 90),
+    (Hole::Window, 1, "Fenêtre à deux battants", 140, 120, 90),
+    (Hole::Window, 2, "Fenêtre à carreaux", 120, 120, 90),
+    (Hole::Window, 3, "Fenêtre à petits carreaux", 120, 120, 90),
+    (Hole::Window, 1, "Baie vitrée", 240, 200, 10),
+    (Hole::Window, 0, "Fenêtre haute", 100, 50, 160),
+    (Hole::Arch, 0, "Passage", 120, 210, 0),
+    (Hole::Arch, 0, "Grand passage", 240, 210, 0),
+];
+
+/// The doors, windows and arches there are.
+pub fn openings() -> Vec<Style> {
+    let one = |&(hole, style, name, wide, high, sill): &(Hole, u8, &str, i32, i32, i32)| Style { hole, style, name: name.into(), wide, high, sill };
+    OPENINGS.iter().map(one).collect()
+}
+
+impl Stock {
+    /// `finishes`: each of the plan's, in their order.
+    pub fn new(finishes: Vec<Finish>) -> Stock {
+        let objects = crate::catalogue::all().iter();
+        Stock {
+            categories: crate::catalogue::CATEGORIES.iter().map(|c| CategorySays { id: c.0, title: c.2.into() }).collect(),
+            objects: objects
+                .map(|o| ObjectSays { key: o.key, model: o.model.into(), name: o.name.into(), category: o.category, place: o.place, size: o.size })
+                .collect(),
+            openings: openings(),
+            finishes,
+            uses: USES.iter().map(|u| UseSays { is: u.is, name: u.name.into(), look: u.look }).collect(),
+            looks: LOOKS.iter().map(|l| LookSays { name: l.name.into(), walls: l.walls, floor: l.floor, ceiling: l.ceiling }).collect(),
+        }
+    }
+}
+
+/// What the player has in hand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Tool {
+    Select,
+    Wall,
+    /// What a room drawn is for; one clicked becomes that.
+    Room {
+        #[serde(default)]
+        is: Use,
+    },
+    /// The sledgehammer.
+    Remove,
+    /// Cuts a wall in two where it is clicked: each half and the new corner move by themselves.
+    Cut,
+    Stair { flight: Flight, wide: i32 },
+    Opening { hole: Hole, style: u8, wide: i32, high: i32, sill: i32 },
+    Paint { on: Face, finish: u8 },
+    Item {
+        #[serde(with = "key")]
+        model: u64,
+    },
+    /// `power`: 1 to 100.
+    Light { colour: [u8; 3], power: u8, reach: i32 },
+    Entry,
+    /// The eyedropper.
+    Pick,
+}
+
+/// What is painted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Face {
+    /// One side of one wall.
+    Wall,
+    /// All the walls of a room.
+    Walls,
+    Floor,
+    Ceiling,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Walls {
+    Up,
+    /// Those that hide the inside are down.
+    Cut,
+    Down,
+}
+
+/// What the page asks of the editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum Do {
+    Tool { tool: Tool },
+    Undo,
+    Redo,
+    /// Of what is selected.
+    Delete,
+    Duplicate,
+    /// Degrees to the left, of what is selected or in hand.
+    Turn { by: i32 },
+    /// `live`: a slide still held; all of it is one step back.
+    Set { set: Set, live: bool },
+    /// Of the grid, in centimetres: 50, 25, 10, or 0 for none.
+    Grid { step: i32 },
+    Walls { walls: Walls },
+    Top { on: bool },
+    /// The editor's own light over the storey; without it, what its lamps alone give.
+    Lit { on: bool },
+    /// Selects a room of the storey one is on, and looks at it.
+    Room { room: usize },
+    /// The camera back over the middle.
+    Centre,
+    /// To another storey, 0 the ground's.
+    Storey { to: usize },
+    /// A storey over the last one, and to it. Refused without stairs on the last one.
+    StoreyAdd,
+    /// Takes away the last storey and all that is in it.
+    StoreyRemove,
+}
+
+/// A property of what is selected (the light in hand too; `height` is the whole interior's).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "what", rename_all = "snake_case")]
+pub enum Set {
+    /// To the ceiling, of the storey one is on.
+    Height { to: i32 },
+    /// Of the stairs; their width is `Wide`, their finish `Floor`.
+    Flight { flight: Flight },
+    Thick { to: i32 },
+    /// The finish of the side selected, or of all the walls of the room.
+    Wall { finish: u8 },
+    Floor { finish: u8 },
+    Ceiling { finish: u8 },
+    /// What the room is for.
+    Use { is: Use },
+    /// Walls, floor and ceiling of the room at once: one of [`LOOKS`].
+    Look { look: usize },
+    Style { style: u8, wide: i32, high: i32, sill: i32 },
+    Wide { to: i32 },
+    High { to: i32 },
+    Sill { to: i32 },
+    /// Which way it looks.
+    Turn { to: i32 },
+    /// How high it is.
+    Lift { to: i32 },
+    Colour { to: [u8; 3] },
+    Power { to: u8 },
+    Reach { to: i32 },
+}
+
+/// What is selected.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Chosen {
+    Wall { long: i32, thick: i32, finish: u8 },
+    Room { room: usize, #[serde(flatten)] says: RoomSays },
+    Opening { hole: Hole, style: u8, wide: i32, high: i32, sill: i32 },
+    Item {
+        #[serde(with = "key")]
+        model: u64,
+        name: String,
+        turn: i32,
+        lift: i32,
+    },
+    Light { colour: [u8; 3], power: u8, reach: i32, lift: i32 },
+    Entry { turn: i32 },
+    Stair { flight: Flight, wide: i32, finish: u8, turn: i32 },
+}
+
+/// A closed room. `walls`: their finish when they all have the same. The area in square metres.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RoomSays {
+    /// What it is for, numbered when there are several.
+    pub name: String,
+    pub is: Use,
+    pub area: f32,
+    pub floor: u8,
+    pub ceiling: u8,
+    pub walls: Option<u8>,
+}
+
+/// A key and what it does now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hint {
+    pub key: String,
+    pub what: String,
+}
+
+/// How many there are, of how many.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Count {
+    pub is: usize,
+    pub most: usize,
+}
+
+/// All the page shows of the editor.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct View {
+    pub tool: Tool,
+    pub chosen: Option<Chosen>,
+    pub undo: bool,
+    pub redo: bool,
+    /// Something changed since it was saved.
+    pub dirty: bool,
+    pub grid: i32,
+    pub walls: Walls,
+    pub top: bool,
+    pub lit: bool,
+    /// Those of the storey one is on.
+    pub rooms: Vec<RoomSays>,
+    /// The storey one is on, 0 the ground's, and how many there are.
+    pub storey: usize,
+    pub storeys: usize,
+    /// Why there cannot be one more now ("place d'abord un escalier"); `None`: there can.
+    pub no_storey: Option<String>,
+    pub height: i32,
+    /// Of what is being drawn or pulled ("4,50 m").
+    pub measure: Option<String>,
+    /// Why what is being done cannot be, or the last thing refused.
+    pub refused: Option<String>,
+    /// Why it cannot be saved as it is.
+    pub unfinished: Option<String>,
+    pub hints: Vec<Hint>,
+    pub items: Count,
+    pub lights: Count,
+    /// In square metres, of all its rooms.
+    pub area: f32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_message_of_the_page_is_read() {
+        let read = |s: &str| serde_json::from_str::<Said>(s).unwrap();
+        assert_eq!(read(r#"{"n":0,"route":"ui.ready","data":{}}"#), Said { n: 0, what: FromPage::Ready {} });
+        assert_eq!(
+            read(r#"{"n":4,"route":"do","data":{"do":"tool","tool":{"kind":"item","model":"4983ba20859b4b6c"}}}"#).what,
+            FromPage::Do(Do::Tool { tool: Tool::Item { model: 0x4983_BA20_859B_4B6C } })
+        );
+        assert_eq!(
+            read(r#"{"route":"do","data":{"do":"set","set":{"what":"height","to":300},"live":true}}"#).what,
+            FromPage::Do(Do::Set { set: Set::Height { to: 300 }, live: true })
+        );
+        assert_eq!(read(r#"{"n":2,"route":"home.buy","data":{"id":7,"card":true}}"#).what, FromPage::HomeBuy { id: 7, card: true });
+        assert!(serde_json::from_str::<Said>(r#"{"n":1,"route":"shell.format","data":{}}"#).is_err());
+    }
+
+    #[test]
+    fn a_push_says_its_name_and_the_stock_is_whole() {
+        let push = Push::Stock(Stock::new(vec![]));
+        let v = serde_json::to_value(&push).unwrap();
+        assert_eq!((v["push"].as_str(), v["categories"].as_array().unwrap().len()), (Some("stock"), 14));
+        assert_eq!(v["objects"][0]["key"].as_str().unwrap().len(), 16);
+        assert_eq!(serde_json::from_value::<Push>(v).unwrap(), push);
+        let v = serde_json::to_value(Push::Mode { mode: Mode::HomeEdit }).unwrap();
+        assert_eq!(v, serde_json::json!({ "push": "mode", "mode": "home_edit" }));
+        let refused = serde_json::to_value(Answer::Refused { n: 3, error: "non".into() }).unwrap();
+        assert_eq!(refused, serde_json::json!({ "n": 3, "error": "non" }));
+    }
+
+    #[test]
+    fn a_finish_shows_its_own_colours() {
+        // The left half red, the right one blue.
+        let rgba: Vec<u8> = (0..160 * 160).flat_map(|i| if i % 160 < 80 { [255, 0, 0, 255] } else { [0, 0, 255, 255] }).collect();
+        let f = Finish::new("Deux", 1 | 4, 160, &rgba);
+        assert!(f.wall && !f.floor && f.ceiling);
+        let bmp = crate::base64::decode(f.picture.strip_prefix("data:image/bmp;base64,").unwrap()).unwrap();
+        assert_eq!((bmp.len(), &bmp[..2]), (54 + 80 * 80 * 3, &b"BM"[..]));
+        assert_eq!((&bmp[54..57], &bmp[54 + 79 * 3..54 + 80 * 3]), (&[0, 0, 255][..], &[255, 0, 0][..]));
+        assert!(Finish::new("Vide", 0, 0, &[]).picture.len() > 1_000);
+    }
+
+    #[test]
+    fn every_opening_of_the_catalogue_fits_the_lowest_ceiling() {
+        for o in openings() {
+            assert!(o.sill + o.high <= *crate::plan::HEIGHTS.start(), "{}", o.name);
+            assert!((40..=600).contains(&o.wide) && (40..=600).contains(&o.high));
+        }
+    }
+}

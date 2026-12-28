@@ -264,7 +264,7 @@ fn panel_keys(d: &Down, chatting: bool, now: u64) -> crate::hub::Taken {
 fn may_phone() -> bool {
     crate::shared().is_some_and(|sh| {
         let sh = sh.lock().unwrap_or_else(|e| e.into_inner());
-        sh.state.is_welcomed() && sh.playing.is_some() && !map_shows()
+        sh.state.is_welcomed() && sh.playing.is_some() && !map_shows() && !crate::homes::page::is_open()
     })
 }
 
@@ -296,6 +296,17 @@ pub fn on_keys(d: Down) -> Keys {
             }),
             "/boutique" => crate::shops::bring_circle(),
             "/monter" => crate::cars::ask_in(),
+            "/anim" => crate::shops::tell_player(if crate::pose::switch() {
+                "Animations des autres joueurs : affichées telles qu'elles sont chez eux."
+            } else {
+                "Animations des autres joueurs : coupées, ils marchent simplement."
+            }),
+            "/interieurs" | "/intérieurs" => crate::homes::wish(crate::homes::Wish::Shells),
+            "/admins" => crate::homes::wish(crate::homes::Wish::Admins),
+            // Walls to try the drawing of ours: not for who plays.
+            "/maison" | "/maison autre" if !crate::homes::is_admin() => crate::shops::tell_player("Réservé aux administrateurs."),
+            "/maison" => crate::house::probe::ask(),
+            "/maison autre" => crate::house::probe::ask_other(),
             "/pnj" => crate::shops::tell_player(if crate::street::switch() {
                 "Passants et circulation : les mêmes que les joueurs proches."
             } else {
@@ -320,11 +331,18 @@ pub fn on_keys(d: Down) -> Keys {
     if crate::phone::key(phoning, may_phone()) && let Some(h) = crate::hub::hub().as_mut() {
         h.open = false;
     }
-    let shop = shop_keys(&d, !all && !was_open, now);
-    let closed = crate::phone::just_closed();
+    let free = !all && !was_open;
+    let act: Vec<u8> = d.act.iter().copied().filter(|k| !crate::hub::KEYS.contains(k)).collect();
+    let held_act = down.iter().any(|k| act.contains(k));
+    let nothing_open = may_phone() && !crate::phone::is_open() && crate::hub::hub().as_ref().is_none_or(|h| !h.open);
+    // A door of a home goes before a shop.
+    let door = crate::homes::page::act(held_act, act.first().copied().unwrap_or(b'E'), free && nothing_open);
+    crate::homes::page::at_bell(down, free && nothing_open);
+    let shop = shop_keys(&d, free && !door, now);
+    let closed = crate::phone::just_closed() | crate::homes::page::just_closed();
     let mut latch = LATCH.lock().unwrap_or_else(|e| e.into_inner());
     let held = latched(&mut latch, down, all || was_open || panel.panel || shop.panel || closed);
-    Keys { all, map, back, menu: true, panel: panel.panel || held, act: shop.act }
+    Keys { all, map, back, menu: true, panel: panel.panel || held, act: shop.act || door && held_act }
 }
 
 /// A typed character (`WM_CHAR`'s `wParam`). `true`: taken by the chat line.
@@ -335,7 +353,7 @@ pub fn on_char(c: u32) -> bool {
     if crate::menu::is_open() {
         return crate::menu::char(c);
     }
-    if crate::phone::char(c) {
+    if crate::phone::char(c) || crate::homes::page::char(c) {
         return true;
     }
     if crate::hub::hub().as_mut().is_some_and(|h| h.char(c)) {
@@ -506,9 +524,13 @@ pub fn paint(p: &mut Painter, behind: bool) {
         }
         return;
     }
+    if crate::homes::is_shooting() {
+        return;
+    }
     let now = crate::now_ms();
     let ((text, color), chat_rows, tags, who, news, notices) = {
-        let sh = shared.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sh = shared.lock().unwrap_or_else(|e| e.into_inner());
+        crate::shops::told(&mut sh.chat);
         let server_now = sh.server_now(now);
         let mates: Vec<u16> = sh.party.iter().filter_map(|p| p.group.as_ref()).flat_map(|g| &g.members).map(|m| m.net).collect();
         let tags: Vec<(String, Option<u16>, [f32; 3], bool)> = sh
@@ -532,7 +554,11 @@ pub fn paint(p: &mut Painter, behind: bool) {
     let (w, h) = (p.full_w(), p.full_h());
 
     // Name tags.
-    if let Some(cam) = CAMERA.get().and_then(|f| f()) {
+    let cam = CAMERA.get().and_then(|f| f());
+    if !behind && !map_shows() {
+        crate::homes::paint(p, cam.as_ref());
+    }
+    if let Some(cam) = cam {
         if !behind && !map_shows() {
             crate::circle::paint(p, &cam, w, h);
         }
@@ -700,6 +726,10 @@ pub(crate) mod tests {
             let said = [("Zoë", "on se retrouve à la plage ?"), ("7th", "Lou est entré dans le monde"), ("Marcus", "j'arrive dans deux minutes")];
             talk(p, look::LEFT, &said.map(|(a, b)| (a.into(), b.into())), Some("j'y suis"));
             corner(p, "7th · 24 ms · 3 / 32 joueurs en ligne", vd::STATUS_SUCCESS);
+        });
+        shots("8-bell", |p| {
+            crate::homes::rings(p, "Enzo Moretti");
+            crate::shops_paint::prompt(p, b'E', "Sortir");
         });
     }
 

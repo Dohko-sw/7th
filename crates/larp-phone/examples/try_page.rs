@@ -1,7 +1,8 @@
 //! Shows a page over a window of its own with a flip-model picture under it, off the desktop, does
 //! what a script file says and writes pictures: `try_page <page folder> <script> <out folder>`.
 //!
-//! The script, one order a line: `size W H`, `show`, `hide`, `click X Y`, `move X Y`, `wheel N`,
+//! The script, one order a line: `size W H`, `full` (the page has the whole window), `beside FOLDER`
+//! (that page in the phone's corner at the same time, shown), `show`, `hide`, `click X Y`, `move X Y`, `wheel N`,
 //! `text ...`, `key NAME CODE`, `say JSON`, `wait MS`, `shot NAME`, `answer ROUTE JSON` (what the
 //! page's request of that route is answered with; the others are answered with a failure).
 
@@ -19,7 +20,7 @@ mod imp {
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
-    use larp_phone::{Heard, Key, Phone, Setup, Tell};
+    use larp_phone::{Heard, Key, Phone, Place, Setup, Tell};
     use windows::Win32::Foundation::{HMODULE, HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
     use windows::Win32::Graphics::Direct3D11::*;
@@ -121,8 +122,15 @@ mod imp {
             let front = GetForegroundWindow();
             let mut last = front;
             let started = Instant::now();
-            let phone = Phone::start(Setup { window: hwnd.0 as isize, page, profile: out.join("profile") }).unwrap();
+            let full = script.lines().any(|l| l == "full");
+            let phone = Phone::start(Setup { window: hwnd.0 as isize, page, profile: out.join("profile"), place: if full { Place::Full } else { Place::Corner } }).unwrap();
             phone.tell(Tell::Window(size.0, size.1));
+            let beside = script.lines().find_map(|l| l.strip_prefix("beside ")).map(|page| {
+                let p = Phone::start(Setup { window: hwnd.0 as isize, page: page.into(), profile: out.join("profile-beside"), place: Place::Corner }).unwrap();
+                p.tell(Tell::Window(size.0, size.1));
+                p.tell(Tell::Show(true));
+                p
+            });
             let mut answers: HashMap<String, String> = HashMap::new();
             let mut turn = |ms: u64, answers: &HashMap<String, String>| {
                 let until = Instant::now() + Duration::from_millis(ms);
@@ -146,6 +154,9 @@ mod imp {
                             owner == std::process::id(),
                             now == hwnd
                         );
+                    }
+                    while let Some(h) = beside.as_ref().and_then(Phone::heard) {
+                        println!("[{:>5}] beside: {}", started.elapsed().as_millis(), format!("{h:?}").chars().take(200).collect::<String>());
                     }
                     while let Some(h) = phone.heard() {
                         let Heard::Said(s) = h else {
@@ -173,7 +184,7 @@ mod imp {
                     (n.next().unwrap(), n.next().unwrap())
                 };
                 match order {
-                    "size" => {}
+                    "size" | "full" | "beside" => {}
                     // The picture's window in front, as the game's is; `back` gives the place back.
                     "front" => println!("asked for the front: {}", SetForegroundWindow(hwnd).as_bool()),
                     "focus" => {
@@ -192,6 +203,7 @@ mod imp {
                     "move" => {
                         let (x, y) = two();
                         phone.tell(Tell::Pointer { x, y, down: false });
+                        println!("the page wants the pointer: {}, the keyboard: {}", phone.wants(x, y, false), phone.typing());
                     }
                     "click" => {
                         let (x, y) = two();

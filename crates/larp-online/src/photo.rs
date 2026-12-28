@@ -21,10 +21,15 @@ pub struct Frame {
     pub bottom: f32,
 }
 
+/// How wide a character's photo is saved.
+const WIDE: usize = 512;
+
 pub const FRAME: Frame = Frame { centre: crate::stage::ASIDE * 16.0 / 9.0 * 0.5, width: 0.56, top: 0.09, bottom: 0.93 };
 
 /// Asks for the photo; false: not now.
-pub type Camera = fn(&Path, Frame) -> bool;
+/// The number is the widest it may be, in pixels. A path in `.rgb` gets the bare picture: its
+/// width and height, then three bytes a pixel.
+pub type Camera = fn(&Path, Frame, usize) -> bool;
 static CAMERA: OnceLock<Camera> = OnceLock::new();
 
 pub fn set_camera(camera: Camera) {
@@ -32,7 +37,11 @@ pub fn set_camera(camera: Camera) {
 }
 
 pub(crate) fn take(path: &Path) -> bool {
-    CAMERA.get().is_some_and(|c| c(path, FRAME))
+    take_as(path, FRAME, WIDE)
+}
+
+pub(crate) fn take_as(path: &Path, frame: Frame, most: usize) -> bool {
+    CAMERA.get().is_some_and(|c| c(path, frame, most))
 }
 
 /// The same for the same look, on every machine.

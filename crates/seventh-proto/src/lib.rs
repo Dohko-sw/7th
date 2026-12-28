@@ -23,12 +23,16 @@
 pub mod emblem;
 pub mod blob;
 pub mod client;
+pub mod condition;
+pub mod fight;
 pub mod group;
 pub mod level;
 pub mod phone;
+pub mod pose;
 pub mod look;
 pub mod roster;
 pub mod sim;
+pub mod things;
 mod timeline;
 pub mod wardrobe;
 pub use look::Look;
@@ -46,7 +50,7 @@ pub const MAX_NAME: usize = 32;
 pub const MAX_DATA: usize = 200;
 
 // Message types. Client to server: HELLO, MOVE, BYE, PING; server to client: PONG, WELCOME,
-// REFUSE, SNAPSHOT; both ways: REL, ACK.
+// REFUSE, SNAPSHOT; both ways: REL, ACK. 7 and 14 are `pose`'s.
 pub const HELLO: u8 = 1;
 pub const MOVE: u8 = 2;
 pub const BYE: u8 = 3;
@@ -106,12 +110,15 @@ pub const NODE_LEVEL: u8 = 6;
 pub const NODE_MANNER: u8 = 7;
 /// What a vehicle or a passer-by is made as ([`Model`]).
 pub const NODE_MODEL: u8 = 8;
+/// The state a vehicle is in ([`condition::Condition`]).
+pub const NODE_CONDITION: u8 = 9;
 
 // Event kinds (things that happen at a moment).
 pub const EVENT_JUMP: u8 = 1;
 pub const EVENT_ENTER_VEHICLE: u8 = 2;
 pub const EVENT_LEAVE_VEHICLE: u8 = 3;
 pub const EVENT_SHOOT: u8 = 4;
+// 20 to 29: fights, see [`fight`].
 
 // Pose flags: bits 0-1 the gait (0 still, 1 walk, 2 run, 3 sprint), then states.
 pub const GAIT_MASK: u8 = 3;
@@ -399,6 +406,7 @@ pub fn node_ok(node: u8, data: &[u8]) -> bool {
         NODE_WEAPON => data.len() == 9,
         NODE_VEHICLE | NODE_HEALTH => data.len() == 3,
         NODE_MODEL => Model::decode(data).is_some(),
+        NODE_CONDITION => condition::Condition::decode(data).is_some(),
         _ => false,
     }
 }
@@ -656,7 +664,7 @@ pub struct RelSend {
 
 impl Default for RelSend {
     fn default() -> Self {
-        RelSend { next: 1, pending: BTreeMap::new(), resend_ms: 200, resent: 0 }
+        RelSend { next: 1, pending: BTreeMap::new(), resend_ms: 120, resent: 0 }
     }
 }
 
@@ -666,6 +674,13 @@ impl RelSend {
         self.next = self.next.wrapping_add(1);
         self.pending.insert(seq, (item, None));
         seq
+    }
+
+    /// Whether there are new items and no more than `most`: they can go at once, without waiting
+    /// for the next tick.
+    pub fn few_new(&self, most: usize) -> bool {
+        let new = self.pending.values().rev().take_while(|(_, sent)| sent.is_none()).take(most + 1).count();
+        (1..=most).contains(&new)
     }
 
     /// The messages to send now: new items, and old ones not acked within `resend_ms`.

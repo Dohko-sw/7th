@@ -1,0 +1,169 @@
+@font-face {
+  font-family: Inter;
+  src: url('@/assets/InterVariable.woff2') format('woff2');
+  font-weight: 100 900;
+}
+:root {
+  --ink: #04060b;
+  --deep: #0c2350;
+  --blue: #2b86ff;
+  --sky: #7cc4ff;
+  --paper: #f8fbff;
+  --soft: #a8bbd8;
+  --bad: #ff7a7a;
+  /* What one can press, and what is chosen. */
+  --press: rgb(124 180 255 / 11%);
+  --over: rgb(124 180 255 / 22%);
+  --chosen: linear-gradient(115deg, #46b4ff, #1c6cf0);
+  --panel: linear-gradient(155deg, rgb(13 36 82 / 96%), rgb(5 9 19 / 97%) 62%);
+  /* The slant of the 7. */
+  --slant: 0.445;
+  /* How high the editor's shelf is, and the backdrop of the objects' photos. */
+  --shelf: 21rem;
+  --studio: rgb(118 122 128);
+}
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+html,
+body,
+#app {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  user-select: none;
+  cursor: default;
+}
+body {
+  font: 500 1rem/1.35 Inter, 'Segoe UI', sans-serif;
+  color: var(--paper);
+  font-variant-numeric: tabular-nums;
+}
+button,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: none;
+  outline: none;
+}
+button {
+  cursor: pointer;
+}
+button:disabled {
+  cursor: default;
+}
+ul {
+  list-style: none;
+}
+svg {
+  flex: none;
+  stroke-width: 1.75;
+}
+:focus-visible {
+  outline: 0.125rem solid var(--sky);
+  outline-offset: 0.125rem;
+}
+::-webkit-scrollbar {
+  width: 0.5rem;
+  height: 0.5rem;
+}
+::-webkit-scrollbar-thumb {
+  border-radius: 1rem;
+  background: rgb(124 180 255 / 35%);
+}
+h1 {
+  font-size: 1.75rem;
+  line-height: 1.15;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+h2 {
+  font-size: 1.125rem;
+  font-weight: 650;
+}
+.soft {
+  color: var(--soft);
+}
+.one-line {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+  padding: 0 1.125rem;
+  border-radius: 0.625rem;
+  background: var(--press);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.button:hover:enabled {
+  background: var(--over);
+}
+.button.main {
+  background: var(--chosen);
+}
+.button.main:hover:enabled {
+  filter: brightness(1.12);
+}
+.button.bad {
+  color: var(--bad);
+}
+.button:disabled {
+  background: rgb(124 180 255 / 7%);
+  color: rgb(168 187 216 / 60%);
+}
+.button.square {
+  width: 2.75rem;
+  padding: 0;
+}
+.field {
+  width: 100%;
+  min-height: 2.875rem;
+  padding: 0.625rem 0.875rem;
+  border-radius: 0.625rem;
+  background: rgb(0 0 0 / 42%);
+  box-shadow: inset 0 0 0 0.0625rem rgb(124 180 255 / 26%);
+  user-select: text;
+  cursor: text;
+}
+.field:focus {
+  outline: none;
+  box-shadow: inset 0 0 0 0.125rem var(--sky);
+}
+.field::placeholder {
+  color: rgb(168 187 216 / 70%);
+}
+textarea.field {
+  resize: none;
+  line-height: 1.45;
+}
+
+.pop-enter-active,
+.pop-leave-active {
+  transition:
+    opacity 160ms ease-out,
+    transform 160ms ease-out;
+}
+.pop-enter-from,
+.pop-leave-to {
+  opacity: 0;
+  transform: translateY(0.75rem);
+}
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
+}

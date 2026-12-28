@@ -1,0 +1,422 @@
+//! What walls, floors and ceilings are covered with: their names, and small pictures made here,
+//! that repeat without a seam. The game shows them without their smaller copies: nothing in them
+//! is thinner than a few pixels, and contrasts are soft.
+
+use crate::plan::FINISHES;
+
+pub const WALL: u8 = 1;
+pub const FLOOR: u8 = 2;
+pub const CEILING: u8 = 4;
+const ALL_OVER: u8 = WALL | FLOOR | CEILING;
+
+pub struct Finish {
+    pub name: &'static str,
+    /// Where it is offered: [`WALL`], [`FLOOR`], [`CEILING`].
+    pub kinds: u8,
+    /// The side of the picture on a wall or a floor, metres.
+    pub tile: f32,
+    /// The side of the picture, pixels.
+    pub side: usize,
+    paint: fn(f32, f32) -> Rgb,
+}
+
+/// A floor and a ceiling nobody chose.
+pub const BARE_FLOOR: u8 = 18;
+pub const BARE_CEILING: u8 = 0;
+/// Frames, skirting, and the leaves of doors.
+pub const FRAME: u8 = 1;
+pub const LEAF: u8 = 16;
+
+type Rgb = [f32; 3];
+
+pub struct Picture {
+    pub side: usize,
+    /// Rows from the top, four bytes a pixel.
+    pub rgba: Vec<u8>,
+}
+
+const fn of(name: &'static str, kinds: u8, tile: f32, side: usize, paint: fn(f32, f32) -> Rgb) -> Finish {
+    Finish { name, kinds, tile, side, paint }
+}
+
+pub static LIST: [Finish; FINISHES as usize] = [
+    of("Plâtre blanc", ALL_OVER, 2.0, 256, |u, v| plaster(u, v, [226.0, 224.0, 218.0], 1)),
+    of("Laque blanche", WALL | CEILING, 2.0, 256, |u, v| plaster(u, v, [238.0, 237.0, 233.0], 2)),
+    of("Peinture crème", WALL | CEILING, 2.0, 256, |u, v| plaster(u, v, [222.0, 207.0, 176.0], 3)),
+    of("Peinture sable", WALL, 2.0, 256, |u, v| plaster(u, v, [190.0, 168.0, 136.0], 4)),
+    of("Peinture gris perle", WALL | CEILING, 2.0, 256, |u, v| plaster(u, v, [172.0, 174.0, 176.0], 5)),
+    of("Peinture anthracite", WALL | CEILING, 2.0, 256, |u, v| plaster(u, v, [62.0, 65.0, 70.0], 6)),
+    of("Peinture bleu nuit", WALL, 2.0, 256, |u, v| plaster(u, v, [38.0, 54.0, 86.0], 7)),
+    of("Peinture bleu lagon", WALL, 2.0, 256, |u, v| plaster(u, v, [92.0, 160.0, 172.0], 8)),
+    of("Peinture vert sauge", WALL, 2.0, 256, |u, v| plaster(u, v, [140.0, 154.0, 126.0], 9)),
+    of("Peinture terre cuite", WALL, 2.0, 256, |u, v| plaster(u, v, [172.0, 94.0, 68.0], 10)),
+    of("Peinture rose poudré", WALL, 2.0, 256, |u, v| plaster(u, v, [214.0, 168.0, 164.0], 11)),
+    of("Peinture noire", ALL_OVER, 2.0, 256, |u, v| plaster(u, v, [24.0, 24.0, 26.0], 12)),
+    of("Brique rouge", WALL, 1.6, 512, |u, v| brick(u, v, [150.0, 74.0, 54.0], [168.0, 158.0, 146.0], 0.34)),
+    of("Brique blanche", WALL, 1.6, 512, |u, v| brick(u, v, [216.0, 212.0, 204.0], [184.0, 180.0, 172.0], 0.08)),
+    of("Pierre de taille", WALL, 2.0, 512, stone),
+    of("Lambris blanc", WALL | CEILING, 2.0, 512, panelling),
+    of("Bois clair", ALL_OVER, 2.0, 512, |u, v| planks(u, v, [196.0, 154.0, 106.0], 8, 2, 21)),
+    of("Bois foncé", ALL_OVER, 2.0, 512, |u, v| planks(u, v, [92.0, 60.0, 40.0], 8, 2, 22)),
+    of("Parquet chêne", FLOOR, 2.0, 512, |u, v| planks(u, v, [176.0, 130.0, 82.0], 16, 2, 23)),
+    of("Parquet noyer", FLOOR, 2.0, 512, |u, v| planks(u, v, [106.0, 70.0, 46.0], 16, 2, 24)),
+    of("Parquet à chevrons", FLOOR, 2.0, 512, chevrons),
+    of("Carrelage métro", WALL, 1.6, 512, metro),
+    of("Grands carreaux blancs", WALL | FLOOR, 2.0, 512, |u, v| tiles(u, v, [[214.0, 213.0, 208.0]; 2])),
+    of("Damier noir et blanc", FLOOR, 2.0, 512, |u, v| tiles(u, v, [[212.0, 210.0, 204.0], [40.0, 40.0, 43.0]])),
+    of("Carreaux de ciment", WALL | FLOOR, 1.6, 512, cement),
+    of("Terrazzo", FLOOR, 2.0, 512, terrazzo),
+    of("Marbre blanc", WALL | FLOOR, 2.0, 512, |u, v| marble(u, v, [226.0, 225.0, 222.0], [150.0, 152.0, 158.0])),
+    of("Marbre noir", WALL | FLOOR, 2.0, 512, |u, v| marble(u, v, [30.0, 30.0, 33.0], [166.0, 158.0, 142.0])),
+    of("Moquette grise", FLOOR, 2.0, 256, |u, v| carpet(u, v, [122.0, 122.0, 126.0])),
+    of("Moquette bordeaux", FLOOR, 2.0, 256, |u, v| carpet(u, v, [106.0, 32.0, 42.0])),
+    of("Béton ciré", ALL_OVER, 2.0, 512, concrete),
+    of("Papier peint rayé", WALL, 1.6, 256, wallpaper),
+];
+
+/// The finish of that number; the first for a number that is none.
+pub fn get(id: u8) -> &'static Finish {
+    LIST.get(id as usize).unwrap_or(&LIST[0])
+}
+
+impl Finish {
+    pub fn picture(&self) -> Picture {
+        paint(self.side, self.paint)
+    }
+}
+
+/// The panes of a window: outside it is always night.
+pub fn night() -> Picture {
+    paint(64, |u, v| {
+        let sheen = (1.0 - ((u + v) * 1.0 - 0.75).abs() * 5.0).max(0.0);
+        mix([9.0, 13.0, 24.0], [34.0, 44.0, 64.0], (0.35 * (1.0 - v) + 0.4 * sheen).min(1.0))
+    })
+}
+
+/// How many greys stand for all the finishes, under the storey an editor is on.
+pub const GREYS: u8 = 4;
+
+/// The grey that stands for a finish, from the darkest to the lightest.
+pub fn tone(id: u8) -> u8 {
+    static ALL: std::sync::OnceLock<[u8; FINISHES as usize]> = std::sync::OnceLock::new();
+    let of = |f: &Finish| {
+        const N: usize = 12;
+        let at = |i: usize| (i as f32 + 0.37) / N as f32;
+        let light = |i: usize| (f.paint)(at(i % N), at(i / N)).iter().sum::<f32>() / 3.0;
+        let mean = (0..N * N).map(light).sum::<f32>() / (N * N) as f32;
+        ((mean / 60.0) as u8).min(GREYS - 1)
+    };
+    ALL.get_or_init(|| std::array::from_fn(|i| of(&LIST[i])))[usize::from(id.min(FINISHES - 1))]
+}
+
+/// Dim: what is under is there to be placed over, not to be looked at.
+pub fn grey(tone: u8) -> Picture {
+    let v = [52.0, 88.0, 122.0, 152.0][usize::from(tone.min(GREYS - 1))];
+    paint(256, |x, y| plaster(x, y, [v, v, v * 1.02], 13))
+}
+
+/// What there is outside: nothing.
+pub fn black() -> Picture {
+    paint(16, |_, _| [0.0; 3])
+}
+
+fn paint(side: usize, f: impl Fn(f32, f32) -> Rgb) -> Picture {
+    let mut rgba = Vec::with_capacity(side * side * 4);
+    for y in 0..side {
+        for x in 0..side {
+            let c = f((x as f32 + 0.5) / side as f32, (y as f32 + 0.5) / side as f32);
+            rgba.extend(c.map(|v| v.round().clamp(0.0, 255.0) as u8));
+            rgba.push(255);
+        }
+    }
+    Picture { side, rgba }
+}
+
+fn chance(x: i32, y: i32, seed: u32) -> f32 {
+    let mut h = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77) ^ seed.wrapping_mul(0xC2B2_AE3D);
+    h = (h ^ (h >> 15)).wrapping_mul(0x2C1B_3C6D);
+    h = (h ^ (h >> 12)).wrapping_mul(0x297A_2D39);
+    ((h ^ (h >> 15)) >> 8) as f32 / (1u32 << 24) as f32
+}
+
+/// Smooth noise from 0 to 1 that repeats over the picture: `cx` by `cy` bumps.
+fn noise(u: f32, v: f32, cx: i32, cy: i32, seed: u32) -> f32 {
+    let (x, y) = (u * cx as f32, v * cy as f32);
+    let (ix, iy) = (x.floor(), y.floor());
+    let s = |t: f32| t * t * (3.0 - 2.0 * t);
+    let (fx, fy) = (s(x - ix), s(y - iy));
+    let at = |i: i32, j: i32| chance((ix as i32 + i).rem_euclid(cx), (iy as i32 + j).rem_euclid(cy), seed);
+    let (a, b) = (at(0, 0) + (at(1, 0) - at(0, 0)) * fx, at(0, 1) + (at(1, 1) - at(0, 1)) * fx);
+    a + (b - a) * fy
+}
+
+/// Noise on noise, each twice as fine and half as strong; about 0.5.
+fn cloud(u: f32, v: f32, cx: i32, cy: i32, times: u32, seed: u32) -> f32 {
+    let (mut sum, mut all, mut part) = (0.0, 0.0, 1.0);
+    for k in 0..times {
+        sum += noise(u, v, cx << k, cy << k, seed + k * 101) * part;
+        all += part;
+        part *= 0.5;
+    }
+    sum / all
+}
+
+fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t.clamp(0.0, 1.0))
+}
+
+fn lit(c: Rgb, by: f32) -> Rgb {
+    c.map(|v| v * by)
+}
+
+/// 0 under `from`, 1 over `to`, smooth between.
+fn step(from: f32, to: f32, x: f32) -> f32 {
+    let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// How far a place in a cell is from its nearest side, in parts of the picture.
+fn inset(f: f32, cells: f32) -> f32 {
+    f.min(1.0 - f) / cells
+}
+
+fn plaster(u: f32, v: f32, c: Rgb, seed: u32) -> Rgb {
+    let wide = cloud(u, v, 4, 4, 3, seed) - 0.5;
+    let fine = noise(u, v, 96, 96, seed + 50) - 0.5;
+    lit(c, 1.0 + wide * 0.07 + fine * 0.03)
+}
+
+fn brick(u: f32, v: f32, c: Rgb, joint: Rgb, varied: f32) -> Rgb {
+    let (across, rows) = (8.0, 20.0);
+    let row = (v * rows).floor();
+    let x = u * across + if row as i32 % 2 == 0 { 0.0 } else { 0.5 };
+    let one = x.floor() as i32 % across as i32;
+    let edge = inset(x.fract(), across).min(inset((v * rows).fract(), rows));
+    let rough = (cloud(u, v, 16, 24, 3, 31) - 0.5) * 0.004;
+    let tone = 1.0 + (chance(one, row as i32, 7) - 0.5) * varied;
+    let warm = chance(one, row as i32, 8);
+    let face = [c[0] * tone, c[1] * tone * (1.0 - varied * 0.25 * warm), c[2] * tone * (1.0 - varied * 0.35 * warm)];
+    let face = lit(face, 0.9 + 0.2 * cloud(u, v, 24, 40, 3, 33));
+    let face = lit(face, 0.86 + 0.14 * step(0.003, 0.009, edge));
+    mix(lit(joint, 0.92 + 0.16 * noise(u, v, 64, 64, 34)), face, step(0.0018, 0.0045, edge + rough))
+}
+
+fn stone(u: f32, v: f32) -> Rgb {
+    let (across, rows) = (2.0, 4.0);
+    let row = (v * rows).floor();
+    let x = u * across + if row as i32 % 2 == 0 { 0.0 } else { 0.5 };
+    let one = x.floor() as i32 % across as i32;
+    let edge = inset(x.fract(), across).min(inset((v * rows).fract(), rows));
+    let tone = 0.94 + 0.12 * chance(one, row as i32, 41);
+    let grain = 0.88 + 0.16 * cloud(u, v, 6, 10, 5, 42) + 0.08 * noise(u, v, 90, 90, 43);
+    let face = lit([204.0, 188.0, 158.0], tone * grain);
+    mix(lit([158.0, 146.0, 124.0], 0.95 + 0.1 * noise(u, v, 60, 60, 44)), face, step(0.0015, 0.005, edge))
+}
+
+fn panelling(u: f32, v: f32) -> Rgb {
+    let boards = 16.0;
+    let edge = inset((u * boards).fract(), boards);
+    let grain = 0.985 + 0.03 * cloud(u, v, 64, 3, 2, 51);
+    let tone = 0.985 + 0.03 * chance((u * boards) as i32, 0, 52);
+    lit([232.0, 230.0, 224.0], grain * tone * (0.66 + 0.34 * step(0.0015, 0.008, edge)))
+}
+
+/// The rings of a board, along `v`.
+fn grain(u: f32, v: f32, seed: u32) -> f32 {
+    let bend = (cloud(u, v, 6, 2, 3, seed) - 0.5) * 0.10;
+    let rings = ((u + bend) * std::f32::consts::TAU * 24.0).sin() * 0.5 + 0.5;
+    0.88 + 0.09 * rings + 0.14 * cloud(u, v, 80, 4, 2, seed + 9)
+}
+
+fn planks(u: f32, v: f32, c: Rgb, boards: i32, long: i32, seed: u32) -> Rgb {
+    let b = (u * boards as f32).floor() as i32;
+    let y = v * long as f32 + chance(b, 0, seed);
+    let one = (y.floor() as i32).rem_euclid(long);
+    let tone = 0.86 + 0.28 * chance(b, one, seed + 1);
+    // Every board is cut from elsewhere in the tree: shifted by whole bumps, so it still repeats.
+    let slip = (chance(b, one, seed + 2) * 16.0).floor() / 16.0;
+    let edge = inset((u * boards as f32).fract(), boards as f32).min(inset(y.fract(), long as f32));
+    let warm = 0.96 + 0.08 * chance(b, one, seed + 3);
+    let face = lit([c[0], c[1] * warm, c[2] * warm], tone * grain((u + slip).fract(), (v + slip).fract(), seed + 4));
+    lit(face, 0.55 + 0.45 * step(0.0008, 0.0035, edge))
+}
+
+fn chevrons(u: f32, v: f32) -> Rgb {
+    let (columns, strips) = (4.0, 16.0);
+    let x = u * columns;
+    let column = x.floor() as i32;
+    let f = x.fract();
+    let slope = if column % 2 == 0 { f } else { 1.0 - f };
+    let y = v * strips + slope * strips / columns;
+    let strip = (y.floor() as i32).rem_euclid(strips as i32);
+    let edge = inset(f, columns).min(inset(y.fract(), strips) * 0.707);
+    let tone = 0.86 + 0.26 * chance(column, strip, 61);
+    let warm = 0.95 + 0.08 * chance(column, strip, 62);
+    // The grain follows the strip.
+    let along = 0.90 + 0.18 * cloud(f * 0.5, (y / strips).rem_euclid(1.0), 2, 128, 2, 63 + column as u32);
+    lit(lit([178.0, 132.0 * warm, 84.0 * warm], tone * along), 0.58 + 0.42 * step(0.0008, 0.0035, edge))
+}
+
+fn metro(u: f32, v: f32) -> Rgb {
+    let (across, rows) = (8.0, 16.0);
+    let row = (v * rows).floor();
+    let x = u * across + if row as i32 % 2 == 0 { 0.0 } else { 0.5 };
+    let (fx, fy) = (x.fract(), (v * rows).fract());
+    let edge = inset(fx, across).min(inset(fy, rows));
+    let tone = 0.975 + 0.05 * chance(x.floor() as i32 % across as i32, row as i32, 71);
+    // The bevel: lit above, darker below.
+    let bevel = 1.0 - step(0.004, 0.011, edge);
+    let side = if inset(fy, rows) <= inset(fx, across) { if fy < 0.5 { 0.04 } else { -0.13 } } else { -0.06 };
+    let face = lit([228.0, 229.0, 226.0], tone * (1.0 + bevel * side));
+    mix([172.0, 172.0, 168.0], face, step(0.0015, 0.0035, edge))
+}
+
+fn tiles(u: f32, v: f32, c: [Rgb; 2]) -> Rgb {
+    let n = 4.0;
+    let (i, j) = ((u * n) as i32, (v * n) as i32);
+    let edge = inset((u * n).fract(), n).min(inset((v * n).fract(), n));
+    let vein = (cloud(u, v, 5, 5, 4, 81) - 0.5) * 0.09;
+    let face = lit(c[((i + j) % 2) as usize], 0.98 + 0.05 * chance(i, j, 82) + vein);
+    mix([148.0, 146.0, 141.0], face, step(0.0012, 0.0032, edge))
+}
+
+fn cement(u: f32, v: f32) -> Rgb {
+    let n = 4.0;
+    let (fx, fy) = ((u * n).fract(), (v * n).fract());
+    let (x, y) = ((fx - 0.5).abs(), (fy - 0.5).abs());
+    let (blue, cream, ochre) = ([62.0, 84.0, 104.0], [212.0, 202.0, 180.0], [184.0, 126.0, 74.0]);
+    let soft = |d: f32| step(-0.008, 0.008, d);
+    // An eight-pointed star in the middle, a quarter of a flower in each corner.
+    let star = (0.26 - x.max(y)).max(0.36 - (x + y));
+    let heart = 0.13 - x.hypot(y);
+    let petal = 0.30 - (0.5 - x).hypot(0.5 - y);
+    let bud = 0.12 - (0.5 - x).hypot(0.5 - y);
+    let mut c = mix(cream, blue, soft(star));
+    c = mix(c, cream, soft(heart));
+    c = mix(c, ochre, soft(petal));
+    c = mix(c, blue, soft(bud));
+    let edge = inset(fx, n).min(inset(fy, n));
+    let worn = 0.93 + 0.12 * cloud(u, v, 8, 8, 4, 91);
+    mix(lit(cream, 0.72), lit(c, worn), step(0.0006, 0.002, edge))
+}
+
+fn terrazzo(u: f32, v: f32) -> Rgb {
+    let n = 22;
+    let (x, y) = (u * n as f32, v * n as f32);
+    let ground = lit([206.0, 200.0, 190.0], 0.97 + 0.06 * cloud(u, v, 10, 10, 3, 101));
+    let mut best = (f32::MIN, 0.0);
+    for j in -1..=1 {
+        for i in -1..=1 {
+            let (cx, cy) = (x.floor() as i32 + i, y.floor() as i32 + j);
+            let (wx, wy) = (cx.rem_euclid(n), cy.rem_euclid(n));
+            let at = |k: u32| chance(wx, wy, 102 + k);
+            let (dx, dy) = (x - cx as f32 - 0.2 - 0.6 * at(0), y - cy as f32 - 0.2 - 0.6 * at(1));
+            // A chip: a few straight sides around its middle.
+            let turn = at(2) * std::f32::consts::TAU;
+            let side = (0..5).map(|k| {
+                let a = turn + k as f32 * 1.2566 + (chance(wx * 7 + k, wy, 109) - 0.5) * 0.7;
+                dx * a.cos() + dy * a.sin()
+            });
+            let d = 0.10 + 0.26 * at(3) * at(3) + 0.05 - side.fold(f32::MIN, f32::max);
+            if d > best.0 {
+                best = (d, at(4));
+            }
+        }
+    }
+    let chips = [[122.0, 112.0, 104.0], [176.0, 116.0, 88.0], [236.0, 232.0, 224.0], [84.0, 90.0, 92.0], [190.0, 160.0, 116.0]];
+    mix(ground, chips[(best.1 * 4.99) as usize], step(0.0, 0.05, best.0))
+}
+
+fn marble(u: f32, v: f32, c: Rgb, vein: Rgb) -> Rgb {
+    let bend = |s| cloud(u, v, 3, 3, 4, s) - 0.5;
+    let (wu, wv) = (u + bend(111) * 0.35, v + bend(112) * 0.35);
+    let line = |cx, cy, s, thin: f32| 1.0 - ((cloud(wu, wv, cx, cy, 3, s) - 0.5).abs() / thin).min(1.0);
+    let big = line(2, 3, 113, 0.018).powf(1.4) * step(0.35, 0.65, noise(u, v, 3, 3, 114));
+    let small = line(5, 4, 115, 0.022).powf(2.0) * step(0.4, 0.75, noise(u, v, 4, 4, 116)) * 0.5;
+    let mist = (cloud(u, v, 3, 3, 4, 117) - 0.45).max(0.0) * 0.5;
+    mix(c, vein, (big * 0.75).max(small).max(mist))
+}
+
+fn carpet(u: f32, v: f32, c: Rgb) -> Rgb {
+    let tuft = noise(u, v, 80, 80, 121) - 0.5;
+    lit(c, 0.97 + 0.18 * tuft + 0.10 * (cloud(u, v, 5, 5, 3, 122) - 0.5))
+}
+
+fn concrete(u: f32, v: f32) -> Rgb {
+    let trowel = cloud(u + (noise(u, v, 4, 4, 131) - 0.5) * 0.12, v, 3, 5, 5, 132) - 0.5;
+    let spots = step(0.86, 0.97, noise(u, v, 40, 40, 133)) * 0.06;
+    lit([150.0, 148.0, 144.0], 1.0 + trowel * 0.36 - spots + (noise(u, v, 110, 110, 134) - 0.5) * 0.03)
+}
+
+fn wallpaper(u: f32, v: f32) -> Rgb {
+    let x = (u * 8.0).fract();
+    let wide = step(0.0, 0.03, x) - step(0.5, 0.53, x);
+    let thin = step(0.70, 0.72, x) - step(0.79, 0.81, x);
+    let c = mix([216.0, 206.0, 186.0], [150.0, 162.0, 150.0], wide);
+    lit(mix(c, [184.0, 150.0, 92.0], thin), 0.985 + 0.03 * noise(u, v, 64, 64, 141))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_finish_has_a_name_of_its_own_and_a_place() {
+        let mut names: Vec<&str> = LIST.iter().map(|f| f.name).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), FINISHES as usize);
+        assert!(LIST.iter().all(|f| f.kinds != 0 && f.kinds & !ALL_OVER == 0));
+        for kind in [WALL, FLOOR, CEILING] {
+            assert!(LIST.iter().filter(|f| f.kinds & kind != 0).count() >= 6);
+        }
+        assert!(LIST[BARE_FLOOR as usize].kinds & FLOOR != 0 && LIST[BARE_CEILING as usize].kinds & CEILING != 0);
+    }
+
+    #[test]
+    fn a_picture_repeats_without_a_seam() {
+        for f in &LIST {
+            assert!(f.side.is_power_of_two() && f.side <= 512, "{}", f.name);
+            let p = paint(128, f.paint);
+            assert_eq!(p.rgba.len(), p.side * p.side * 4);
+            assert!(p.rgba.chunks(4).all(|c| c[3] == 255));
+            let n = p.side;
+            let at = |x: usize, y: usize| [0, 1, 2].map(|k| i32::from(p.rgba[(y * n + x) * 4 + k]));
+            let gap = |a: [i32; 3], b: [i32; 3]| (0..3).map(|k| (a[k] - b[k]).abs()).sum::<i32>() as f64 / n as f64;
+            let columns = |a: usize, b: usize| (0..n).map(|y| gap(at(a, y), at(b, y))).sum::<f64>();
+            let rows = |a: usize, b: usize| (0..n).map(|x| gap(at(x, a), at(x, b))).sum::<f64>();
+            // The step over the seam is one that is found inside too.
+            let most = |s: &dyn Fn(usize, usize) -> f64| (1..n).map(|i| s(i - 1, i)).fold(0.0, f64::max);
+            assert!(columns(n - 1, 0) <= most(&columns) * 1.15 + 2.0, "{}", f.name);
+            assert!(rows(n - 1, 0) <= most(&rows) * 1.15 + 2.0, "{}", f.name);
+        }
+    }
+
+    /// All of them on one picture: `FINISH_SHEET=<file.bmp> cargo test -p seventh-house sheet -- --ignored`
+    #[test]
+    #[ignore = "writes a picture to look at"]
+    fn the_sheet_of_all_of_them() {
+        let Ok(path) = std::env::var("FINISH_SHEET") else { return };
+        // Each one as 3 m by 3 m of wall, so that its repeats show.
+        let (one, gap, across) = (240, 8, 8);
+        let pictures: Vec<(Picture, f32)> =
+            LIST.iter().map(|f| (f.picture(), f.tile)).chain([(night(), 3.0), (black(), 3.0)]).collect();
+        let (w, h) = (across * (one + gap), pictures.len().div_ceil(across) * (one + gap));
+        let mut out = vec![128u8; w * h * 3];
+        for (i, (p, tile)) in pictures.iter().enumerate() {
+            let (ox, oy) = (i % across * (one + gap), i / across * (one + gap));
+            for y in 0..one {
+                for x in 0..one {
+                    let at = |v: usize| (v as f32 / one as f32 * 3.0 / tile * p.side as f32) as usize % p.side;
+                    let from = (at(y) * p.side + at(x)) * 4;
+                    let to = ((h - 1 - oy - y) * w + ox + x) * 3;
+                    // Blue first, and the rows from the bottom: a .bmp.
+                    out[to..to + 3].copy_from_slice(&[p.rgba[from + 2], p.rgba[from + 1], p.rgba[from]]);
+                }
+            }
+        }
+        let head = [54 + out.len() as u32, 0, 54, 40, w as u32, h as u32, 1 | 24 << 16, 0, out.len() as u32, 2835, 2835, 0, 0];
+        let head: Vec<u8> = head.iter().flat_map(|n| n.to_le_bytes()).collect();
+        std::fs::write(path, [b"BM", &head[..], &out].concat()).unwrap();
+    }
+}

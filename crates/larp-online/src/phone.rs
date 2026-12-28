@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
-use larp_phone::{Heard, Key, Phone, Tell};
+use larp_phone::{Heard, Phone, Tell};
 use serde_json::{Value, json};
 use seventh_proto::MAX_NAME;
 use seventh_proto::group::{MOST_MEMBERS, Party};
@@ -21,6 +21,7 @@ use seventh_proto::roster::{Ask, GroupAsk};
 
 use crate::menu::vk;
 use crate::net::{ASK_PHONE, CALL_TELLER, Outgoing, Shared};
+use crate::typist::Typist;
 
 /// Where the page is and what window it goes over.
 #[derive(Clone)]
@@ -33,8 +34,6 @@ pub struct Setup {
 }
 
 const EVERY: Duration = Duration::from_millis(8);
-const REPEAT_AFTER_MS: u64 = 400;
-const REPEAT_EVERY_MS: u64 = 40;
 const BUSY_AGAIN_MS: u64 = 1_200;
 const ANSWER_WAIT_MS: u64 = 10_000;
 /// A page that failed is started again this much later, so many times.
@@ -87,8 +86,7 @@ pub(crate) struct Hand {
     shown: bool,
     /// The phone's key was held at the last look.
     key: bool,
-    held: Vec<u8>,
-    repeat: Option<(Key, u64)>,
+    typist: Typist,
     pointer: Option<(f32, f32, bool)>,
     who: Option<i64>,
     group: Option<String>,
@@ -106,8 +104,7 @@ impl Hand {
             peek: false,
             shown: false,
             key: false,
-            held: Vec::new(),
-            repeat: None,
+            typist: Typist::new(),
             pointer: None,
             who: None,
             group: None,
@@ -128,14 +125,12 @@ impl Hand {
         }
         self.open = open;
         if !open {
-            for k in std::mem::take(&mut self.held).into_iter().filter_map(Key::of) {
-                self.out.push(Tell::Key(k, false));
-            }
+            self.typist.let_go(&mut self.out);
             if let Some((x, y, true)) = self.pointer {
                 self.pointer = Some((x, y, false));
                 self.out.push(Tell::PointerGone);
             }
-            (self.repeat, self.pointer) = (None, None);
+            self.pointer = None;
             self.out.push(Tell::PointerGone);
         }
         self.say(json!({ "push": if open { "opened" } else { "closed" } }));
@@ -163,23 +158,10 @@ impl Hand {
     fn input(&mut self, keys: &[u8], phone: &[u8], pointer: Option<(f32, f32, bool)>, wheel: i8, size: (i32, i32), now: u64) {
         let key = keys.iter().any(|k| phone.contains(k));
         let pressed = !std::mem::replace(&mut self.key, key) && key;
-        let before = std::mem::replace(&mut self.held, keys.to_vec());
-        let new = |vk: u8| keys.contains(&vk) && !before.contains(&vk);
-        if pressed || new(vk::ESCAPE) {
+        if pressed || (keys.contains(&vk::ESCAPE) && self.typist.is_new(vk::ESCAPE)) {
             return self.set_open(false);
         }
-        for k in before.iter().filter(|k| !keys.contains(k)).filter_map(|&k| Key::of(k)) {
-            self.out.push(Tell::Key(k, false));
-            self.repeat = self.repeat.filter(|r| r.0 != k);
-        }
-        for k in keys.iter().filter(|&&k| new(k) && k != vk::ESCAPE).filter_map(|&k| Key::of(k)) {
-            self.out.push(Tell::Key(k, true));
-            self.repeat = (k != Key::Enter).then_some((k, now + REPEAT_AFTER_MS));
-        }
-        if let Some((k, at)) = self.repeat.filter(|r| now >= r.1) {
-            self.out.push(Tell::Key(k, true));
-            self.repeat = Some((k, at.max(now.saturating_sub(REPEAT_EVERY_MS)) + REPEAT_EVERY_MS));
-        }
+        self.typist.keys(keys, vk::ESCAPE, now, &mut self.out);
         if pointer != self.pointer {
             self.pointer = pointer;
             self.out.push(match pointer {
@@ -400,7 +382,7 @@ pub(crate) fn start(shared: std::sync::Arc<Mutex<Shared>>, tx: std::sync::mpsc::
                 let Some((window, _)) = window.filter(|_| wanted) else { continue };
                 starts += 1;
                 next = now + AGAIN_MS;
-                let s = larp_phone::Setup { window, page: setup.page.clone(), profile: setup.profile.clone() };
+                let s = larp_phone::Setup { window, page: setup.page.clone(), profile: setup.profile.clone(), place: larp_phone::Place::Corner };
                 match Phone::start(s) {
                     Ok(p) => page = Some(p),
                     Err(e) => tracing::warn!("online: the phone did not start: {e}"),
@@ -452,6 +434,7 @@ pub(crate) fn start(shared: std::sync::Arc<Mutex<Shared>>, tx: std::sync::mpsc::
 #[cfg(test)]
 mod tests {
     use super::*;
+    use larp_phone::Key;
     use crate::net::ConnState;
     use seventh_proto::phone::Says;
     use seventh_proto::roster::{Answer, Entry};

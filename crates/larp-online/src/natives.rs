@@ -8,13 +8,17 @@
 use std::collections::HashMap;
 
 use crate::atlas::Spot;
+use crate::bag::{Bag, Pockets};
+use crate::condition::Change;
+use seventh_proto::condition::Condition;
 use crate::crowd::{Crowd, Near};
 use crate::deeds::Facts;
 use crate::clothes::{Clothes, Drawn};
-use crate::engine::{PED_TASK_TYPE, PedTask, Title, VEHICLE_TASK_TYPE};
+use crate::engine::{OBJECT_TASK_TYPE, PED_TASK_TYPE, PedTask, Title, VEHICLE_TASK_TYPE};
 use crate::faces::{BASE_STATE, Cast, Faces, Tailor};
 use crate::manner::{Manners, NO_MOOD, Now};
 use crate::menu;
+use crate::pose::title::Bodies;
 use crate::shape::Shapes;
 use crate::shops::PlaceFacts;
 use crate::solo::Solo;
@@ -42,6 +46,14 @@ const fn id(hash: u64, name: &'static str, cells: usize) -> Id {
 pub mod id {
     use super::{Id, id};
 
+    /// `(model, x, y, z, 5 b, i, u64, the creation task's type)`
+    pub const CREATE_OBJECT: Id = id(0xB5D9_3148_0F97_5EE7, "CREATE_OBJECT", 11);
+    /// `(&entity)`
+    pub const DELETE_OBJECT: Id = id(0x78DD_3D9C_6CE6_EBD9, "DELETE_OBJECT", 1);
+    /// `(model, &lowest, &highest)`
+    pub const GET_MODEL_DIMENSIONS: Id = id(0x2FAB_5818_2347_222A, "GET_MODEL_DIMENSIONS", 3);
+    /// `(x, y, z, r, g, b, f reach, f power)`, for one frame.
+    pub const DRAW_LIGHT_WITH_RANGE: Id = id(0xF206_D80B_2D26_1FB3, "DRAW_LIGHT_WITH_RANGE", 7);
     pub const PLAYER_PED_ID: Id = id(0x6471_F11F_F69D_8A77, "PLAYER_PED_ID", 0);
     pub const GET_FRAME_COUNT: Id = id(0x030E_FF3E_8820_56A7, "GET_FRAME_COUNT", 0);
     pub const GET_ID_OF_THIS_THREAD: Id = id(0x9410_969F_AAAD_A3CB, "GET_ID_OF_THIS_THREAD", 0);
@@ -120,6 +132,18 @@ pub mod id {
     pub const SET_ENTITY_VISIBLE: Id = id(0x37B2_7ED0_E86B_4B03, "SET_ENTITY_VISIBLE", 3);
     /// `(e, i alpha, b)`
     pub const SET_ENTITY_ALPHA: Id = id(0xE261_8458_F208_96D4, "SET_ENTITY_ALPHA", 4);
+    // The clock, as FasterMP uses it (GPL-3.0).
+    pub const GET_CLOCK_HOURS: Id = id(0x3D4E_6E66_37D3_0DF7, "GET_CLOCK_HOURS", 0);
+    pub const GET_CLOCK_MINUTES: Id = id(0x47DC_2440_B1E9_DDCE, "GET_CLOCK_MINUTES", 0);
+    /// `(i hour, i minute, i second, b)`
+    pub const SET_CLOCK_TIME: Id = id(0x04D2_1127_C5AD_3A60, "SET_CLOCK_TIME", 4);
+    /// `(b paused, 0)`
+    pub const PAUSE_CLOCK: Id = id(0x6D40_C881_B2E5_A6F3, "PAUSE_CLOCK", 2);
+    pub const SET_WEATHER_TYPE: Id = id(0x01F6_A4A5_A6E8_B0E5, "SET_WEATHER_TYPE", 7);
+    /// (still)
+    pub const SET_WEATHER_TYPE_FROZEN: Id = id(0x247E_EB50_28B5_3208, "_SET_WEATHER_TYPE_FROZEN", 1);
+    pub const CLEAR_OVERRIDE_WEATHER: Id = id(0x9001_C33C_7F5C_670E, "CLEAR_OVERRIDE_WEATHER", 0);
+    pub const CLEAR_WEATHER_TYPE_PERSIST: Id = id(0xECE1_B516_27A2_01A3, "CLEAR_WEATHER_TYPE_PERSIST", 0);
     /// `(a: the address of the handle, cleared by the call)`
     pub const DELETE_PED: Id = id(0x066C_9A3A_33F1_0EBF, "DELETE_PED", 1);
     pub const DELETE_ENTITY: Id = id(0x42E6_5B68_B32C_7387, "DELETE_ENTITY", 1);
@@ -200,7 +224,7 @@ pub mod id {
     pub const SET_WORLD_SYSTEM: Id = id(0x6DA2_FD9E_44C7_B556, "SET_WORLD_SYSTEM", 2);
     pub const IS_WORLD_SYSTEM_ON: Id = id(0x47B4_4F3D_493A_C37E, "IS_WORLD_SYSTEM_ON", 1);
     /// `(ped, piece)`
-    pub const REMOVE_CLOTHING_ITEM_FROM_PED: Id = id(0xD91A_A37E_72B9_1618, "_REMOVE_CLOTHING_ITEM_FROM_PED", 2);
+    pub const REMOVE_CLOTHING_ITEM_FROM_PED: Id = id(0xD91A_A37E_72B9_1618, "_REMOVE_CLOTHING_ITEM_FROM_PED", 3);
     /// -> the handle of an empty collection of pieces.
     pub const REQUEST_OUTFIT_COLLECTION: Id = id(0xF3C8_7E2F_9F2F_F6B1, "_REQUEST_OUTFIT_COLLECTION", 0);
     /// `(collection, state << 32 | piece)` -> b: a loaded catalogue has the piece in that state.
@@ -229,11 +253,47 @@ pub mod id {
     pub const GET_INTERIOR_FROM_ENTITY: Id = id(0xA89B_909E_4BE8_9767, "GET_INTERIOR_FROM_ENTITY", 2);
     /// `(ped, &h weapon, i where, b)` -> b
     pub const GET_CURRENT_PED_WEAPON: Id = id(0x465F_E2AB_C578_1BB4, "GET_CURRENT_PED_WEAPON", 5);
+    /// `(ped, h weapon, b at once, i place, b, b, b)`
+    pub const SET_CURRENT_PED_WEAPON: Id = id(0xAB68_83F3_5209_6D4D, "SET_CURRENT_PED_WEAPON", 8);
+    /// `(ped, ptr: the thing's own number, i place, i 0)` -> b
+    pub const GET_PED_WEAPON_GUID: Id = id(0xA71A_DD9A_96D6_1DDE, "GET_PED_WEAPON_GUID_AT_ATTACH_POINT", 5);
+    /// `(ped, ptr, i 0)`
+    pub const REMOVE_WEAPON_BY_GUID: Id = id(0x6E7E_EB7A_AE3C_48EA, "_REMOVE_WEAPON_FROM_PED_BY_GUID", 4);
+    /// `(h weapon)` -> h, 0 for what is none.
+    pub const GET_WEAPONTYPE_GROUP: Id = id(0xAE66_00DA_1235_EB35, "GET_WEAPONTYPE_GROUP", 1);
     /// `(0)` -> b
     pub const IS_PLAYER_FREE_AIMING: Id = id(0xB41E_3162_6C90_6982, "IS_PLAYER_FREE_AIMING", 1);
     pub const IS_PLAYER_TARGETTING_ANYTHING: Id = id(0xF06C_A07C_B9FA_3991, "IS_PLAYER_TARGETTING_ANYTHING", 1);
     /// `(ped)` -> b, on the frame of the shot.
     pub const IS_PED_SHOOTING: Id = id(0x32F8_0E5E_CB9E_97D7, "IS_PED_SHOOTING", 2);
+    /// `(ped, i -1: any, i 0)` -> b
+    pub const IS_PED_PERFORMING_MELEE_ACTION: Id = id(0x0667_F028_2335_E6E2, "IS_PED_PERFORMING_MELEE_ACTION", 4);
+    /// `(ped, h group)`
+    pub const SET_PED_RELATIONSHIP_GROUP_HASH: Id = id(0x7D62_226D_37F5_8B53, "SET_PED_RELATIONSHIP_GROUP_HASH", 3);
+    pub const SET_ENTITY_CAN_BE_DAMAGED: Id = id(0x46F1_79E0_F2F9_2ADD, "SET_ENTITY_CAN_BE_DAMAGED", 3);
+    pub const SET_ENTITY_ONLY_DAMAGED_BY_PLAYER: Id = id(0xCF6A_2BCF_B8CA_6797, "SET_ENTITY_ONLY_DAMAGED_BY_PLAYER", 3);
+    /// `(e, b, h group)`
+    pub const SET_ENTITY_CAN_BE_DAMAGED_BY_RELATIONSHIP_GROUP: Id =
+        id(0x79B6_1FEA_F10E_504E, "SET_ENTITY_CAN_BE_DAMAGED_BY_RELATIONSHIP_GROUP", 4);
+    /// `(ped, i amount, i bone or -1, e by, b, h weapon)`
+    pub const APPLY_DAMAGE_TO_PED: Id = id(0x29C0_E72B_968E_A831, "APPLY_DAMAGE_TO_PED", 8);
+    /// `(e, e by, b, b)` -> b
+    pub const HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY: Id = id(0xEEBC_5379_8491_8413, "HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY", 6);
+    /// `(ped)` -> f. FasterMP's name for it; VI:MP's list guesses another. Only what changes in it
+    /// with a hurt is read.
+    pub const GET_PED_TOTAL_ARMOUR: Id = id(0x6FC6_758E_4241_EB7C, "_GET_PED_TOTAL_ARMOUR", 2);
+    pub const CLEAR_ENTITY_LAST_DAMAGE_ENTITY: Id = id(0xB231_02F0_44E6_5382, "CLEAR_ENTITY_LAST_DAMAGE_ENTITY", 2);
+    pub const GET_FINAL_RENDERED_CAM_COORD: Id = id(0x13D4_BE90_ACAD_1FDA, "GET_FINAL_RENDERED_CAM_COORD", 0);
+    /// `(i order)` -> v, radians
+    pub const GET_FINAL_RENDERED_CAM_ROT: Id = id(0x7A22_D935_9FD9_7A42, "GET_FINAL_RENDERED_CAM_ROT", 1);
+    /// `(v from, v to, i damage, b, h weapon, ped whose, b, f -1, b)`
+    pub const SHOOT_SINGLE_BULLET_BETWEEN_COORDS: Id = id(0x389F_90D3_7989_AB34, "SHOOT_SINGLE_BULLET_BETWEEN_COORDS", 12);
+    /// `(ped, i ms, b)`
+    pub const TASK_KNOCKED_OUT: Id = id(0xF5B6_A5D7_06FB_D80F, "TASK_KNOCKED_OUT", 4);
+    /// `(ped, i ms)`
+    pub const TASK_KNOCKED_OUT_SET_DURATION: Id = id(0x1E90_8484_004A_DF5C, "_TASK_KNOCKED_OUT_SET_DURATION", 3);
+    /// `(ped, b, b)`: lets them end.
+    pub const CLEAR_PED_TASKS: Id = id(0xE950_0D32_1E10_C3ED, "CLEAR_PED_TASKS", 4);
     /// `(e, i -1: the whole of it)` -> v, m/s
     pub const GET_ENTITY_VELOCITY: Id = id(0x2730_6B56_B7FA_2D4E, "GET_ENTITY_VELOCITY", 3);
     /// `(e, i order)` -> v, radians
@@ -270,11 +330,102 @@ pub mod id {
     /// `(ped)` -> i
     pub const GET_SEAT_PED_IS_TRYING_TO_ENTER: Id = id(0x29BE_432D_90B3_7A53, "GET_SEAT_PED_IS_TRYING_TO_ENTER", 2);
     /// `(ped, i)`; 1: never
+    /// `(ped)` -> b: from the walk to the door until seated; the vehicle reads as none at first.
+    pub const IS_PED_GETTING_INTO_A_VEHICLE: Id = id(0xA8DD_B871_44F9_D4D4, "IS_PED_GETTING_INTO_A_VEHICLE", 2);
+    /// `(ped)` -> b: no more from the start of getting out.
+    pub const IS_PED_SITTING_IN_ANY_VEHICLE: Id = id(0x1246_0107_7D95_5A79, "IS_PED_SITTING_IN_ANY_VEHICLE", 2);
+    /// `(ped)` -> b: pulls someone out.
+    pub const IS_PED_JACKING: Id = id(0xE204_9E25_B51B_006E, "IS_PED_JACKING", 2);
+    /// `(ped, i task)` -> b
+    pub const GET_IS_TASK_ACTIVE: Id = id(0x3855_BEAA_4F89_FCCE, "GET_IS_TASK_ACTIVE", 3);
+    /// `(ped, i flag, b)`
+    pub const SET_PED_CONFIG_FLAG: Id = id(0x40BE_3B9C_E6EC_01B3, "SET_PED_CONFIG_FLAG", 4);
+    /// `(vehicle, ped or none, i 0)`
+    pub const SET_VEHICLE_EXCLUSIVE_DRIVER: Id = id(0xC46B_9C49_3946_40ED, "SET_VEHICLE_EXCLUSIVE_DRIVER", 5);
+    /// `(ped, vehicle, i flags, e, a, i)`
+    pub const TASK_LEAVE_VEHICLE: Id = id(0x5B6F_41FD_2C24_319E, "TASK_LEAVE_VEHICLE", 9);
+    /// `(i group, h action)` -> b
+    pub const IS_CONTROL_JUST_PRESSED: Id = id(0xE224_B6D0_A7FB_E8EF, "IS_CONTROL_JUST_PRESSED", 2);
+    /// `(vehicle, i door)` -> f, 0 shut to 1 open
+    pub const GET_VEHICLE_DOOR_ANGLE_RATIO: Id = id(0x098A_5D55_219F_EBD4, "GET_VEHICLE_DOOR_ANGLE_RATIO", 3);
+    /// `(vehicle, i door)` -> b
+    pub const IS_VEHICLE_DOOR_BROKEN: Id = id(0xFD52_CBFD_1686_44A9, "IS_VEHICLE_DOOR_BROKEN", 3);
+    /// `(vehicle, i wheel, b to the rim)` -> b
+    pub const IS_VEHICLE_TYRE_BURST: Id = id(0x0522_993D_5719_2214, "IS_VEHICLE_TYRE_BURST", 4);
+    /// `(vehicle, i window)` -> b
+    pub const IS_VEHICLE_WINDOW_INTACT: Id = id(0xC1FA_4ED3_F186_EF59, "IS_VEHICLE_WINDOW_INTACT", 3);
+    /// `(vehicle)` -> f, 0 to 1
+    pub const GET_VEHICLE_ENGINE_HEALTH: Id = id(0xBC4D_DF7E_6F24_0053, "GET_VEHICLE_ENGINE_HEALTH", 2);
+    /// `(vehicle, f)`
+    pub const SET_VEHICLE_BODY_HEALTH: Id = id(0x0D73_985F_AA33_551B, "SET_VEHICLE_BODY_HEALTH", 3);
+    /// `(vehicle, f)`
+    pub const SET_VEHICLE_ENGINE_HEALTH: Id = id(0x74B9_AB10_7423_A466, "SET_VEHICLE_ENGINE_HEALTH", 3);
+    /// `(vehicle, i wheel, b, f 1000)`
+    pub const SET_VEHICLE_TYRE_BURST: Id = id(0x7EBE_F0D1_E7E8_8C8D, "SET_VEHICLE_TYRE_BURST", 5);
+    /// `(vehicle, i window)`
+    pub const SMASH_VEHICLE_WINDOW: Id = id(0x6E20_D1C3_6CF3_23AE, "SMASH_VEHICLE_WINDOW", 3);
+    /// `(vehicle, i window)`
+    pub const REMOVE_VEHICLE_WINDOW: Id = id(0xEA0D_220E_8BA0_EA5D, "REMOVE_VEHICLE_WINDOW", 3);
+    /// `(vehicle, i door, b no door on the ground)`
+    pub const SET_VEHICLE_DOOR_BROKEN: Id = id(0x5E39_287F_6999_30DF, "SET_VEHICLE_DOOR_BROKEN", 4);
+    /// `(vehicle, i door, b loose, b at once)`
+    pub const SET_VEHICLE_DOOR_OPEN: Id = id(0x5B98_DBED_AAF3_1C6D, "SET_VEHICLE_DOOR_OPEN", 5);
+    /// `(vehicle, i door, b at once)`
+    pub const SET_VEHICLE_DOOR_SHUT: Id = id(0xE02F_15F6_95C3_DB46, "SET_VEHICLE_DOOR_SHUT", 4);
+    /// `(vehicle, b heard, b unseen, e by)`
+    pub const EXPLODE_VEHICLE: Id = id(0x13A8_9628_8A23_1261, "EXPLODE_VEHICLE", 6);
+    /// `(ped)` -> b: the player, in the last 250 ms
+    pub const IS_PED_PRESSING_HORN: Id = id(0x379E_C409_C764_E2E7, "IS_PED_PRESSING_HORN", 2);
+    /// `(vehicle, i ms)`
+    pub const PLAY_VEHICLE_HORN_FOR_DURATION: Id = id(0x7301_8455_AC00_2583, "PLAY_VEHICLE_HORN_FOR_DURATION", 3);
+    /// `(vehicle)`
+    pub const STOP_VEHICLE_HORN: Id = id(0xF11E_7CCD_193A_47CC, "STOP_VEHICLE_HORN", 2);
+    /// `(vehicle)` -> i: 1 and 2 down
+    pub const GET_CONVERTIBLE_ROOF_STATE: Id = id(0xB0FD_0B99_6326_BA85, "GET_CONVERTIBLE_ROOF_STATE", 2);
+    /// `(vehicle, b at once)`
+    pub const LOWER_CONVERTIBLE_ROOF: Id = id(0x2B04_D92D_74EB_602D, "LOWER_CONVERTIBLE_ROOF", 3);
+    /// `(vehicle, b at once)`
+    pub const RAISE_CONVERTIBLE_ROOF: Id = id(0x7B97_9FB6_14C5_499E, "RAISE_CONVERTIBLE_ROOF", 3);
+    /// `(vehicle)` -> f: only of one that is drawn, the command does not check it
+    pub const GET_VEHICLE_DIRT_LEVEL: Id = id(0x08DE_C777_10F8_6AAA, "GET_VEHICLE_DIRT_LEVEL", 2);
+    /// `(entity)` -> b
+    pub const IS_ENTITY_ON_FIRE: Id = id(0x31DA_83C1_E428_3C8E, "IS_ENTITY_ON_FIRE", 2);
+    /// `(entity, f, i bone or -1, i flags)`
+    pub const START_ENTITY_FIRE: Id = id(0x5BB2_97DD_3B23_8BE7, "START_ENTITY_FIRE", 5);
+    /// `(entity, b, b)`
+    pub const STOP_ENTITY_FIRE: Id = id(0x3BF3_E167_7C6F_8AE2, "STOP_ENTITY_FIRE", 4);
+    /// `(vehicle)` -> b
+    pub const GET_IS_VEHICLE_ENGINE_RUNNING: Id = id(0xD336_13CF_E552_CF8A, "GET_IS_VEHICLE_ENGINE_RUNNING", 2);
+    /// `(vehicle)` -> b
+    pub const IS_VEHICLE_SIREN_ON: Id = id(0x2BD8_340A_7E06_12F6, "IS_VEHICLE_SIREN_ON", 2);
+    /// `(vehicle)` -> b
+    pub const IS_VEHICLE_SIREN_AUDIO_ON: Id = id(0xC320_47AE_EAF9_E21B, "IS_VEHICLE_SIREN_AUDIO_ON", 2);
+    /// `(vehicle, i 0 to 5, i, i)`
+    pub const SET_EMERGENCY_VEHICLE_SIREN_STATE: Id = id(0x23E8_2748_BCEE_97B8, "SET_EMERGENCY_VEHICLE_SIREN_STATE", 5);
+    /// `(vehicle, b)`
+    pub const SET_VEHICLE_HAS_MUTED_SIRENS: Id = id(0xA8F2_1F3C_1960_BF50, "SET_VEHICLE_HAS_MUTED_SIRENS", 3);
+    /// `(vehicle, b)`
+    pub const SET_SIREN_WITH_NO_DRIVER: Id = id(0x4691_430D_E010_F97C, "SET_SIREN_WITH_NO_DRIVER", 3);
+    /// `(vehicle, h light)` -> b: lit now
+    pub const GET_LIGHTS_STATE: Id = id(0x67AB_7A08_3869_3A63, "GET_LIGHTS_STATE", 3);
+    /// `(vehicle, i: 0 the game's, 1 off, 2 on)`
+    pub const SET_VEHICLE_LIGHTS: Id = id(0x6AD3_5182_9D60_F5F1, "SET_VEHICLE_LIGHTS", 3);
+    /// `(vehicle, b)`
+    pub const SET_VEHICLE_FULLBEAM: Id = id(0x9408_EC23_8C9C_66B2, "SET_VEHICLE_FULLBEAM", 3);
+    /// `(vehicle, b left, b on)`
+    pub const SET_VEHICLE_INDICATOR_LIGHTS: Id = id(0x1561_A233_A564_614A, "SET_VEHICLE_INDICATOR_LIGHTS", 4);
+    /// `(vehicle, b on)`
+    pub const SET_VEHICLE_HAZARD_LIGHTS: Id = id(0x8863_8E3B_8C68_73BA, "SET_VEHICLE_HAZARD_LIGHTS", 3);
     pub const SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE: Id = id(0xE4B8_83B7_859A_CA96, "SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE", 3);
 }
 
 /// The weapon of someone who holds none.
-const UNARMED: u32 = 0x5595_784F;
+pub(crate) const UNARMED: u32 = seventh_proto::fight::UNARMED;
+/// The group of people the others' copies are in: strangers to the player, whom the game lets them
+/// aim at and strike ("CRIMINAL").
+const COPIES: u32 = 0xB94F_C338;
+/// The places a ped carries weapons at: 0 the hand, 9 the back.
+const CARRIED_AT: u64 = 16;
 
 /// How a ped goes about the world: what makes the player's body the player's for the shops, which
 /// a ped just made does not have.
@@ -289,7 +440,11 @@ pub struct Ways {
 const PHONE_ACTION: u32 = 0x4CF8_71D0;
 
 /// Every command, for the check at install.
-pub const ALL: [Id; 134] = [
+pub const ALL: [Id; 208] = [
+    id::CREATE_OBJECT,
+    id::DELETE_OBJECT,
+    id::GET_MODEL_DIMENSIONS,
+    id::DRAW_LIGHT_WITH_RANGE,
     id::GET_ENTITY_VELOCITY,
     id::GET_ENTITY_ROTATION,
     id::SET_ENTITY_ROTATION,
@@ -310,6 +465,49 @@ pub const ALL: [Id; 134] = [
     id::GET_VEHICLE_PED_IS_ENTERING,
     id::GET_SEAT_PED_IS_TRYING_TO_ENTER,
     id::SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE,
+    id::IS_PED_GETTING_INTO_A_VEHICLE,
+    id::IS_PED_SITTING_IN_ANY_VEHICLE,
+    id::IS_PED_JACKING,
+    id::GET_IS_TASK_ACTIVE,
+    id::SET_PED_CONFIG_FLAG,
+    id::SET_VEHICLE_EXCLUSIVE_DRIVER,
+    id::TASK_LEAVE_VEHICLE,
+    id::IS_CONTROL_JUST_PRESSED,
+    id::GET_VEHICLE_DOOR_ANGLE_RATIO,
+    id::IS_VEHICLE_DOOR_BROKEN,
+    id::IS_VEHICLE_TYRE_BURST,
+    id::IS_VEHICLE_WINDOW_INTACT,
+    id::GET_VEHICLE_ENGINE_HEALTH,
+    id::SET_VEHICLE_BODY_HEALTH,
+    id::SET_VEHICLE_ENGINE_HEALTH,
+    id::SET_VEHICLE_TYRE_BURST,
+    id::SMASH_VEHICLE_WINDOW,
+    id::REMOVE_VEHICLE_WINDOW,
+    id::SET_VEHICLE_DOOR_BROKEN,
+    id::SET_VEHICLE_DOOR_OPEN,
+    id::SET_VEHICLE_DOOR_SHUT,
+    id::EXPLODE_VEHICLE,
+    id::IS_PED_PRESSING_HORN,
+    id::PLAY_VEHICLE_HORN_FOR_DURATION,
+    id::STOP_VEHICLE_HORN,
+    id::GET_CONVERTIBLE_ROOF_STATE,
+    id::LOWER_CONVERTIBLE_ROOF,
+    id::RAISE_CONVERTIBLE_ROOF,
+    id::GET_VEHICLE_DIRT_LEVEL,
+    id::IS_ENTITY_ON_FIRE,
+    id::START_ENTITY_FIRE,
+    id::STOP_ENTITY_FIRE,
+    id::GET_IS_VEHICLE_ENGINE_RUNNING,
+    id::IS_VEHICLE_SIREN_ON,
+    id::IS_VEHICLE_SIREN_AUDIO_ON,
+    id::SET_EMERGENCY_VEHICLE_SIREN_STATE,
+    id::SET_VEHICLE_HAS_MUTED_SIRENS,
+    id::SET_SIREN_WITH_NO_DRIVER,
+    id::GET_LIGHTS_STATE,
+    id::SET_VEHICLE_LIGHTS,
+    id::SET_VEHICLE_FULLBEAM,
+    id::SET_VEHICLE_INDICATOR_LIGHTS,
+    id::SET_VEHICLE_HAZARD_LIGHTS,
     id::LOCK_PLACE,
     id::GET_PLACE_FLAGS,
     id::SET_PLACE_FLAG,
@@ -378,6 +576,14 @@ pub const ALL: [Id; 134] = [
     id::SET_ENTITY_AS_MISSION_ENTITY,
     id::SET_ENTITY_VISIBLE,
     id::SET_ENTITY_ALPHA,
+    id::GET_CLOCK_HOURS,
+    id::GET_CLOCK_MINUTES,
+    id::SET_CLOCK_TIME,
+    id::PAUSE_CLOCK,
+    id::SET_WEATHER_TYPE,
+    id::SET_WEATHER_TYPE_FROZEN,
+    id::CLEAR_OVERRIDE_WEATHER,
+    id::CLEAR_WEATHER_TYPE_PERSIST,
     id::DELETE_PED,
     id::DELETE_ENTITY,
     id::SCRIPT_THREAD_ITERATOR_RESET,
@@ -418,9 +624,28 @@ pub const ALL: [Id; 134] = [
     id::GET_VEHICLE_BODY_HEALTH,
     id::GET_INTERIOR_FROM_ENTITY,
     id::GET_CURRENT_PED_WEAPON,
+    id::SET_CURRENT_PED_WEAPON,
+    id::GET_PED_WEAPON_GUID,
+    id::REMOVE_WEAPON_BY_GUID,
+    id::GET_WEAPONTYPE_GROUP,
     id::IS_PLAYER_FREE_AIMING,
     id::IS_PLAYER_TARGETTING_ANYTHING,
     id::IS_PED_SHOOTING,
+    id::IS_PED_PERFORMING_MELEE_ACTION,
+    id::SET_PED_RELATIONSHIP_GROUP_HASH,
+    id::SET_ENTITY_CAN_BE_DAMAGED,
+    id::SET_ENTITY_ONLY_DAMAGED_BY_PLAYER,
+    id::SET_ENTITY_CAN_BE_DAMAGED_BY_RELATIONSHIP_GROUP,
+    id::APPLY_DAMAGE_TO_PED,
+    id::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY,
+    id::CLEAR_ENTITY_LAST_DAMAGE_ENTITY,
+    id::GET_PED_TOTAL_ARMOUR,
+    id::GET_FINAL_RENDERED_CAM_COORD,
+    id::GET_FINAL_RENDERED_CAM_ROT,
+    id::SHOOT_SINGLE_BULLET_BETWEEN_COORDS,
+    id::TASK_KNOCKED_OUT,
+    id::TASK_KNOCKED_OUT_SET_DURATION,
+    id::CLEAR_PED_TASKS,
     id::GET_GROUND_Z,
     id::CREATE_MARKER,
     id::REMOVE_MARKER,
@@ -556,6 +781,12 @@ pub trait Game {
     /// The game may take it away as any other.
     fn let_go(&mut self, e: Entity);
     fn engine_on(&mut self, vehicle: Entity);
+    /// The state it is in; `open`: the doors open at the last look, `me`: the player, who drives it.
+    fn condition(&mut self, vehicle: Entity, open: u8, me: Option<Entity>) -> Option<Condition>;
+    /// Something done to a copy.
+    fn change(&mut self, vehicle: Entity, what: Change);
+    /// The lights in the game's hands again, the horn and the rest let go: the player's own now.
+    fn free_lights(&mut self, vehicle: Entity);
     fn on_wheels(&mut self, vehicle: Entity) -> bool;
     /// The vehicle the ped sits in.
     fn vehicle_of(&mut self, ped: Entity) -> Option<Entity>;
@@ -567,8 +798,20 @@ pub trait Game {
     /// Walks to the seat and gets in.
     fn get_in(&mut self, ped: Entity, vehicle: Entity, seat: i32);
     fn get_out(&mut self, ped: Entity);
-    /// The vehicle the ped is getting into, and the seat.
-    fn getting_in(&mut self, ped: Entity) -> Option<(Entity, i32)>;
+    /// The ped is getting into a vehicle: which, once the game says it, and the seat.
+    fn boarding(&mut self, ped: Entity) -> Option<(Option<Entity>, i32)>;
+    /// Sits, and is not getting out.
+    fn sitting(&mut self, ped: Entity) -> bool;
+    /// Pulls someone out of a vehicle, or (`seated`) is on the way to its wheel.
+    fn pulls(&mut self, ped: Entity, seated: bool) -> bool;
+    /// `TASK_LEAVE_VEHICLE` with its flags ([`crate::ride`]).
+    fn leave(&mut self, ped: Entity, vehicle: Entity, how: i32);
+    /// The ped does not slide over to an empty wheel.
+    fn no_shuffle(&mut self, ped: Entity, on: bool);
+    /// Nobody else gets to this wheel; `None`: anyone again.
+    fn only_driver(&mut self, vehicle: Entity, ped: Option<Entity>);
+    /// The button of one of the game's actions went down.
+    fn pressed(&mut self, action: u32) -> bool;
     /// `START_PLAYER_TELEPORT` of the local player.
     fn player_teleport(&mut self, pos: [f32; 3], heading: f32);
     /// Max wanted level 0 and the current level cleared.
@@ -586,9 +829,33 @@ pub trait Game {
     fn has_weapon(&mut self, ped: Entity, weapon: u32) -> bool;
     /// Asks the game to give a weapon, with rounds or (0) as one that takes none.
     fn give_weapon(&mut self, ped: Entity, weapon: u32, rounds: u32);
+    /// Puts a weapon the ped has in its hand, at once.
+    fn hold_weapon(&mut self, _ped: Entity, _weapon: u32) {}
+    /// Puts it away and takes it from the ped.
+    fn take_weapon(&mut self, _ped: Entity, _weapon: u32) {}
+    /// Whether the game has such a weapon.
+    fn is_weapon(&mut self, _weapon: u32) -> bool {
+        false
+    }
+    /// The player aims.
+    fn aims(&mut self) -> bool {
+        false
+    }
     /// The rounds the ped has for a weapon of theirs, and the most; `None`: it takes none.
     fn rounds(&mut self, ped: Entity, weapon: u32) -> Option<(i32, i32)>;
     fn raise_rounds(&mut self, ped: Entity, weapon: u32, to: i32);
+    /// The thing its rounds are counted as.
+    fn ammo_kind(&mut self, _ped: Entity, _weapon: u32) -> Option<u32> {
+        None
+    }
+    /// What the player's inventory holds ([`Pockets`]); `None`: it cannot be read now.
+    fn belongings(&mut self) -> Option<Bag> {
+        None
+    }
+    /// Asks for `n` of a counted thing in it; the game does it some frames later.
+    fn set_stack(&mut self, _item: u32, _slot: u32, _n: u32) -> bool {
+        false
+    }
     /// Health up by `part` of the most the ped may have.
     fn heal(&mut self, ped: Entity, part: f32);
     fn repair(&mut self, vehicle: Entity);
@@ -599,6 +866,45 @@ pub trait Game {
     fn unmark(&mut self, mark: i32);
     /// On the frame of a shot.
     fn shooting(&mut self, ped: Entity) -> bool;
+    /// A weapon that fires bullets: neither thrown nor swung, no launcher.
+    fn is_gun(&mut self, _weapon: u32) -> bool {
+        false
+    }
+    /// In the middle of a blow, a grip or what follows one.
+    fn strikes(&mut self, _ped: Entity) -> bool {
+        false
+    }
+    /// The health the entity has and the most it may; `None`: it cannot be read.
+    fn health_of(&mut self, _e: Entity) -> Option<(i32, i32)> {
+        None
+    }
+    /// 0: it dies, killed by `by`.
+    fn set_health(&mut self, _e: Entity, _health: i32, _by: Option<Entity>) {}
+    /// A passive ped the player may fight, and who takes harm from the player alone.
+    fn make_fair(&mut self, _ped: Entity) {}
+    /// What armour the ped wears still takes.
+    fn armour(&mut self, _ped: Entity) -> f32 {
+        0.0
+    }
+    /// Hurt as by someone's weapon, with the game's own reaction; the game never kills so.
+    fn hurt(&mut self, _ped: Entity, _damage: i32, _by: Option<Entity>, _weapon: u32) {}
+    /// Whether the game holds that `by` hurt it, and that forgotten. Only asked after it lost
+    /// health: the game has nothing to read before.
+    fn hurt_by(&mut self, _e: Entity, _by: Entity) -> bool {
+        false
+    }
+    fn forget_hurt(&mut self, _e: Entity) {}
+    /// The copies' group cannot hurt the ped, or can again.
+    fn shield(&mut self, _ped: Entity, _on: bool) {}
+    /// Where the camera is, and which way it looks (radians).
+    fn view(&mut self) -> Option<([f32; 3], [f32; 3])> {
+        None
+    }
+    /// A shot of `by` as one sees and hears it, without damage.
+    fn show_shot(&mut self, _by: Entity, _from: [f32; 3], _to: [f32; 3], _weapon: u32) {}
+    /// On the ground for so long, and up again.
+    fn knock_down(&mut self, _ped: Entity, _ms: u32) {}
+    fn get_up(&mut self, _ped: Entity) {}
     /// `None`: it cannot be read.
     fn ways_of(&mut self, ped: Entity) -> Option<Ways>;
     /// `personality`: with that too, on a ped that is not the player's yet.
@@ -643,9 +949,19 @@ pub trait Game {
     fn show_body(&mut self, ped: Entity);
     /// Hidden: invisible, no collision, frozen, invincible, without reactions; or all that undone.
     fn hide_body(&mut self, ped: Entity, hide: bool);
+    /// Nothing hurts it and its health is full; or it can be hurt again.
+    fn spare(&mut self, _ped: Entity, _on: bool) {}
     /// Invincible, no ragdoll, no reactions, a mission entity, visible.
     fn make_passive(&mut self, ped: Entity);
     fn delete_ped(&mut self, ped: Entity);
+    /// The ped's skeleton ([`crate::pose::title`]).
+    fn skeleton(&mut self, _ped: Entity) -> Option<usize> {
+        None
+    }
+    /// Puts a ped a little further without stopping what it does; false: it cannot be.
+    fn nudge(&mut self, _ped: Entity, _to: [f32; 3]) -> bool {
+        false
+    }
     /// What the ped is drawn with; `None` while that cannot be read ([`Clothes`], as the five
     /// after it).
     fn drawn(&mut self, ped: Entity) -> Option<Vec<Drawn>>;
@@ -691,6 +1007,44 @@ pub trait Game {
     /// `RENDER_SCRIPT_CAMS(false, false, 0, true, false, 0)`: the game camera back after a story
     /// script was ended mid-cutscene.
     fn script_cams_off(&mut self);
+
+    // What a home is made of ([`crate::house`]).
+
+    /// Asks for a model whether the game says it has it or not; `true` once it is loaded.
+    fn load_model(&mut self, _model: u64) -> bool {
+        false
+    }
+    /// It is no longer asked for: the game may let it go once nothing uses it.
+    fn free_model(&mut self, _model: u64) {}
+    /// The lowest and highest corner of a model from its origin; `None`: not known.
+    fn model_size(&mut self, _model: u64) -> Option<([f32; 3], [f32; 3])> {
+        None
+    }
+    /// Starts the creation of an object: a ticket for [`Game::poll_ped`].
+    fn start_object(&mut self, _model: u64, _pos: [f32; 3]) -> Option<u32> {
+        None
+    }
+    /// Its origin exactly there, turned to the left by degrees, held still.
+    fn place_object(&mut self, _object: Entity, _pos: [f32; 3], _turn: f32, _solid: bool) {}
+    /// Seen or not, for one already in its place.
+    fn show_object(&mut self, _object: Entity, _seen: bool) {}
+    /// Elsewhere for this frame, held as it is: [`Game::place_object`] once it is where it stays.
+    fn move_object(&mut self, _object: Entity, _pos: [f32; 3]) {}
+    /// From 0, nothing of it, to 255.
+    fn fade_object(&mut self, _object: Entity, _alpha: u8) {}
+    fn delete_object(&mut self, _object: Entity) {}
+    /// A light for this frame.
+    fn light(&mut self, _pos: [f32; 3], _colour: [u8; 3], _reach: f32, _power: f32) {}
+    /// The hour and the minute of this player's game.
+    fn clock(&mut self) -> Option<(i32, i32)> {
+        None
+    }
+    fn set_clock(&mut self, _hour: i32, _minute: i32) {}
+    /// The clock stands still, or goes on.
+    fn hold_clock(&mut self, _on: bool) {}
+    /// As in a room of the game's without windows: no sun, no moon, no wind, and a clear sky that
+    /// stays; or all of it as the game has it again.
+    fn indoors(&mut self, _on: bool) {}
 }
 
 /// What a ped is made in.
@@ -724,12 +1078,14 @@ pub struct GameNatives {
     title: Title,
     clothes: Clothes,
     wallet: Wallet,
+    pockets: Pockets,
     tailor: Tailor,
     shapes: Shapes,
     manners: Manners,
     solo: Solo,
     crowd: Crowd,
     faces: Faces,
+    bodies: Bodies,
     /// Commands that are not bound, logged once each.
     warned: HashMap<u64, ()>,
     camera: Option<Camera>,
@@ -742,14 +1098,16 @@ impl GameNatives {
         title: Title,
         clothes: Clothes,
         wallet: Wallet,
+        pockets: Pockets,
         tailor: Tailor,
         shapes: Shapes,
         manners: Manners,
         solo: Solo,
         crowd: Crowd,
+        bodies: Bodies,
         camera: Option<Camera>,
     ) -> Self {
-        GameNatives { n, title, clothes, wallet, tailor, shapes, manners, solo, crowd, faces: Faces::default(), warned: HashMap::new(), camera }
+        GameNatives { n, title, clothes, wallet, pockets, tailor, shapes, manners, solo, crowd, faces: Faces::default(), bodies, warned: HashMap::new(), camera }
     }
 
     pub fn faults_spent(&self) -> bool {
@@ -975,6 +1333,123 @@ impl Game for GameNatives {
         let _ = self.call(&id::SET_VEHICLE_ENGINE_ON, &e2(vehicle, &[1, 1, 0]));
     }
 
+    fn condition(&mut self, v: Entity, open: u8, me: Option<Entity>) -> Option<Condition> {
+        use seventh_proto::condition::*;
+        /// The lights by the hash of their name.
+        const LIGHTS: [(u64, u16); 5] = [
+            (0xC6A2_C4F2, C_LIGHTS),
+            (0xE3A0_BAC9, C_HIGH_BEAMS),
+            (0xE91D_4563, C_LEFT),
+            (0xF9C8_D7FC, C_RIGHT),
+            (0x4549_7C0D, C_LEFT | C_RIGHT),
+        ];
+        // Of an open door, and of one that shuts.
+        const AJAR: (f32, f32) = (0.3, 0.1);
+        let f = |r: [u64; 4]| f32::from_bits(r[0] as u32);
+        let mut c = Condition { body: health(self.call(&id::GET_VEHICLE_BODY_HEALTH, &v).map(f)?), ..Condition::default() };
+        c.engine = self.call(&id::GET_VEHICLE_ENGINE_HEALTH, &v).map_or(WHOLE, |r| health(f(r)));
+        for i in 0..PARTS {
+            let (bit, part) = (1u8 << i, i as u64);
+            let at = self.call(&id::GET_VEHICLE_DOOR_ANGLE_RATIO, &e2(v, &[part])).map_or(0.0, f);
+            c.open |= bit * (at > if open & bit != 0 { AJAR.1 } else { AJAR.0 }) as u8;
+            c.doors_off |= bit * self.bool(&id::IS_VEHICLE_DOOR_BROKEN, &e2(v, &[part])).unwrap_or(false) as u8;
+            c.tyres |= bit * self.bool(&id::IS_VEHICLE_TYRE_BURST, &e2(v, &[part, 0])).unwrap_or(false) as u8;
+            c.windows |= bit * !self.bool(&id::IS_VEHICLE_WINDOW_INTACT, &e2(v, &[part])).unwrap_or(true) as u8;
+        }
+        for (light, flag) in LIGHTS {
+            if self.bool(&id::GET_LIGHTS_STATE, &e2(v, &[light])).unwrap_or(false) {
+                c.flags |= flag;
+            }
+        }
+        for (what, flag) in [
+            (&id::IS_VEHICLE_SIREN_ON, C_SIREN),
+            (&id::GET_IS_VEHICLE_ENGINE_RUNNING, C_ENGINE),
+            (&id::IS_ENTITY_ON_FIRE, C_FIRE),
+        ] {
+            if self.bool(what, &v).unwrap_or(false) {
+                c.flags |= flag;
+            }
+        }
+        if c.is(C_SIREN) && self.bool(&id::IS_VEHICLE_SIREN_AUDIO_ON, &v).unwrap_or(false) {
+            c.flags |= C_SIREN_HEARD;
+        }
+        if self.is_dead(v) {
+            c.flags |= C_WRECK;
+        }
+        if matches!(self.call(&id::GET_CONVERTIBLE_ROOF_STATE, &v), Some([1 | 2, ..])) {
+            c.flags |= C_ROOF_DOWN;
+        }
+        if let Some(me) = me {
+            if self.bool(&id::IS_PED_PRESSING_HORN, &me).unwrap_or(false) {
+                c.flags |= C_HORN;
+            }
+            let dirt = self.call(&id::GET_VEHICLE_DIRT_LEVEL, &v).map_or(0.0, f);
+            c.dirt = (dirt.clamp(0.0, 1.0) * DIRT_STEPS as f32).round() as u8;
+        }
+        Some(c)
+    }
+
+    fn change(&mut self, v: Entity, what: Change) {
+        use seventh_proto::condition::*;
+        /// Long enough for any, and it ends by itself should the word to stop not come.
+        const HORN_MS: u64 = 20_000;
+        let part = |i: u8, rest: &[u64]| e2(v, &[&[i as u64], rest].concat());
+        let steps = |x: u8, of: u8| f32_cell(x as f32 / of as f32);
+        // The game breaks nothing on what cannot be hurt, and a copy cannot.
+        let frail = matches!(what, Change::Tyre(_) | Change::Window { glass: true, .. } | Change::Blow { .. });
+        if frail {
+            let _ = self.call(&id::SET_ENTITY_INVINCIBLE, &e2(v, &[0]));
+        }
+        let _ = match what {
+            Change::Repair => self.call(&id::SET_VEHICLE_FIXED, &v),
+            Change::Body(h) => self.call(&id::SET_VEHICLE_BODY_HEALTH, &e2(v, &[steps(h, WHOLE)])),
+            Change::EngineHealth(h) => self.call(&id::SET_VEHICLE_ENGINE_HEALTH, &e2(v, &[steps(h, WHOLE)])),
+            Change::DoorOff { door, fall } => self.call(&id::SET_VEHICLE_DOOR_BROKEN, &part(door, &[!fall as u64])),
+            Change::Door { door, open: true } => self.call(&id::SET_VEHICLE_DOOR_OPEN, &part(door, &[0, 0])),
+            Change::Door { door, open: false } => self.call(&id::SET_VEHICLE_DOOR_SHUT, &part(door, &[0])),
+            Change::Tyre(i) => self.call(&id::SET_VEHICLE_TYRE_BURST, &part(i, &[0, f32_cell(1000.0)])),
+            Change::Window { window, glass: true } => self.call(&id::SMASH_VEHICLE_WINDOW, &part(window, &[])),
+            Change::Window { window, glass: false } => self.call(&id::REMOVE_VEHICLE_WINDOW, &part(window, &[])),
+            Change::Lights(on) => self.call(&id::SET_VEHICLE_LIGHTS, &e2(v, &[1 + on as u64])),
+            Change::HighBeams(on) => self.call(&id::SET_VEHICLE_FULLBEAM, &e2(v, &[on as u64])),
+            Change::Indicators(which) => {
+                let both = which == C_LEFT | C_RIGHT;
+                let _ = self.call(&id::SET_VEHICLE_HAZARD_LIGHTS, &e2(v, &[both as u64]));
+                if !both {
+                    // Turning one on puts the other out: the one that stays on comes last.
+                    let left = which == C_LEFT;
+                    let _ = self.call(&id::SET_VEHICLE_INDICATOR_LIGHTS, &e2(v, &[!left as u64, 0]));
+                    let _ = self.call(&id::SET_VEHICLE_INDICATOR_LIGHTS, &e2(v, &[left as u64, (which != 0) as u64]));
+                }
+                None
+            }
+            Change::Siren { on, heard } => {
+                let _ = self.call(&id::SET_VEHICLE_HAS_MUTED_SIRENS, &e2(v, &[(on && !heard) as u64]));
+                let _ = self.call(&id::SET_SIREN_WITH_NO_DRIVER, &e2(v, &[heard as u64]));
+                self.call(&id::SET_EMERGENCY_VEHICLE_SIREN_STATE, &e2(v, &[on as u64, 0, 0]))
+            }
+            Change::Engine(on) => self.call(&id::SET_VEHICLE_ENGINE_ON, &e2(v, &[on as u64, 1, 0])),
+            Change::Roof { down: true, at_once } => self.call(&id::LOWER_CONVERTIBLE_ROOF, &e2(v, &[at_once as u64])),
+            Change::Roof { down: false, at_once } => self.call(&id::RAISE_CONVERTIBLE_ROOF, &e2(v, &[at_once as u64])),
+            Change::Fire(true) => self.call(&id::START_ENTITY_FIRE, &e2(v, &[f32_cell(1.0), -1i32 as u32 as u64, 0])),
+            Change::Fire(false) => self.call(&id::STOP_ENTITY_FIRE, &e2(v, &[0, 0])),
+            Change::Blow { quiet } => self.call(&id::EXPLODE_VEHICLE, &e2(v, &[!quiet as u64, quiet as u64, 0, 0])),
+            Change::Dirt(d) => self.call(&id::SET_VEHICLE_DIRT_LEVEL, &e2(v, &[steps(d, DIRT_STEPS)])),
+            Change::Horn(true) => self.call(&id::PLAY_VEHICLE_HORN_FOR_DURATION, &e2(v, &[HORN_MS])),
+            Change::Horn(false) => self.call(&id::STOP_VEHICLE_HORN, &v),
+        };
+        if frail && !matches!(what, Change::Blow { .. }) {
+            let _ = self.call(&id::SET_ENTITY_INVINCIBLE, &e2(v, &[1]));
+        }
+    }
+
+    fn free_lights(&mut self, v: Entity) {
+        let _ = self.call(&id::SET_VEHICLE_LIGHTS, &e2(v, &[0]));
+        let _ = self.call(&id::SET_SIREN_WITH_NO_DRIVER, &e2(v, &[0]));
+        let _ = self.call(&id::SET_VEHICLE_HAS_MUTED_SIRENS, &e2(v, &[0]));
+        let _ = self.call(&id::STOP_VEHICLE_HORN, &v);
+    }
+
     fn on_wheels(&mut self, vehicle: Entity) -> bool {
         self.bool(&id::IS_VEHICLE_ON_ALL_WHEELS, &vehicle).unwrap_or(true)
     }
@@ -1009,10 +1484,41 @@ impl Game for GameNatives {
         let _ = self.call(&id::TASK_LEAVE_ANY_VEHICLE, &e2(ped, &[0, 0]));
     }
 
-    fn getting_in(&mut self, ped: Entity) -> Option<(Entity, i32)> {
-        let vehicle = self.call(&id::GET_VEHICLE_PED_IS_ENTERING, &e2(ped, &[0])).and_then(Self::entity_of)?;
+    fn boarding(&mut self, ped: Entity) -> Option<(Option<Entity>, i32)> {
+        self.bool(&id::IS_PED_GETTING_INTO_A_VEHICLE, &ped).filter(|b| *b)?;
         let seat = self.call(&id::GET_SEAT_PED_IS_TRYING_TO_ENTER, &ped)?[0] as i32;
-        Some((vehicle, seat))
+        let vehicle = self.call(&id::GET_VEHICLE_PED_IS_ENTERING, &e2(ped, &[0])).and_then(Self::entity_of);
+        (-1..=15).contains(&seat).then_some((vehicle, seat))
+    }
+
+    fn sitting(&mut self, ped: Entity) -> bool {
+        self.bool(&id::IS_PED_SITTING_IN_ANY_VEHICLE, &ped).unwrap_or(true)
+    }
+
+    fn pulls(&mut self, ped: Entity, seated: bool) -> bool {
+        /// Starts a moment before the driver is off the wheel.
+        const TO_THE_WHEEL: u64 = 161;
+        self.bool(&id::IS_PED_JACKING, &ped).unwrap_or(false)
+            || seated && self.bool(&id::GET_IS_TASK_ACTIVE, &e2(ped, &[TO_THE_WHEEL])).unwrap_or(false)
+    }
+
+    fn leave(&mut self, ped: Entity, vehicle: Entity, how: i32) {
+        let rest = [vehicle[0], vehicle[1], how as u32 as u64, 0, 0, 0, 0];
+        let _ = self.call(&id::TASK_LEAVE_VEHICLE, &e2(ped, &rest));
+    }
+
+    fn no_shuffle(&mut self, ped: Entity, on: bool) {
+        const NO_SHUFFLE: u64 = 184;
+        let _ = self.call(&id::SET_PED_CONFIG_FLAG, &e2(ped, &[NO_SHUFFLE, bool_cell(on)]));
+    }
+
+    fn only_driver(&mut self, vehicle: Entity, ped: Option<Entity>) {
+        let p = ped.unwrap_or_default();
+        let _ = self.call(&id::SET_VEHICLE_EXCLUSIVE_DRIVER, &e2(vehicle, &[p[0], p[1], 0]));
+    }
+
+    fn pressed(&mut self, action: u32) -> bool {
+        self.bool(&id::IS_CONTROL_JUST_PRESSED, &[0, action as u64]).unwrap_or(false)
     }
 
     fn player_teleport(&mut self, pos: [f32; 3], heading: f32) {
@@ -1111,6 +1617,39 @@ impl Game for GameNatives {
         let _ = self.call(&id::GIVE_WEAPON_TO_PED, &e2(ped, &[0, 0, weapon as u64, ammo, 0, 0, 0, RESULT]));
     }
 
+    fn hold_weapon(&mut self, ped: Entity, weapon: u32) {
+        let _ = self.call(&id::SET_CURRENT_PED_WEAPON, &e2(ped, &[weapon as u64, 1, 0, 0, 0, 0]));
+    }
+
+    fn take_weapon(&mut self, ped: Entity, weapon: u32) {
+        // Which thing of theirs it is, by the place it is carried at: the hand first.
+        let find = |s: &mut Self| {
+            (0..CARRIED_AT).find(|&at| {
+                let mut is = [0u64; 4];
+                let held = s.bool(&id::GET_CURRENT_PED_WEAPON, &e2(ped, &[is.as_mut_ptr() as u64, at, 0]));
+                // SAFETY: written by the command just called, through the address it was given.
+                held == Some(true) && unsafe { std::ptr::read_volatile(is.as_ptr()) } as u32 == weapon
+            })
+        };
+        let Some(at) = find(self) else { return self.hold_weapon(ped, UNARMED) };
+        // Two words are written; room for more costs nothing.
+        let mut thing = [0u64; 8];
+        let to = thing.as_mut_ptr() as u64;
+        let known = self.bool(&id::GET_PED_WEAPON_GUID, &e2(ped, &[to, at, 0])) == Some(true);
+        self.hold_weapon(ped, UNARMED);
+        if known {
+            let _ = self.call(&id::REMOVE_WEAPON_BY_GUID, &e2(ped, &[to, 0]));
+        }
+    }
+
+    fn is_weapon(&mut self, weapon: u32) -> bool {
+        self.call(&id::GET_WEAPONTYPE_GROUP, &[weapon as u64]).is_some_and(|r| r[0] as u32 != 0)
+    }
+
+    fn aims(&mut self) -> bool {
+        self.bool(&id::IS_PLAYER_FREE_AIMING, &[0]).unwrap_or(false)
+    }
+
     fn rounds(&mut self, ped: Entity, weapon: u32) -> Option<(i32, i32)> {
         let ammo = self.call(&id::GET_PED_AMMO_TYPE, &e2(ped, &[weapon as u64]))?[0] as u32;
         if ammo == 0 {
@@ -1131,6 +1670,18 @@ impl Game for GameNatives {
         if ammo != 0 {
             let _ = self.call(&id::SET_PED_AMMO, &e2(ped, &[ammo as u64, to as u32 as u64, 0]));
         }
+    }
+
+    fn ammo_kind(&mut self, ped: Entity, weapon: u32) -> Option<u32> {
+        self.call(&id::GET_PED_AMMO_TYPE, &e2(ped, &[weapon as u64])).map(|r| r[0] as u32).filter(|&a| a != 0)
+    }
+
+    fn belongings(&mut self) -> Option<Bag> {
+        self.pockets.read()
+    }
+
+    fn set_stack(&mut self, item: u32, slot: u32, n: u32) -> bool {
+        self.pockets.set(item, slot, n)
     }
 
     fn heal(&mut self, ped: Entity, part: f32) {
@@ -1186,6 +1737,79 @@ impl Game for GameNatives {
 
     fn shooting(&mut self, ped: Entity) -> bool {
         self.bool(&id::IS_PED_SHOOTING, &ped).unwrap_or(false)
+    }
+
+    fn is_gun(&mut self, weapon: u32) -> bool {
+        // FasterMP's list of the groups that fire bullets; others fired as bullets end the game.
+        const GUNS: [u32; 7] = [0x18D5_FA97, 0xBE5B_8969, 0xC6E9_A5C5, 0x451B_04BC, 0x39D5_C192, 0x3343_1399, 0xB7BB_D827];
+        self.call(&id::GET_WEAPONTYPE_GROUP, &[weapon as u64]).is_some_and(|r| GUNS.contains(&(r[0] as u32)))
+    }
+
+    fn strikes(&mut self, ped: Entity) -> bool {
+        self.bool(&id::IS_PED_PERFORMING_MELEE_ACTION, &e2(ped, &[u32::MAX as u64, 0])).unwrap_or(false)
+    }
+
+    fn health_of(&mut self, e: Entity) -> Option<(i32, i32)> {
+        let health = self.call(&id::GET_ENTITY_HEALTH, &e)?[0] as i32;
+        Some((health, self.call(&id::GET_ENTITY_MAX_HEALTH, &e)?[0] as i32))
+    }
+
+    fn set_health(&mut self, e: Entity, health: i32, by: Option<Entity>) {
+        let by = by.unwrap_or_default();
+        let _ = self.call(&id::SET_ENTITY_HEALTH, &e2(e, &[health.max(0) as u64, by[0], by[1], 0, 0]));
+    }
+
+    fn make_fair(&mut self, ped: Entity) {
+        // Friendly to the player's own, whom the game's aim and blows pass by.
+        const COMPANION: u64 = 193;
+        let _ = self.call(&id::SET_PED_CONFIG_FLAG, &e2(ped, &[COMPANION, 0]));
+        let _ = self.call(&id::SET_PED_RELATIONSHIP_GROUP_HASH, &e2(ped, &[COPIES as u64]));
+        let _ = self.call(&id::SET_ENTITY_ONLY_DAMAGED_BY_PLAYER, &e2(ped, &[1]));
+        let _ = self.call(&id::SET_ENTITY_CAN_BE_DAMAGED, &e2(ped, &[1]));
+        let _ = self.call(&id::SET_ENTITY_INVINCIBLE, &e2(ped, &[0]));
+    }
+
+    fn armour(&mut self, ped: Entity) -> f32 {
+        let is = self.call(&id::GET_PED_TOTAL_ARMOUR, &ped).map_or(0.0, |r| f32::from_bits(r[0] as u32));
+        if is.is_finite() { is.max(0.0) } else { 0.0 }
+    }
+
+    fn hurt(&mut self, ped: Entity, damage: i32, by: Option<Entity>, weapon: u32) {
+        let by = by.unwrap_or_default();
+        const NO_BONE: u64 = u32::MAX as u64;
+        let _ = self.call(&id::APPLY_DAMAGE_TO_PED, &e2(ped, &[damage.max(0) as u64, NO_BONE, by[0], by[1], 0, weapon as u64]));
+    }
+
+    fn hurt_by(&mut self, e: Entity, by: Entity) -> bool {
+        self.bool(&id::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY, &e2(e, &[by[0], by[1], 1, 1])).unwrap_or(false)
+    }
+
+    fn forget_hurt(&mut self, e: Entity) {
+        let _ = self.call(&id::CLEAR_ENTITY_LAST_DAMAGE_ENTITY, &e);
+    }
+
+    fn shield(&mut self, ped: Entity, on: bool) {
+        let _ = self.call(&id::SET_ENTITY_CAN_BE_DAMAGED_BY_RELATIONSHIP_GROUP, &e2(ped, &[bool_cell(!on), COPIES as u64]));
+    }
+
+    fn view(&mut self) -> Option<([f32; 3], [f32; 3])> {
+        let at = vector_from(&self.call(&id::GET_FINAL_RENDERED_CAM_COORD, &[])?);
+        Some((at, vector_from(&self.call(&id::GET_FINAL_RENDERED_CAM_ROT, &[2])?)))
+    }
+
+    fn show_shot(&mut self, by: Entity, from: [f32; 3], to: [f32; 3], weapon: u32) {
+        let (a, b) = (vector_cells(from), vector_cells(to));
+        let args = [a[0], a[1], b[0], b[1], 0, 1, weapon as u64, by[0], by[1], 1, f32_cell(-1.0), 0];
+        let _ = self.call(&id::SHOOT_SINGLE_BULLET_BETWEEN_COORDS, &args);
+    }
+
+    fn knock_down(&mut self, ped: Entity, ms: u32) {
+        let _ = self.call(&id::TASK_KNOCKED_OUT, &e2(ped, &[ms as u64, 0]));
+    }
+
+    fn get_up(&mut self, ped: Entity) {
+        let _ = self.call(&id::TASK_KNOCKED_OUT_SET_DURATION, &e2(ped, &[0]));
+        let _ = self.call(&id::CLEAR_PED_TASKS, &e2(ped, &[0, 0]));
     }
 
     fn ways_of(&mut self, ped: Entity) -> Option<Ways> {
@@ -1400,6 +2024,16 @@ impl Game for GameNatives {
         let _ = self.call(&id::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, &e2(ped, &[on]));
     }
 
+    fn spare(&mut self, ped: Entity, on: bool) {
+        let _ = self.call(&id::SET_ENTITY_CAN_BE_DAMAGED, &e2(ped, &[!on as u64]));
+        if let (true, Some((health, most))) = (on, self.health_of(ped))
+            && health > 0
+            && health < most
+        {
+            self.set_health(ped, most, None);
+        }
+    }
+
     fn make_passive(&mut self, ped: Entity) {
         let _ = self.call(&id::SET_ENTITY_AS_MISSION_ENTITY, &e2(ped, &[1, 1]));
         let _ = self.call(&id::SET_ENTITY_INVINCIBLE, &e2(ped, &[1]));
@@ -1408,6 +2042,14 @@ impl Game for GameNatives {
         let _ = self.call(&id::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT, &e2(ped, &[0]));
         let _ = self.call(&id::SET_ENTITY_VISIBLE, &e2(ped, &[1]));
         let _ = self.call(&id::SET_ENTITY_ALPHA, &e2(ped, &[255, 0]));
+    }
+
+    fn skeleton(&mut self, ped: Entity) -> Option<usize> {
+        self.bodies.skeleton(ped)
+    }
+
+    fn nudge(&mut self, ped: Entity, to: [f32; 3]) -> bool {
+        self.bodies.nudge(ped, to)
     }
 
     fn delete_ped(&mut self, ped: Entity) {
@@ -1561,6 +2203,104 @@ impl Game for GameNatives {
             self.film(None);
         }
     }
+
+    fn load_model(&mut self, model: u64) -> bool {
+        let _ = self.call(&id::REQUEST_MODEL, &[model, 0]);
+        self.bool(&id::HAS_MODEL_LOADED, &[model]).unwrap_or(false)
+    }
+
+    fn free_model(&mut self, model: u64) {
+        let _ = self.call(&id::SET_MODEL_AS_NO_LONGER_NEEDED, &[model]);
+    }
+
+    fn model_size(&mut self, model: u64) -> Option<([f32; 3], [f32; 3])> {
+        if !self.model_valid(model) {
+            return None;
+        }
+        // Room for a vector however the command writes one.
+        let (mut low, mut high) = ([f32::NAN; 8], [f32::NAN; 8]);
+        self.call(&id::GET_MODEL_DIMENSIONS, &[model, low.as_mut_ptr() as u64, high.as_mut_ptr() as u64])?;
+        let (low, high) = ([low[0], low[1], low[2]], [high[0], high[1], high[2]]);
+        (0..3).all(|a| low[a].is_finite() && high[a].is_finite() && low[a] <= high[a] && high[a] - low[a] < 1_000.0).then_some((low, high))
+            .filter(|(low, high)| low != high)
+    }
+
+    fn start_object(&mut self, model: u64, pos: [f32; 3]) -> Option<u32> {
+        let Some(token) = self.title.token_of(OBJECT_TASK_TYPE) else {
+            if self.warned.insert(OBJECT_TASK_TYPE, ()).is_none() {
+                tracing::warn!("online: no create-object task type in the calling script's program: no object can be made");
+            }
+            return None;
+        };
+        let v = vector_cells(pos);
+        let r = self.call(&id::CREATE_OBJECT, &[model, v[0], v[1], 0, 0, 0, 0, 0, 0, 0, token])?;
+        self.title.hold_task(r[0])
+    }
+
+    fn place_object(&mut self, object: Entity, pos: [f32; 3], turn: f32, solid: bool) {
+        let _ = self.call(&id::SET_ENTITY_AS_MISSION_ENTITY, &e2(object, &[1, 1]));
+        self.freeze(object, false);
+        self.set_coords_no_offset(object, pos);
+        self.set_rotation(object, [0.0, 0.0, turn.to_radians()]);
+        let _ = self.call(&id::SET_ENTITY_VISIBLE, &e2(object, &[1]));
+        let _ = self.call(&id::SET_ENTITY_COLLISION, &e2(object, &[solid as u64, solid as u64, 0]));
+        self.freeze(object, true);
+    }
+
+    fn show_object(&mut self, object: Entity, seen: bool) {
+        let _ = self.call(&id::SET_ENTITY_VISIBLE, &e2(object, &[seen as u64]));
+    }
+
+    fn move_object(&mut self, object: Entity, pos: [f32; 3]) {
+        self.set_coords_no_offset(object, pos);
+    }
+
+    fn fade_object(&mut self, object: Entity, alpha: u8) {
+        let _ = self.call(&id::SET_ENTITY_ALPHA, &e2(object, &[u64::from(alpha), 0]));
+    }
+
+    fn clock(&mut self) -> Option<(i32, i32)> {
+        let hour = self.call(&id::GET_CLOCK_HOURS, &[])?[0] as i32;
+        let minute = self.call(&id::GET_CLOCK_MINUTES, &[])?[0] as i32;
+        ((0..24).contains(&hour) && (0..60).contains(&minute)).then_some((hour, minute))
+    }
+
+    fn set_clock(&mut self, hour: i32, minute: i32) {
+        let _ = self.call(&id::SET_CLOCK_TIME, &[hour as u64, minute as u64, 0, 0]);
+    }
+
+    fn hold_clock(&mut self, on: bool) {
+        let _ = self.call(&id::PAUSE_CLOCK, &[u64::from(on), 0]);
+    }
+
+    fn indoors(&mut self, on: bool) {
+        crate::house::indoors(on);
+        // After FasterMP's `set_weather` (GPL-3.0), seen working in the game.
+        if on {
+            const CLEAR: u64 = 0x36A8_3D84;
+            let _ = self.call(&id::SET_WEATHER_TYPE, &[CLEAR, 1, 1, 1, 0, 0, 0]);
+            let _ = self.call(&id::SET_WEATHER_TYPE_FROZEN, &[1]);
+        } else {
+            let _ = self.call(&id::SET_WEATHER_TYPE_FROZEN, &[0]);
+            let _ = self.call(&id::CLEAR_OVERRIDE_WEATHER, &[]);
+            let _ = self.call(&id::CLEAR_WEATHER_TYPE_PERSIST, &[]);
+        }
+    }
+
+    fn delete_object(&mut self, object: Entity) {
+        if !self.entity_exists(object) {
+            return;
+        }
+        let _ = self.call(&id::SET_ENTITY_AS_MISSION_ENTITY, &e2(object, &[1, 1]));
+        let mut handle = object;
+        let _ = self.call(&id::DELETE_OBJECT, &[handle.as_mut_ptr() as u64]);
+    }
+
+    fn light(&mut self, pos: [f32; 3], colour: [u8; 3], reach: f32, power: f32) {
+        let v = vector_cells(pos);
+        let [r, g, b] = colour.map(u64::from);
+        let _ = self.call(&id::DRAW_LIGHT_WITH_RANGE, &[v[0], v[1], r, g, b, f32_cell(reach), f32_cell(power)]);
+    }
 }
 
 #[cfg(test)]
@@ -1578,7 +2318,7 @@ mod tests {
         assert_eq!(id::GET_IS_LOADING_SCREEN_ACTIVE.hash, larp_weather::game::id::GET_IS_LOADING_SCREEN_ACTIVE);
         assert_eq!(id::IS_SCREEN_FADED_OUT.hash, larp_weather::game::id::IS_SCREEN_FADED_OUT);
         assert_eq!(id::GET_GAME_TIMER.hash, larp_weather::game::id::GET_GAME_TIMER);
-        assert_eq!(ALL.len(), 134);
+        assert_eq!(ALL.len(), 208);
         assert_eq!(PHONE_ACTION, crate::clothes::joaat("input_", "phone"));
     }
 

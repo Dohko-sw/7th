@@ -229,7 +229,7 @@ impl Walker {
         if speed > 2.4 && behind > 0.6 {
             pace += 0.8 * (behind - 0.6);
         }
-        let blend = blend_for(pace.clamp(0.5 * speed, 7.2));
+        let blend = blend_for(pace.max(0.5 * speed).min(7.2));
         let setting_off = self.speed < 0.6 * speed;
         act.blend = Some(if setting_off && speed > 1.9 { 3.0 } else { blend });
 
@@ -306,6 +306,17 @@ impl Walker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn someone_off_a_motorcycle_at_speed_is_followed() {
+        // Faster than anyone runs: the pace has its limit, and this stopped the whole online mode.
+        let mut w = Walker::default();
+        let own = Own { pos: [0.0, 0.0, 10.0], heading: 0.0 };
+        for (i, v) in [5.0, 14.5, 30.0, 80.0].into_iter().enumerate() {
+            let pose = Pose { pos: [1.0, 0.0, 10.0], vel: [v, 0.0, 0.0], ..Pose::default() };
+            assert!(w.step(i as u64 * 16, own, &pose).blend.is_some_and(|b| b <= 3.0));
+        }
+    }
 
     /// A ped that takes the orders as the game's do: a while to get going, then at the pace held.
     struct Ped {

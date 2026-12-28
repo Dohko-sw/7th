@@ -1,6 +1,7 @@
 //! The online mode's files. The download of 7th is the story mode alone; the
 //! player turns the online mode on in its tab, and only then does the launcher
-//! fetch them: the engine that has the online client, and the phone's page.
+//! fetch them: the engine that has the online client, and its two pages, the
+//! phone's and the homes'.
 //!
 //! They come from this project's release of the installed version, checked
 //! against its `SHA256SUMS.txt` and put in place by the updater, with a way
@@ -22,7 +23,7 @@ use std::{
 
 const ENGINE: &str = "bin/7th.exe";
 const MANIFEST: &str = "bin/online.json";
-const PAGE: &str = "bin/phone";
+const PAGES: [&str; 2] = ["bin/phone", "bin/home"];
 /// The story engine, and the version it is of, while the online one is in its place.
 const ASIDE: &str = "story-engine";
 
@@ -112,7 +113,7 @@ fn keep_story(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Files of an earlier phone page that the new one does not have.
+/// Files of earlier pages that the new ones do not have.
 fn drop_old_page(root: &Path, keep: &[String]) {
     fn walk(root: &Path, dir: &Path, keep: &[String]) {
         for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -130,7 +131,7 @@ fn drop_old_page(root: &Path, keep: &[String]) {
             }
         }
     }
-    walk(root, &root.join(PAGE), keep);
+    PAGES.iter().for_each(|page| walk(root, &root.join(page), keep));
 }
 
 fn install(root: &Path, client: &dyn HttpClient, progress: Option<&Arc<Mutex<UpdateProgress>>>, cancel: &CancelToken) -> Result<()> {
@@ -161,7 +162,9 @@ fn remove(root: &Path) -> Result<()> {
         fs::rename(aside.join("7th.exe"), &engine).context("remise en place du moteur du mode histoire")?;
     }
     drop_old_page(root, &[]);
-    let _ = fs::remove_dir(root.join(PAGE));
+    for page in PAGES {
+        let _ = fs::remove_dir(root.join(page));
+    }
     fs::remove_file(root.join(MANIFEST))?;
     for file in ["7th.exe", "version.txt"] {
         let _ = fs::remove_file(aside.join(file));
@@ -197,7 +200,7 @@ pub enum Event {
 impl View {
     /// [`state`], worked out again only when a file it depends on has changed.
     pub fn state(&mut self, root: &Path) -> State {
-        let stamp: Stamp = [ENGINE, MANIFEST, "bin/version.json", "bin/phone/index.html"]
+        let stamp: Stamp = [ENGINE, MANIFEST, "bin/version.json", "bin/phone/index.html", "bin/home/index.html"]
             .iter()
             .map(|f| fs::metadata(root.join(f)).ok().and_then(|m| Some((m.len(), m.modified().ok()?))))
             .collect();
@@ -382,10 +385,11 @@ mod tests {
 
     /// The release's pack, as `tools/release/online_pack.py` makes it.
     fn published(version: &str, page: &str, sum_of: Option<&[u8]>) -> Fake {
-        let files = ["bin/phone/index.html".to_string(), format!("bin/phone/assets/{page}")];
+        let files = ["bin/phone/index.html".to_string(), format!("bin/phone/assets/{page}"), "bin/home/index.html".to_string(), format!("bin/home/assets/{page}")];
         let list = serde_json::json!({"version": version, "engine_sha256": format!("{:x}", Sha256::digest("online engine")), "files": files});
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        for (name, text) in [(ENGINE, "online engine"), (&files[0], "page"), (&files[1], "script"), (MANIFEST, &list.to_string())] {
+        let pages = files.iter().map(|f| (f.as_str(), "page"));
+        for (name, text) in [(ENGINE, "online engine"), (MANIFEST, &list.to_string())].into_iter().chain(pages) {
             zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
             zip.write_all(text.as_bytes()).unwrap();
         }
@@ -414,11 +418,13 @@ mod tests {
         assert_eq!(state(root), State::Stale);
         install(root, &published("0.9.7+5", "b.js", None), None, &CancelToken::default()).unwrap();
         assert_eq!(state(root), State::On);
-        assert!(root.join("bin/phone/assets/b.js").is_file() && !root.join("bin/phone/assets/a.js").exists());
+        for page in PAGES {
+            assert!(root.join(page).join("assets/b.js").is_file() && !root.join(page).join("assets/a.js").exists(), "{page}");
+        }
 
         remove(root).unwrap();
         assert_eq!((state(root), read(root, ENGINE).as_str()), (State::Off, "newer story engine"));
-        assert!(!root.join(PAGE).exists() && !root.join(ASIDE).exists());
+        assert!(PAGES.iter().all(|p| !root.join(p).exists()) && !root.join(ASIDE).exists());
         assert_eq!(read(root, "data/save.bin"), "save");
     }
 

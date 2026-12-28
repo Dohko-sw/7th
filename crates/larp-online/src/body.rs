@@ -107,6 +107,17 @@ impl Body {
         self.new_look = None;
     }
 
+    /// Another character comes in: another body, even for the same look, for what the last one owned
+    /// is on this one.
+    pub fn another(&mut self) {
+        if self.ours.is_some() {
+            self.before = self.ours.take();
+            (self.dresser, self.trying, self.new_look) = (None, None, None);
+            (self.next, self.tries) = (0, 0);
+            self.keeper.restart();
+        }
+    }
+
     /// The look the player gave the character while playing, once.
     pub fn take_new_look(&mut self) -> Option<Look> {
         self.new_look.take()

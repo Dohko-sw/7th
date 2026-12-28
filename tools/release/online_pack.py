@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Makes the archive of the online mode that the launcher installs on demand.
 
-    python -I tools/release/online_pack.py <version> <7th.exe with the online feature> <phone page> <output folder>
+    python -I tools/release/online_pack.py <version> <7th.exe with the online feature> <phone page> <homes' page> <output folder>
 
-The archive, `online-<version>-windows-x64.zip`, holds `bin/7th.exe`, `bin/phone/` and
-`bin/online.json`, the list `launcher/apps/seventh/src/pack.rs` reads. Its name must not start
+The archive, `online-<version>-windows-x64.zip`, holds `bin/7th.exe`, `bin/phone/`, `bin/home/`
+and `bin/online.json`, the list `launcher/apps/seventh/src/pack.rs` reads. Its name must not start
 with `7th-`: the updater of 0.9.6 would take it for the program.
 """
 
@@ -16,15 +16,17 @@ from pathlib import Path
 
 
 def main() -> None:
-    if len(sys.argv) != 5:
+    if len(sys.argv) != 6:
         sys.exit(__doc__)
-    version, engine, page, out = sys.argv[1], *map(Path, sys.argv[2:])
+    version, engine, phone, home, out = sys.argv[1], *map(Path, sys.argv[2:])
     data = engine.read_bytes()
     if b"online: armed" not in data and b"larp_online" not in data:
         sys.exit(f"{engine} is a story engine")
-    if not (page / "index.html").is_file():
-        sys.exit(f"{page} is not the phone's page")
-    files = {f"bin/phone/{p.relative_to(page).as_posix()}": p for p in sorted(page.rglob("*")) if p.is_file()}
+    files = {}
+    for name, page in (("phone", phone), ("home", home)):
+        if not (page / "index.html").is_file():
+            sys.exit(f"{page} is not the {name} page")
+        files |= {f"bin/{name}/{p.relative_to(page).as_posix()}": p for p in sorted(page.rglob("*")) if p.is_file()}
     listed = {"version": version, "engine_sha256": hashlib.sha256(data).hexdigest(), "files": list(files)}
     # `0.9.7+5` in the files is 0.9.7.5 to people.
     target = out / f"online-{version.replace('+', '.')}-windows-x64.zip"

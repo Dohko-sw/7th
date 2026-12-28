@@ -1,4 +1,4 @@
-# 7th 0.9.7.5
+# 7th 0.9.8
 
 7th permet de faire tourner sur PC (Windows 11, 64 bits) un titre Xbox Series
 que vous possédez déjà. Il apporte son propre launcher, un panneau de réglages
@@ -28,7 +28,8 @@ interface is in French. GPL-3.0. No game files are included.*
 | Touches | Réglables en jeu (F10) et dans la page Touches du launcher, gardées après un redémarrage, avec une copie locale | Vos touches ne se perdent plus |
 | Mises à jour | Le launcher signale chaque nouvelle version et ne l'installe qu'avec votre accord | Plus de zip à remplacer à la main |
 | En jeu | Panneau F10 et compteur F9 refaits, écran de préparation des shaders | Tout se règle sans quitter la partie |
-| Mode en ligne | Facultatif : un monde ouvert à plusieurs, avec personnages, niveaux, groupes, boutiques et téléphone | Le launcher installe ses fichiers seulement si vous l'activez |
+| Mode en ligne | Facultatif : un monde ouvert à plusieurs, avec personnages, niveaux, groupes, boutiques, logements et téléphone | Le launcher installe ses fichiers seulement si vous l'activez |
+| DLSS 5 | L'option Neural Rendering du launcher cherche le fichier signé par NVIDIA dans vos jeux installés et le copie | Pas de fichier à chercher vous-même. Il n'est pas fourni : sans jeu qui l'utilise, l'option reste indisponible |
 | Launcher | Presets, réglages expliqués en français, mods, logs et historique des réglages | Tout au même endroit |
 
 ### Ce qui est mesuré, et ce qui ne l'est pas
@@ -63,10 +64,23 @@ voit marcher et conduire les autres joueurs, et on peut monter à plusieurs dans
 un véhicule. Les joueurs proches partagent les mêmes passants et la même
 circulation ; `/pnj` dans le chat coupe ce partage s'il pose problème.
 
+**Nouveau dans la 0.9.8 :**
+
+- **Combats entre joueurs :** coups, tirs, chutes et mort se voient chez les
+  deux. Les explosions et les véhicules ne blessent pas encore un autre joueur.
+- **Mouvements :** les autres bougent comme sur leur écran, avec leur arme en
+  main, et avec moins de retard.
+- **Véhicules :** on monte à côté du conducteur sans lui prendre le volant.
+  Portières, vitres, dégâts et phares sont les mêmes pour tous.
+- **Affaires gardées :** armes, munitions et objets reviennent à la connexion.
+- **Logements :** devant une porte en vente, vous pouvez visiter ou acheter.
+  Vous pouvez ensuite donner un double des clés, et on peut sonner chez vous.
+  Les intérieurs sont dessinés et placés par les administrateurs du serveur.
+
 - **C'est une première version.** Tout n'est pas encore jouable, et le serveur
   peut s'arrêter pour une mise à jour.
-- **Tout le monde doit avoir la dernière version.** Le serveur refuse les
-  anciennes.
+- **Tout le monde doit avoir la dernière version.** Avec une ancienne, les
+  nouveautés manquent, ou le serveur refuse la connexion.
 - **Il faut la version 1.0.2.1 du jeu.**
 - **Les mods sont coupés en ligne.** Un contrôle anti-triche surveille les
   parties.
@@ -78,7 +92,7 @@ circulation ; `/pnj` dans le chat coupe ce partage s'il pose problème.
 ## Installation
 
 1. Sur la page [Releases](https://github.com/Dohko-sw/7th/releases),
-   téléchargez `7th-0.9.7.5-windows-x64.zip`.
+   téléchargez `7th-0.9.8-windows-x64.zip`.
 2. Dézippez-le dans un dossier à lui, par exemple `C:\Jeux\7th`. Évitez
    `Program Files` : le launcher écrit à côté de lui.
 3. Ouvrez `7th-launcher.exe`. Au premier lancement, il vous demande :
@@ -94,8 +108,8 @@ circulation ; `/pnj` dans le chat coupe ce partage s'il pose problème.
 Vos fichiers du jeu ne sont ni copiés ni modifiés, et la sauvegarde d'origine
 reste à sa place.
 
-Vous avez la 0.9.6 ou la 0.9.7 ? Le launcher vous propose la mise à jour. Depuis la 0.9.5,
-dézippez la 0.9.7.5 par-dessus : vos réglages et vos sauvegardes restent en place.
+Vous avez la 0.9.6 ou une version plus récente ? Le launcher vous propose la mise à jour. Depuis
+la 0.9.5, dézippez la 0.9.8 par-dessus : vos réglages et vos sauvegardes restent en place.
 
 Windows peut afficher « Windows a protégé votre ordinateur », car les
 exécutables ne sont pas signés. Vérifiez d'abord que votre téléchargement est
@@ -103,7 +117,7 @@ intact : dans PowerShell, cette commande doit donner la même valeur que
 `SHA256SUMS.txt`, publié avec la release.
 
 ```powershell
-Get-FileHash .\7th-0.9.7.5-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\7th-0.9.8-windows-x64.zip -Algorithm SHA256
 ```
 
 **Prérequis :** Windows 11 64 bits et une carte compatible DirectX 12 Ultimate.
@@ -123,7 +137,7 @@ améliorer 7th. L'envoi passe en HTTP, sans chiffrement.
 
 Le mode en ligne n'envoie rien tant que vous ne l'avez pas activé. Ensuite, le
 serveur garde votre identifiant, votre mot de passe sous forme de hachage, vos
-personnages et ce qu'ils possèdent, leur position, vos contacts, messages et
+personnages, ce qu'ils possèdent et leurs logements, leur position, vos contacts, messages et
 virements. Il voit votre adresse IP, comme tout serveur. Le compte passe par une
 connexion chiffrée, le jeu lui-même (position, actions, messages) non :
 choisissez un mot de passe que vous n'utilisez nulle part ailleurs. La photo de
@@ -150,7 +164,7 @@ Set-Location launcher; cargo build --release -p seventh-launcher
 
 donne `launcher\target\release\7th-launcher.exe`. L'adresse du serveur n'est pas
 dans les sources : sans elle, l'écran En ligne le dit. La page du téléphone se
-compile avec `phone/build.py`. Les bibliothèques tierces du
+compile avec `phone/build.py`, celle des logements avec `home/build.py`. Les bibliothèques tierces du
 dossier `bin\` (Agility SDK, DLSS, Streamline, XeSS, FidelityFX, DirectStorage,
 SDL3, runtime MSVC) viennent du paquet upstream et de leurs SDK respectifs,
 avec leurs licences dans `bin\legal\` et `bin\streamline\`.
@@ -168,6 +182,7 @@ test (voir [docs/benchmark.md](docs/benchmark.md), section tests).
 | `crates/larp-gpu`, `larp-hle`, `larp-core`, `larp-shader`, ... | le runtime |
 | `crates/larp-bench` | parcours, statistiques, fichiers et vues du benchmark |
 | `crates/larp-online`, `crates/seventh-proto`, `crates/larp-phone`, `phone/` | le client du mode en ligne, son protocole et son téléphone |
+| `crates/seventh-house`, `home/` | les logements : plans, éditeur et sa page |
 | `crates/larp-ingame-ui`, `crates/larp-ui` | l'interface en jeu et son rasteriseur |
 | `launcher/` | le launcher (egui) et sa bibliothèque |
 | `docs/` | conception, changements, variables, R&D |

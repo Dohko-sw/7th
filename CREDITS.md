@@ -2,7 +2,7 @@
 
 ## 7th: what this build is
 
-7th (0.9.7.5) is a fork of **Larp More Better 0.9.0 "Moonshot"** (upstream commit
+7th (0.9.8) is a fork of **Larp More Better 0.9.0 "Moonshot"** (upstream commit
 `033aa7c`, GPL-3.0-or-later), itself the chain of releases below. Every
 upstream credit stands; this section says only what 7th changed on top and
 what was gained, with the measurement behind each figure when there is one.
@@ -44,6 +44,14 @@ methods worked out by others, adapted here under GPL-3.0-or-later:
 - [Sky Phone](https://github.com/sky-systems/sky_phone) (GPL-3.0, Sky-Systems): the
   interface kit, fonts (Inter, OFL-1.1) and frame of the online phone, taken when its
   page is built (`phone/build.py`).
+- Pascal Editor (MIT, Copyright (c) Pascal Group Inc.): how the interior editor's walls meet,
+  cut each other and carry their openings and objects (`crates/seventh-house/src/edit`).
+- threejs-sims-house-builder (MIT, Copyright (c) Bassem Chagra): the interior editor's way of
+  working, its arrows on the walls and its catalogue below the picture.
+- [Kerosene](https://github.com/ACDevkit/Kerosene) (MIT, ACDevkit): the names of the game's objects
+  the interiors are furnished with (`crates/seventh-house/data/catalogue.txt`).
+- [Lucide](https://lucide.dev) (ISC): the line drawings of the homes' page (`home/`), whose font is
+  Inter (OFL-1.1).
 - FasterMP also for the calls that give a weapon, rounds and health and repair a
   vehicle (`shops.rs`; the filling of rounds after Kerosene, MIT), ViceLink for the
   weapons' names and the bank's script, and the Leonidapedia script listing for how
@@ -51,8 +59,35 @@ methods worked out by others, adapted here under GPL-3.0-or-later:
 - FasterMP also for how the cash machines of the streets are found (`machines.rs`; their
   models from Kerosene's object database, MIT), the game's marks on the ground (`circle.rs`) and the icons that stay
   on the map at every zoom (`atlas.rs`).
+- FasterMP also for the bones of the other players: which functions of the game they go
+  through, which of them an animation moves, how they are written and played on the sender's
+  clock (`crates/larp-online/src/pose`, `crates/seventh-proto/src/pose.rs`, after its
+  `mods/sixm/src/pose.rs`), and for the weapon in a copy's hand (`arms.rs`).
+- Fights between players (`crates/larp-online/src/fight`, `online/server/src/fights.rs`), all
+  modified: FasterMP (`mods/sixm/src/{combat,world,health_baseline}.rs`: a copy that can be fought,
+  hits read from its health, what the game leaves out of a hurt, the shots shown and with which
+  weapons), VI:MP (`client/{combat.h,combatsync.h}`: whose doing a hit is, one blow once, a copy
+  only the player hurts, the knockout, the guard against the copies' own harm). The server's
+  limits: Based on ReVIvedMP (https://revive.mp).
+- FasterMP also for the player's inventory: how it is laid out, how a count in it is changed or a
+  new thing booked, and the order in which belongings are given back
+  (`crates/larp-online/src/bag.rs` and `things.rs`, after `mods/sixm/src/items.rs` and `bank.rs`,
+  GPL-3.0), these after VISE and Kerosene (MIT); and that a mark in the inventory's wardrobe
+  draws nothing on a body (`marks.rs`).
+- The weapons' names (`crates/seventh-proto/src/weapons.tsv`): Menyoo DX12 (MIT, joeplenty),
+  through ReVIved.
+- FasterMP also for how the game counts a player out of its map and is told otherwise
+  (`house/shapes/bounds.rs`, from its `stock_world.rs`).
 - FasterMP also for how a robbery is told (`deeds.rs`) and the numbers of the
   player's own actions (`natives.rs`).
+- FasterMP also for shapes of our own in the game: a model under a key of ours filled with our
+  corners while the game loads it, its collision and its picture (`crates/larp-online/src/house/shapes`,
+  adapted from `mods/sixm/src/own_models`, GPL-3.0), and for how objects are placed and lights
+  drawn (`house/scene.rs`) and the clock is set and held (`house/night.rs`).
+- The homes players draw (`crates/seventh-house`): Pascal Editor (MIT,
+  Pascal Group Inc.) for how walls, openings and items hang together, and
+  threejs-sims-house-builder (MIT, Bassem Chagra) for the build mode; no code taken in the
+  shapes. The names of the game's objects: Kerosene (MIT, ACDevkit).
 - SixMP's research notes (Kane & Kai, CC BY 4.0), through FasterMP: the
   personalities of the game's own two that a player's body needs (`body.rs`).
 - [VI:MP](https://github.com/VI-MP/VI-MP) and FasterMP's sixm (GPL-3.0), which measured

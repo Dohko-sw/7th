@@ -532,8 +532,11 @@ dependencies = [
  "larp-settings-core",
  "larp-ui",
  "larp-weather",
+ "serde",
  "serde_json",
+ "seventh-house",
  "seventh-proto",
+ "sha2",
  "tracing",
  "windows-sys",
 ]
@@ -911,6 +914,14 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "seventh-house"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,0 +1,1636 @@
+# Made by tools/home_catalogue.py from Kerosene's list of the game's objects (MIT, ACDevkit).
+# category|how it is put down|wide deep high, about, in cm|model|name
+salon|sol|240 240 85|prop_am_sofa_corner_01a|Canapé d'angle 1
+salon|sol|240 240 85|prop_am_sofa_corner_01b|Canapé d'angle 2
+salon|sol|240 240 85|prop_am_sofa_corner_01c|Canapé d'angle 3
+salon|sol|240 240 85|prop_am_sofa_corner_02a|Canapé d'angle 4
+salon|sol|240 240 85|prop_am_sofa_corner_03a|Canapé d'angle 5
+salon|sol|240 240 85|prop_am_sofa_corner_05a|Canapé d'angle 6
+exterieur|sol|220 220 75|prop_am_sofa_ratan_corner_01a|Canapé d'angle en rotin
+exterieur|sol|85 80 75|prop_am_sofa_ratan_01a_1s|Fauteuil en rotin
+exterieur|sol|150 80 75|prop_am_sofa_ratan_01a_2s|Canapé 2 places en rotin
+salon|sol|90 90 70|prop_am_sofa_foam_01a_1s|Fauteuil en mousse
+salon|sol|80 85 90|prop_am_chair_arm_06a|Fauteuil 1
+salon|sol|80 85 90|prop_am_chair_arm_10a|Fauteuil 2
+salon|sol|80 85 90|prop_am_chair_arm_11a|Fauteuil 3
+salon|sol|80 85 90|prop_am_chair_arm_14a|Fauteuil 4
+salon|sol|80 85 90|prop_am_chair_arm_14a_worn|Fauteuil 5
+salon|sol|80 85 90|prop_am_chair_arm_14b|Fauteuil 6
+salon|sol|80 85 90|prop_am_chair_arm_15a|Fauteuil 7
+salon|sol|80 85 90|prop_am_chair_arm_19a|Fauteuil 8
+salon|sol|80 85 90|prop_am_chair_arm_20a|Fauteuil 9
+salon|sol|100 95 85|prop_am_sofa_03a_1s|Fauteuil 10
+salon|sol|100 95 85|prop_am_sofa_10a_1s|Fauteuil 11
+salon|sol|100 95 85|prop_am_sofa_33a_1s|Fauteuil 12
+salon|sol|100 95 85|prop_am_sofa_34a_1s|Fauteuil 13
+salon|sol|100 95 85|prop_am_sofa_35a_1s|Fauteuil 14
+salon|sol|100 95 85|prop_am_sofa_36a_1s|Fauteuil 15
+salon|sol|170 95 85|prop_am_sofa_02a_2s|Canapé 2 places 1
+salon|sol|170 95 85|prop_am_sofa_03a_2s|Canapé 2 places 2
+salon|sol|170 95 85|prop_am_sofa_08a_2s|Canapé 2 places 3
+salon|sol|170 95 85|prop_am_sofa_10a_2s|Canapé 2 places 4
+salon|sol|170 95 85|prop_am_sofa_13a_2s|Canapé 2 places 5
+salon|sol|170 95 85|prop_am_sofa_21a_2s|Canapé 2 places 6
+salon|sol|170 95 85|prop_am_sofa_23b_2s|Canapé 2 places 7
+salon|sol|170 95 85|prop_am_sofa_25a_2s|Canapé 2 places 8
+salon|sol|170 95 85|prop_am_sofa_34a_2s|Canapé 2 places 9
+salon|sol|170 95 85|prop_am_sofa_35a_2s|Canapé 2 places 10
+salon|sol|170 95 85|prop_am_sofa_36a_2s|Canapé 2 places 11
+salon|sol|170 95 85|prop_am_sofa_41a_2s|Canapé 2 places 12
+salon|sol|170 95 85|prop_am_sofa_42a_2s|Canapé 2 places 13
+salon|sol|225 95 85|prop_am_sofa_01a_3s|Canapé 3 places 1
+salon|sol|225 95 85|prop_am_sofa_02a_3s|Canapé 3 places 2
+salon|sol|225 95 85|prop_am_sofa_05a_3s|Canapé 3 places 3
+salon|sol|225 95 85|prop_am_sofa_08a_3s|Canapé 3 places 4
+salon|sol|225 95 85|prop_am_sofa_11a_3s|Canapé 3 places 5
+salon|sol|225 95 85|prop_am_sofa_15a_3s|Canapé 3 places 6
+salon|sol|225 95 85|prop_am_sofa_20a_3s|Canapé 3 places 7
+salon|sol|225 95 85|prop_am_sofa_28a_3s|Canapé 3 places 8
+salon|sol|225 95 85|prop_am_sofa_33a_3s|Canapé 3 places 9
+salon|sol|225 95 85|prop_am_sofa_34a_3s|Canapé 3 places 10
+salon|sol|290 95 85|prop_am_sofa_39a_4s|Canapé 4 places
+salon|sol|260 180 85|prop_am_sofa_38a_l|Grand canapé d'angle 1
+salon|sol|260 180 85|prop_am_sofa_38b_l|Grand canapé d'angle 2
+salon|sol|85 85 95|prop_am_chair_leather_02a|Fauteuil en cuir
+salon|sol|70 90 105|prop_am_chair_rocking_01a|Fauteuil à bascule
+salon|sol|60 60 85|prop_am_chair_modern_01a|Chaise moderne 1
+salon|sol|60 60 85|prop_am_chair_modern_04a|Chaise moderne 2
+salon|sol|60 60 85|prop_am_chair_modern_05a|Chaise moderne 3
+salon|sol|60 60 85|prop_am_chair_modern_06a|Chaise moderne 4
+salon|sol|60 60 85|prop_am_chair_modern_07a|Chaise moderne 5
+salon|sol|60 60 85|prop_am_chair_modern_09a|Chaise moderne 6
+salon|sol|60 60 85|prop_am_chair_modern_14a|Chaise moderne 7
+salon|sol|60 60 85|prop_am_chair_modern_14b|Chaise moderne 8
+salon|sol|60 60 85|prop_am_chair_modern_21a|Chaise moderne 9
+salon|sol|60 60 85|prop_am_chair_modern_30a|Chaise moderne 10
+salon|sol|60 60 85|prop_am_chair_modern_33a|Chaise moderne 11
+salon|sol|60 60 85|prop_am_chair_modern_41a|Chaise moderne 12
+salon|sol|60 60 85|prop_am_chair_modern_41b|Chaise moderne 13
+salon|sol|65 65 90|prop_am_chair_dated_01a|Chaise ancienne 1
+salon|sol|65 65 90|prop_am_chair_dated_01b|Chaise ancienne 2
+salon|sol|65 65 90|prop_am_chair_dated_02b|Chaise ancienne 3
+salon|sol|65 65 110|prop_am_chair_ornate_01a|Chaise sculptée 1
+salon|sol|65 65 110|prop_am_chair_ornate_01b|Chaise sculptée 2
+bureau|sol|65 65 105|prop_am_chair_office_01a|Chaise de bureau 1
+bureau|sol|65 65 105|prop_am_chair_office_01b|Chaise de bureau 2
+bureau|sol|65 65 105|prop_am_chair_office_03a|Chaise de bureau 3
+bureau|sol|65 65 105|prop_am_chair_office_04a|Chaise de bureau 4
+bureau|sol|65 65 105|prop_am_chair_office_06a|Chaise de bureau 5
+bureau|sol|65 65 105|prop_am_chair_office_07a|Chaise de bureau 6
+bureau|sol|65 65 105|prop_am_chair_office_08a|Chaise de bureau 7
+bureau|sol|65 65 105|prop_am_chair_office_09a|Chaise de bureau 8
+commerce|sol|75 110 110|prop_am_chair_barber_01a|Fauteuil de barbier
+cuisine|sol|42 42 72|prop_am_chair_stool_01a|Tabouret 1
+cuisine|sol|42 42 72|prop_am_chair_stool_02a|Tabouret 2
+cuisine|sol|42 42 72|prop_am_chair_stool_03a|Tabouret 3
+cuisine|sol|42 42 72|prop_am_chair_stool_04a|Tabouret 4
+cuisine|sol|42 42 72|prop_am_chair_stool_05a|Tabouret 5
+cuisine|sol|42 42 72|prop_am_chair_stool_06a|Tabouret 6
+cuisine|sol|42 42 72|prop_am_chair_stool_08a|Tabouret 7
+cuisine|sol|42 42 72|prop_am_chair_stool_10a|Tabouret 8
+cuisine|sol|42 42 72|prop_am_chair_stool_11a|Tabouret 9
+cuisine|sol|42 42 72|prop_am_chair_stool_12a|Tabouret 10
+cuisine|sol|42 42 72|prop_am_chair_stool_14a|Tabouret 11
+cuisine|sol|42 42 72|prop_am_chair_stool_16a|Tabouret 12
+cuisine|sol|42 42 72|prop_am_chair_stool_16b|Tabouret 13
+cuisine|sol|42 42 72|prop_am_chair_stool_17a|Tabouret 14
+cuisine|sol|42 42 72|prop_am_chair_stool_17b|Tabouret 15
+cuisine|sol|42 42 72|prop_am_chair_stool_19a|Tabouret 16
+cuisine|sol|42 42 72|prop_am_chair_stool_20a|Tabouret 17
+cuisine|sol|42 42 72|prop_am_chair_stool_22a|Tabouret 18
+cuisine|sol|42 42 72|prop_am_chair_stool_23a|Tabouret 19
+cuisine|sol|42 42 72|prop_am_chair_stool_24a|Tabouret 20
+cuisine|sol|42 42 72|prop_am_chair_stool_35a|Tabouret 21
+cuisine|sol|42 42 72|prop_am_chair_stool_37a|Tabouret 22
+cuisine|sol|42 42 72|prop_am_chair_stool_38a|Tabouret 23
+cuisine|sol|42 42 72|prop_am_chair_stool_42a|Tabouret 24
+cuisine|sol|42 42 72|prop_am_chair_stool_44a|Tabouret 25
+cuisine|sol|42 42 72|prop_am_chair_stool_48a|Tabouret 26
+cuisine|sol|42 42 72|prop_am_chair_stool_49a|Tabouret 27
+chambre|sol|50 40 42|prop_am_stool_shoe_01a|Tabouret bas
+exterieur|sol|60 60 88|prop_am_chair_metalpatio_01a|Chaise de terrasse en métal
+cuisine|sol|50 52 86|prop_am_chair_metal_01a|Chaise en métal 1
+cuisine|sol|50 52 86|prop_am_chair_metal_01b|Chaise en métal 2
+cuisine|sol|50 52 86|prop_am_chair_metal_01c|Chaise en métal 3
+cuisine|sol|50 52 86|prop_am_chair_metal_02a|Chaise en métal 4
+cuisine|sol|50 52 86|prop_am_chair_metal_02b|Chaise en métal 5
+cuisine|sol|50 52 86|prop_am_chair_metal_03a|Chaise en métal 6
+cuisine|sol|50 52 86|prop_am_chair_metal_04a|Chaise en métal 7
+cuisine|sol|50 52 86|prop_am_chair_metal_06a|Chaise en métal 8
+cuisine|sol|50 52 86|prop_am_chair_metal_08a|Chaise en métal 9
+cuisine|sol|50 52 86|prop_am_chair_metal_09a|Chaise en métal 10
+cuisine|sol|50 52 86|prop_am_chair_metal_09b|Chaise en métal 11
+cuisine|sol|50 52 86|prop_am_chair_metal_11a|Chaise en métal 12
+cuisine|sol|50 52 86|prop_am_chair_metal_12a|Chaise en métal 13
+cuisine|sol|50 52 86|prop_am_chair_metal_13a|Chaise en métal 14
+cuisine|sol|50 52 86|prop_am_chair_metal_15a|Chaise en métal 15
+cuisine|sol|50 52 86|prop_am_chair_metal_15b|Chaise en métal 16
+cuisine|sol|50 52 86|prop_am_chair_metal_18a|Chaise en métal 17
+cuisine|sol|48 52 90|prop_am_chair_wood_01a|Chaise en bois 1
+cuisine|sol|48 52 90|prop_am_chair_wood_02a|Chaise en bois 2
+cuisine|sol|48 52 90|prop_am_chair_wood_03a|Chaise en bois 3
+cuisine|sol|48 52 90|prop_am_chair_wood_04a|Chaise en bois 4
+cuisine|sol|48 52 90|prop_am_chair_wood_04b|Chaise en bois 5
+cuisine|sol|48 52 90|prop_am_chair_wood_06a|Chaise en bois 6
+cuisine|sol|48 52 90|prop_am_chair_wood_07a|Chaise en bois 7
+cuisine|sol|48 52 90|prop_am_chair_wood_07b|Chaise en bois 8
+cuisine|sol|48 52 90|prop_am_chair_wood_08a|Chaise en bois 9
+cuisine|sol|48 52 90|prop_am_chair_wood_08b|Chaise en bois 10
+cuisine|sol|48 52 90|prop_am_chair_wood_09a|Chaise en bois 11
+cuisine|sol|48 52 90|prop_am_chair_wood_15b|Chaise en bois 12
+cuisine|sol|48 52 90|prop_am_chair_wood_17a|Chaise en bois 13
+cuisine|sol|48 52 90|prop_am_chair_wood_18a|Chaise en bois 14
+cuisine|sol|48 52 90|prop_am_chair_wood_20a|Chaise en bois 15
+cuisine|sol|48 52 90|prop_am_chair_wood_21a|Chaise en bois 16
+exterieur|sol|58 58 82|prop_am_chair_plastic_01a|Chaise en plastique 1
+exterieur|sol|58 58 82|prop_am_chair_plastic_01b|Chaise en plastique 2
+exterieur|sol|58 58 82|prop_am_chair_plastic_02a|Chaise en plastique 3
+exterieur|sol|58 58 82|prop_am_chair_plastic_03a|Chaise en plastique 4
+exterieur|sol|58 58 82|prop_am_chair_plastic_03b|Chaise en plastique 5
+exterieur|sol|58 58 82|prop_am_chair_plastic_04a|Chaise en plastique 6
+exterieur|sol|58 58 82|prop_am_chair_plastic_04b|Chaise en plastique 7
+exterieur|sol|58 58 82|prop_am_chair_plastic_05a|Chaise en plastique 8
+exterieur|sol|58 58 82|prop_am_chair_plastic_06a|Chaise en plastique 9
+exterieur|sol|58 58 82|prop_am_chair_plastic_06b|Chaise en plastique 10
+exterieur|sol|58 58 82|prop_am_chair_plastic_07a|Chaise en plastique 11
+exterieur|sol|58 58 82|prop_am_chair_plastic_08a|Chaise en plastique 12
+exterieur|sol|65 65 88|prop_am_chair_wicker_01a|Chaise en osier 1
+exterieur|sol|65 65 88|prop_am_chair_wicker_01b|Chaise en osier 2
+exterieur|sol|65 65 88|prop_am_chair_wicker_02a|Chaise en osier 3
+exterieur|sol|65 65 88|prop_am_chair_wicker_02b|Chaise en osier 4
+exterieur|sol|65 65 88|prop_am_chair_wicker_02c|Chaise en osier 5
+exterieur|sol|65 65 88|prop_am_chair_wicker_03a|Chaise en osier 6
+exterieur|sol|65 65 88|prop_am_chair_wicker_04a|Chaise en osier 7
+exterieur|sol|65 65 88|prop_am_chair_wicker_05b|Chaise en osier 8
+exterieur|sol|65 65 88|prop_am_chair_wicker_05c|Chaise en osier 9
+exterieur|sol|65 65 88|prop_am_chair_wicker_06a|Chaise en osier 10
+exterieur|sol|65 65 88|prop_am_chair_wicker_08a|Chaise en osier 11
+exterieur|sol|65 65 88|prop_am_chair_wicker_08b|Chaise en osier 12
+exterieur|sol|65 65 88|prop_am_chair_wicker_09a|Chaise en osier 13
+exterieur|sol|60 60 85|prop_am_chair_canvas_01a|Chaise en toile
+exterieur|sol|85 60 90|prop_am_chair_camping_01a|Chaise de camping 1
+exterieur|sol|85 60 90|prop_am_chair_camping_02a|Chaise de camping 2
+exterieur|sol|65 110 85|prop_am_chair_deck_01a|Transat en toile
+exterieur|sol|48 50 82|prop_am_chair_fold_01a|Chaise pliante
+exterieur|sol|150 60 88|prop_am_bench_garden_01a|Banc de jardin 1
+exterieur|sol|150 60 88|prop_am_bench_garden_02a|Banc de jardin 2
+salon|sol|130 45 48|prop_am_bench_int_02b|Banquette 1
+salon|sol|130 45 48|prop_am_bench_int_03a|Banquette 2
+salon|sol|130 45 48|prop_am_bench_int_04a|Banquette 3
+salon|sol|130 45 48|prop_am_bench_int_04b|Banquette 4
+commerce|sol|180 65 82|prop_am_bench_wait_03a|Banc d'attente 1
+commerce|sol|180 65 82|prop_am_bench_wait_03b|Banc d'attente 2
+exterieur|sol|150 45 48|prop_am_bench_wood_01b|Banc en bois 1
+exterieur|sol|150 45 48|prop_am_bench_wood_03a|Banc en bois 2
+exterieur|sol|160 55 82|prop_am_bench_01a|Banc 1
+exterieur|sol|160 55 82|prop_am_bench_01b|Banc 2
+exterieur|sol|160 55 82|prop_am_bench_02a|Banc 3
+exterieur|sol|160 55 82|prop_am_bench_03b|Banc 4
+exterieur|sol|160 55 82|prop_am_bench_04a|Banc 5
+exterieur|sol|160 55 82|prop_am_bench_05a|Banc 6
+exterieur|sol|160 55 82|prop_am_bench_06a|Banc 7
+exterieur|sol|160 55 82|prop_am_bench_09a|Banc 8
+exterieur|sol|160 55 82|prop_am_bench_09b|Banc 9
+exterieur|sol|160 55 82|prop_am_bench_11a|Banc 10
+exterieur|sol|160 55 82|prop_am_bench_12a|Banc 11
+exterieur|sol|160 55 82|prop_am_bench_14a|Banc 12
+exterieur|sol|160 55 82|prop_am_bench_15b|Banc 13
+exterieur|sol|160 55 82|prop_am_bench_21a|Banc 14
+exterieur|sol|160 55 82|prop_am_bench_25b|Banc 15
+exterieur|sol|160 55 82|prop_am_bench_27a|Banc 16
+exterieur|sol|160 55 82|prop_am_bench_28a|Banc 17
+exterieur|sol|160 55 82|prop_am_bench_31a|Banc 18
+salon|pose|45 45 15|prop_am_calypso_cushion_01a|Coussin 1
+salon|pose|45 45 15|prop_am_cushion_02a|Coussin 2
+salon|pose|45 45 15|prop_am_cushion_02b|Coussin 3
+salon|pose|45 45 15|prop_am_cushion_03a|Coussin 4
+salon|pose|45 45 15|prop_am_cushion_03b|Coussin 5
+salon|pose|45 45 15|prop_am_cushion_04a|Coussin 6
+salon|pose|45 45 15|prop_am_cushion_05a|Coussin 7
+chambre|pose|65 42 15|prop_am_bedpillow_01b|Oreiller
+chambre|sol|165 215 110|prop_am_bed_queen_01a|Grand lit
+chambre|sol|150 210 100|prop_am_bed_ky35_hse1b_01a|Lit
+chambre|pose|55 35 22|prop_am_bedtray_01a|Plateau de lit
+chambre|sol|145 195 25|prop_am_mattress_double_02a|Matelas double
+exterieur|sol|165 205 90|prop_am_lounger_bed_02a|Lit de plein air 1
+exterieur|sol|165 205 90|prop_am_lounger_bed_02b|Lit de plein air 2
+exterieur|sol|70 195 60|prop_am_lounger_01a|Bain de soleil 1
+exterieur|sol|70 195 60|prop_am_lounger_01b|Bain de soleil 2
+exterieur|sol|70 195 60|prop_am_lounger_01c|Bain de soleil 3
+exterieur|sol|70 195 60|prop_am_lounger_02a|Bain de soleil 4
+exterieur|sol|70 195 60|prop_am_lounger_02b|Bain de soleil 5
+exterieur|sol|70 195 60|prop_am_lounger_02c|Bain de soleil 6
+exterieur|sol|70 195 60|prop_am_lounger_03a|Bain de soleil 7
+exterieur|sol|70 195 60|prop_am_lounger_04a|Bain de soleil 8
+exterieur|sol|70 195 60|prop_am_lounger_05a|Bain de soleil 9
+exterieur|sol|70 195 60|prop_am_lounger_06a|Bain de soleil 10
+exterieur|sol|70 195 60|prop_am_lounger_08a|Bain de soleil 11
+exterieur|sol|70 195 60|prop_am_lounger_08b|Bain de soleil 12
+exterieur|sol|70 195 60|prop_am_lounger_08c|Bain de soleil 13
+exterieur|sol|70 195 60|prop_am_lounger_11a|Bain de soleil 14
+exterieur|sol|70 195 60|prop_am_lounger_12a|Bain de soleil 15
+exterieur|sol|70 195 60|prop_am_lounger_16a|Bain de soleil 16
+exterieur|sol|70 195 60|prop_am_lounger_18a|Bain de soleil 17
+exterieur|sol|70 195 60|prop_am_lounger_19a|Bain de soleil 18
+exterieur|sol|70 195 60|prop_am_lounger_23a|Bain de soleil 19
+exterieur|sol|70 195 60|prop_am_lounger_24a|Bain de soleil 20
+exterieur|sol|70 195 60|prop_am_lounger_24b|Bain de soleil 21
+exterieur|sol|70 195 60|prop_am_lounger_26a|Bain de soleil 22
+exterieur|sol|70 195 60|prop_am_lounger_27b|Bain de soleil 23
+exterieur|sol|70 195 60|prop_am_lounger_28a|Bain de soleil 24
+exterieur|sol|70 195 60|prop_am_lounger_30a|Bain de soleil 25
+exterieur|sol|70 195 60|prop_am_lounger_30c|Bain de soleil 26
+exterieur|sol|70 195 60|prop_am_lounger_30d|Bain de soleil 27
+exterieur|sol|70 195 60|prop_am_lounger_30e|Bain de soleil 28
+exterieur|sol|70 195 60|prop_am_lounger_31e|Bain de soleil 29
+chambre|sol|50 50 175|prop_am_coatrack_01a|Portemanteau 1
+chambre|sol|50 50 175|prop_am_coatrack_02a|Portemanteau 2
+chambre|sol|110 35 60|prop_am_shoe_box_1_2m_01a|Rangée de boîtes à chaussures 1
+chambre|sol|110 35 60|prop_am_shoe_box_1_2m_01b|Rangée de boîtes à chaussures 2
+chambre|sol|110 35 60|prop_am_shoe_box_1m_01a|Rangée de boîtes à chaussures 3
+chambre|sol|110 35 60|prop_am_shoe_box_1m_01b|Rangée de boîtes à chaussures 4
+chambre|sol|110 35 60|prop_am_shoe_box_1m_01c|Rangée de boîtes à chaussures 5
+chambre|sol|110 35 60|prop_am_shoe_box_1m_01d|Rangée de boîtes à chaussures 6
+chambre|sol|110 35 60|prop_am_shoe_box_1m_02a|Rangée de boîtes à chaussures 7
+chambre|pose|34 22 13|prop_am_shoe_box_01a|Boîte à chaussures 1
+chambre|pose|34 22 13|prop_am_shoe_box_01b|Boîte à chaussures 2
+chambre|sol|55 45 180|prop_am_mannequin_01a|Mannequin 1
+chambre|sol|55 45 180|prop_am_mannequin_01b|Mannequin 2
+chambre|sol|55 45 180|prop_am_mannequin_02a|Mannequin 3
+chambre|sol|55 45 180|prop_am_mannequin_03a|Mannequin 4
+chambre|sol|55 45 180|prop_am_mannequin_04a|Mannequin 5
+chambre|sol|55 45 180|prop_am_mannequin_05a|Mannequin 6
+chambre|sol|55 45 180|prop_am_mannequin_06a|Mannequin 7
+chambre|sol|110 48 140|prop_am_table_dressing_01a|Coiffeuse
+chambre|pose|25 18 38|prop_am_jewel_mirror_01a|Miroir à bijoux
+chambre|pose|20 18 30|prop_am_jewel_bust_01a|Présentoir à collier 1
+chambre|pose|20 18 30|prop_am_jewel_bust_01b|Présentoir à collier 2
+chambre|pose|20 18 30|prop_am_jewel_bust_01c|Présentoir à collier 3
+chambre|pose|20 18 30|prop_am_jewel_bust_02a|Présentoir à collier 4
+chambre|pose|20 18 30|prop_am_jewel_bust_02b|Présentoir à collier 5
+chambre|sol|40 38 55|prop_am_drawers_mini_02a|Petit chiffonnier
+chambre|sol|95 48 85|prop_am_drawers_unit_01a|Commode 1
+chambre|sol|95 48 85|prop_am_drawers_unit_01c|Commode 2
+chambre|sol|95 48 85|prop_am_drawers_unit_01h|Commode 3
+rangement|sol|40 38 65|prop_am_drawer_plastic_02a|Tiroirs en plastique 1
+rangement|sol|40 38 65|prop_am_drawer_plastic_04a|Tiroirs en plastique 2
+rangement|sol|90 45 85|prop_am_cabinet_drawers_01a|Meuble à tiroirs 1
+rangement|sol|90 45 85|prop_am_cabinet_drawers_04a|Meuble à tiroirs 2
+bureau|sol|46 62 130|prop_am_cabinet_filing_02a|Classeur à tiroirs 1
+bureau|sol|46 62 130|prop_am_cabinet_filing_02c|Classeur à tiroirs 2
+bureau|sol|46 62 130|prop_am_cabinet_filing_03a|Classeur à tiroirs 3
+bureau|sol|46 62 130|prop_am_cabinet_filing_03b|Classeur à tiroirs 4
+bureau|sol|46 62 130|prop_am_cabinet_filing_04a|Classeur à tiroirs 5
+bureau|sol|46 62 130|prop_am_cabinet_filing_04b|Classeur à tiroirs 6
+bureau|sol|90 45 180|prop_am_cabinet_office_07a|Armoire de bureau
+rangement|sol|90 45 180|prop_am_storage_cabinet_01a|Armoire de rangement
+sdb|sol|60 40 170|prop_am_storage_medical_01b|Armoire à pharmacie
+rangement|sol|95 42 180|prop_am_int_storage_shelf_01a|Étagère de rangement 1
+rangement|sol|95 42 180|prop_am_int_storage_shelf_01b|Étagère de rangement 2
+rangement|sol|95 42 180|prop_am_int_storage_shelf_01c|Étagère de rangement 3
+rangement|sol|95 45 180|prop_am_shelf_storage_01a|Étagère de rangement 4
+rangement|sol|95 42 180|prop_am_storage_shelf_03a|Étagère de rangement 5
+rangement|sol|95 42 180|prop_am_storage_shelf_03e|Étagère de rangement 6
+rangement|pose|58 40 33|prop_am_storage_tub_01a|Bac de rangement 1
+rangement|pose|58 40 33|prop_am_storage_tub_01b|Bac de rangement 2
+rangement|pose|58 40 33|prop_am_storage_tub_03a|Bac de rangement 3
+rangement|sol|32 48 180|prop_am_locker_02b|Casier
+cuisine|sol|45 48 60|prop_am_hotel_fridge_01a|Minibar d'hôtel
+salon|sol|90 32 190|prop_am_shelf_book_01a|Bibliothèque 1
+salon|sol|90 32 190|prop_am_shelf_book_02a|Bibliothèque 2
+commerce|sol|95 40 170|prop_am_shelf_magazine_01a|Étagère à magazines
+rangement|sol|95 45 180|prop_am_shelf_metal_01a|Étagère en métal 1
+rangement|sol|95 45 180|prop_am_shelf_metal_05b|Étagère en métal 2
+rangement|sol|95 45 180|prop_am_shelf_metal_11b|Étagère en métal 3
+rangement|sol|95 45 180|prop_am_shelf_metal_12b|Étagère en métal 4
+rangement|sol|95 45 180|prop_am_shelf_metal_13a|Étagère en métal 5
+rangement|sol|95 45 180|prop_am_shelf_metal_14a|Étagère en métal 6
+rangement|sol|95 45 180|prop_am_shelf_metal_17b|Étagère en métal 7
+rangement|sol|80 38 150|prop_am_shelf_plastic_01a|Étagère en plastique 1
+rangement|sol|80 38 150|prop_am_shelf_plastic_02b|Étagère en plastique 2
+rangement|sol|80 32 180|prop_am_shelf_single_01a|Étagère simple
+commerce|sol|100 45 170|prop_am_shelf_com_w_03c|Étagère de magasin murale 1
+commerce|sol|100 45 170|prop_am_shelf_com_w_04a|Étagère de magasin murale 2
+commerce|sol|100 80 150|prop_am_shelf_com_01a|Étagère de magasin 1
+commerce|sol|100 80 150|prop_am_shelf_com_03b|Étagère de magasin 2
+commerce|sol|100 45 160|prop_am_shelf_1m_grocery_01a|Rayon d'épicerie
+commerce|sol|200 45 160|prop_am_shelf_2m_grocery_01a|Grand rayon d'épicerie 1
+commerce|sol|200 45 160|prop_am_shelf_2m_grocery_01b|Grand rayon d'épicerie 2
+commerce|sol|200 45 160|prop_am_shelf_2m_grocery_01c|Grand rayon d'épicerie 3
+commerce|sol|100 45 160|prop_am_shelf_1m_snacks_01a|Rayon de friandises
+rangement|sol|90 40 180|prop_am_shelving_single_01a|Rayonnage
+sdb|sol|45 32 160|prop_am_bathroom_shelving_01a|Étagère de salle de bain
+exterieur|sol|90 35 120|prop_am_garden_shelves_01a|Étagère de jardin
+rangement|mur|120 6 90|prop_am_tool_pegboard_01a|Panneau à outils
+salon|sol|110 65 45|prop_am_table_coffee_01a|Table basse 1
+salon|sol|110 65 45|prop_am_table_coffee_02a|Table basse 2
+salon|sol|110 65 45|prop_am_table_coffee_02b|Table basse 3
+salon|sol|110 65 45|prop_am_table_coffee_03a|Table basse 4
+salon|sol|110 65 45|prop_am_table_coffee_05a|Table basse 5
+salon|sol|110 65 45|prop_am_table_coffee_09a|Table basse 6
+salon|sol|110 65 45|prop_am_table_coffee_12a|Table basse 7
+salon|sol|110 65 45|prop_am_table_coffee_13a|Table basse 8
+salon|sol|110 65 45|prop_am_table_coffee_16a|Table basse 9
+salon|sol|110 65 45|prop_am_table_coffee_17a|Table basse 10
+salon|sol|110 65 45|prop_am_table_coffee_23a|Table basse 11
+salon|sol|110 65 45|prop_am_table_coffee_26a|Table basse 12
+salon|sol|110 65 45|prop_am_table_coffee_26b|Table basse 13
+salon|sol|110 65 45|prop_am_table_coffee_27a|Table basse 14
+salon|sol|110 65 45|prop_am_table_coffee_27b|Table basse 15
+salon|sol|110 65 45|prop_am_table_coffee_34a|Table basse 16
+salon|sol|120 40 80|prop_am_table_console_02a|Console 1
+salon|sol|120 40 80|prop_am_table_console_03a|Console 2
+salon|sol|120 40 80|prop_am_table_console_04a|Console 3
+salon|sol|120 40 80|prop_am_table_console_05a|Console 4
+salon|sol|120 40 80|prop_am_table_console_06a|Console 5
+salon|sol|120 40 80|prop_am_table_console_08a|Console 6
+salon|sol|45 45 52|prop_am_table_side_small_01a|Petite table d'appoint 1
+salon|sol|45 45 52|prop_am_table_side_small_03a|Petite table d'appoint 2
+salon|sol|45 45 52|prop_am_table_side_small_04a|Petite table d'appoint 3
+salon|sol|45 45 52|prop_am_table_side_small_05a|Petite table d'appoint 4
+salon|sol|45 45 52|prop_am_table_side_small_06a|Petite table d'appoint 5
+salon|sol|45 45 52|prop_am_table_side_small_07a|Petite table d'appoint 6
+salon|sol|45 45 52|prop_am_table_side_small_08a|Petite table d'appoint 7
+salon|sol|45 45 52|prop_am_table_side_small_09a|Petite table d'appoint 8
+salon|sol|45 45 52|prop_am_table_side_small_10b|Petite table d'appoint 9
+salon|sol|45 45 52|prop_am_table_side_small_12a|Petite table d'appoint 10
+salon|sol|45 45 52|prop_am_table_side_small_13a|Petite table d'appoint 11
+salon|sol|45 45 52|prop_am_table_side_small_14a|Petite table d'appoint 12
+salon|sol|45 45 52|prop_am_table_side_small_14b|Petite table d'appoint 13
+salon|sol|45 45 52|prop_am_table_side_small_17a|Petite table d'appoint 14
+salon|sol|45 45 52|prop_am_table_side_small_19a|Petite table d'appoint 15
+salon|sol|50 50 55|prop_am_table_side_11a|Table d'appoint 1
+salon|sol|50 50 55|prop_am_table_side_13a|Table d'appoint 2
+salon|sol|50 50 55|prop_am_table_side_15a|Table d'appoint 3
+salon|sol|50 50 55|prop_am_table_side_18a|Table d'appoint 4
+salon|sol|110 70 74|prop_am_table_glass_01a|Table en verre
+cuisine|sol|160 90 75|prop_am_table_modern_02d|Table moderne
+cuisine|sol|140 80 75|prop_am_table_hipster_01a|Table d'atelier
+cuisine|sol|90 25 80|prop_am_table_dining_06a_folded|Table pliée
+cuisine|sol|170 90 75|prop_am_table_dining_01b|Table à manger 1
+cuisine|sol|170 90 75|prop_am_table_dining_02a|Table à manger 2
+cuisine|sol|170 90 75|prop_am_table_dining_02b|Table à manger 3
+cuisine|sol|170 90 75|prop_am_table_dining_04a|Table à manger 4
+cuisine|sol|170 90 75|prop_am_table_dining_04b|Table à manger 5
+cuisine|sol|170 90 75|prop_am_table_dining_05c|Table à manger 6
+cuisine|sol|170 90 75|prop_am_table_dining_05d|Table à manger 7
+cuisine|sol|170 90 75|prop_am_table_dining_06a|Table à manger 8
+cuisine|sol|170 90 75|prop_am_table_dining_07c|Table à manger 9
+cuisine|sol|170 90 75|prop_am_table_dining_08a|Table à manger 10
+cuisine|sol|170 90 75|prop_am_table_dining_09a|Table à manger 11
+cuisine|sol|170 90 75|prop_am_table_dining_10b|Table à manger 12
+cuisine|sol|170 90 75|prop_am_table_dining_12b|Table à manger 13
+cuisine|sol|170 90 75|prop_am_table_dining_13b|Table à manger 14
+cuisine|sol|170 90 75|prop_am_table_dining_17c|Table à manger 15
+cuisine|sol|170 90 75|prop_am_table_dining_20a|Table à manger 16
+cuisine|sol|170 90 75|prop_am_table_dining_24b|Table à manger 17
+cuisine|sol|70 70 75|prop_am_table_wood_cafe_01a|Table de café en bois
+cuisine|sol|140 80 75|prop_am_table_wood_05a|Table en bois 1
+cuisine|sol|140 80 75|prop_am_table_wood_05b|Table en bois 2
+cuisine|sol|140 80 75|prop_am_table_wood_06a|Table en bois 3
+cuisine|sol|140 80 75|prop_am_table_wood_07a|Table en bois 4
+cuisine|sol|140 80 75|prop_am_table_wood_09a|Table en bois 5
+exterieur|sol|90 90 74|prop_am_table_metalpatio_01a|Table de terrasse en métal 1
+exterieur|sol|90 90 74|prop_am_table_metalpatio_02a|Table de terrasse en métal 2
+cuisine|sol|120 70 75|prop_am_table_metal_03a|Table en métal
+commerce|sol|120 65 75|prop_am_table_fastfood_01a|Table de restaurant rapide
+cuisine|sol|120 120 76|prop_am_table_cloth_02a|Table avec nappe
+exterieur|sol|140 85 74|prop_am_table_garden_03a|Table de jardin 1
+exterieur|sol|140 85 74|prop_am_table_garden_05a|Table de jardin 2
+exterieur|sol|140 85 74|prop_am_table_garden_06a|Table de jardin 3
+exterieur|sol|110 110 74|prop_am_table_parasol_01a|Table à parasol
+exterieur|sol|185 160 76|prop_am_table_picnic_01a|Table de pique-nique 1
+exterieur|sol|185 160 76|prop_am_table_picnic_02a|Table de pique-nique 2
+exterieur|sol|185 160 76|prop_am_table_picnic_03a|Table de pique-nique 3
+exterieur|sol|185 160 76|prop_am_table_picnic_06a|Table de pique-nique 4
+exterieur|sol|185 160 76|prop_am_table_picnic_06b|Table de pique-nique 5
+exterieur|sol|185 160 76|prop_am_table_picnic_07a|Table de pique-nique 6
+exterieur|sol|180 75 74|prop_am_table_plastic_folding_01a|Table pliante
+exterieur|sol|90 90 73|prop_am_table_plastic_01a|Table en plastique 1
+exterieur|sol|90 90 73|prop_am_table_plastic_02a|Table en plastique 2
+exterieur|sol|90 90 73|prop_am_table_plastic_03a|Table en plastique 3
+exterieur|sol|90 90 73|prop_am_table_plastic_03c|Table en plastique 4
+exterieur|sol|90 90 73|prop_am_table_plastic_04a|Table en plastique 5
+exterieur|sol|80 80 60|prop_am_table_wicker_01a|Table en osier 1
+exterieur|sol|80 80 60|prop_am_table_wicker_01b|Table en osier 2
+exterieur|sol|80 80 60|prop_am_table_wicker_01c|Table en osier 3
+exterieur|sol|80 80 60|prop_am_table_wicker_02a|Table en osier 4
+loisirs|sol|155 275 76|prop_am_table_tennis_01a|Table de ping-pong
+cuisine|sol|120 80 75|prop_am_table_01a|Table 1
+cuisine|sol|120 80 75|prop_am_table_02a|Table 2
+cuisine|sol|120 80 75|prop_am_table_03a|Table 3
+cuisine|sol|120 80 75|prop_am_table_04a|Table 4
+cuisine|sol|120 80 75|prop_am_table_05a|Table 5
+cuisine|sol|120 80 75|prop_am_table_05b|Table 6
+cuisine|sol|120 80 75|prop_am_table_05c|Table 7
+cuisine|sol|120 80 75|prop_am_table_05d|Table 8
+cuisine|sol|120 80 75|prop_am_table_05e|Table 9
+cuisine|sol|120 80 75|prop_am_table_08a|Table 10
+cuisine|sol|120 80 75|prop_am_table_09a|Table 11
+cuisine|sol|120 80 75|prop_am_table_12a|Table 12
+cuisine|sol|120 80 75|prop_am_table_16a|Table 13
+cuisine|sol|120 80 75|prop_am_table_16b|Table 14
+bureau|sol|140 70 76|prop_am_desk_metal_01a|Bureau en métal
+bureau|sol|150 75 76|prop_am_desk_office_04b|Bureau 1
+bureau|sol|150 75 76|prop_am_desk_office_10a|Bureau 2
+bureau|sol|150 75 76|prop_am_desk_office_10c|Bureau 3
+bureau|sol|150 75 76|prop_am_desk_office_12a|Bureau 4
+commerce|sol|120 60 95|prop_am_bar_ice_01a|Bac à glace de bar
+loisirs|sol|35 35 85|prop_am_bar_shisha_01a|Narguilé
+cuisine|sol|90 55 88|prop_am_bar_fridge_01a|Réfrigérateur de bar 1
+cuisine|sol|90 55 88|prop_am_bar_fridge_02a|Réfrigérateur de bar 2
+cuisine|sol|90 55 88|prop_am_bar_fridge_03a|Réfrigérateur de bar 3
+cuisine|sol|90 55 88|prop_am_bar_fridge_04a|Réfrigérateur de bar 4
+cuisine|sol|90 55 88|prop_am_bar_fridge_05a|Réfrigérateur de bar 5
+cuisine|sol|55 58 85|prop_am_fridge_half_01a|Petit réfrigérateur 1
+cuisine|sol|55 58 85|prop_am_fridge_half_01b|Petit réfrigérateur 2
+cuisine|sol|120 65 88|prop_am_fridge_chest_01a|Congélateur coffre
+cuisine|sol|80 75 180|prop_am_fridge_01a|Réfrigérateur 1
+cuisine|sol|80 75 180|prop_am_fridge_01c|Réfrigérateur 2
+cuisine|sol|80 75 180|prop_am_fridge_01d|Réfrigérateur 3
+cuisine|sol|80 75 180|prop_am_fridge_02a|Réfrigérateur 4
+commerce|sol|180 85 95|prop_am_freezer_unit_02a|Congélateur de magasin
+commerce|sol|130 80 205|prop_am_conv_fridge_01c|Vitrine réfrigérée 1
+commerce|sol|130 80 205|prop_am_conv_fridge_02a|Vitrine réfrigérée 2
+cuisine|pose|52 38 30|prop_am_microwave_01a|Four à micro-ondes 1
+cuisine|pose|52 38 30|prop_am_microwave_01b|Four à micro-ondes 2
+cuisine|pose|52 38 30|prop_am_microwave_04a|Four à micro-ondes 3
+cuisine|pose|40 45 45|prop_am_coffee_machine_02a|Machine à café 1
+cuisine|pose|40 45 45|prop_am_coffee_machine_02b|Machine à café 2
+cuisine|pose|20 30 50|prop_am_coffee_grinder_01a|Moulin à café
+cuisine|pose|18 15 20|prop_am_coffee_jug_01a|Cafetière
+cuisine|pose|22 17 25|prop_am_kettle_01a|Bouilloire
+cuisine|pose|20 20 42|prop_am_blender_01a|Mixeur
+cuisine|pose|35 38 25|prop_am_grill_sandwich_01a|Appareil à croque-monsieur
+cuisine|pose|45 33 22|prop_am_dishrack_01b|Égouttoir à vaisselle
+cuisine|pose|14 22 28|prop_am_knife_block_01a|Bloc à couteaux
+cuisine|pose|38 26 3|prop_am_chopping_board_01a|Planche à découper 1
+cuisine|pose|38 26 3|prop_am_chopping_board_01b|Planche à découper 2
+cuisine|pose|38 26 3|prop_am_chopping_board_02a|Planche à découper 3
+cuisine|pose|15 15 32|prop_am_utensils_01a|Ustensiles de cuisine
+cuisine|pose|30 22 8|prop_am_cutlery_can_01a|Couverts 1
+cuisine|pose|30 22 8|prop_am_cutlery_teaspoon_01a|Couverts 2
+cuisine|pose|30 22 8|prop_am_cutlery_tray_02a|Couverts 3
+cuisine|pose|35 35 25|prop_am_clutter_colanders_01a|Passoires
+cuisine|pose|45 35 12|prop_am_clutter_trays_01a|Plateaux
+cuisine|pose|13 13 27|prop_am_kitchen_roll_01a|Essuie-tout 1
+cuisine|pose|13 13 27|prop_am_kitchen_roll_01b|Essuie-tout 2
+cuisine|pose|13 13 27|prop_am_kitchen_roll_02a|Essuie-tout 3
+cuisine|pose|30 26 27|prop_am_kitchroll_multi_01a|Lot d'essuie-tout 1
+cuisine|pose|30 26 27|prop_am_kitchroll_multi_01b|Lot d'essuie-tout 2
+cuisine|pose|18 14 24|prop_am_jug_ceramic_01a|Pichet en céramique
+cuisine|pose|18 14 24|prop_am_jug_water_01a|Carafe d'eau
+cuisine|pose|18 14 24|prop_am_pitcher_01a|Pichet
+cuisine|pose|48 30 8|prop_am_pan_01a|Poêle
+cuisine|pose|35 25 14|prop_am_bread_basket_01a|Corbeille à pain
+commerce|sol|100 45 170|prop_am_bread_shelf_01a|Étagère à pain 1
+commerce|sol|100 45 170|prop_am_bread_shelf_01b|Étagère à pain 2
+cuisine|pose|32 32 16|prop_am_bowl_fruit_01a|Coupe de fruits 1
+cuisine|pose|32 32 16|prop_am_bowl_fruit_02a|Coupe de fruits 2
+cuisine|pose|32 32 16|prop_am_con_bowl_fruit_01a|Coupe de fruits 3
+cuisine|pose|18 18 18|prop_am_bowl_stack_01a|Pile de bols 1
+cuisine|pose|18 18 18|prop_am_bowl_stack_02a|Pile de bols 2
+nourriture|pose|14 14 7|prop_am_bowl_nuts_01a|Bol de noix
+nourriture|pose|14 14 7|prop_am_bowl_olives_01a|Bol d'olives
+cuisine|pose|20 20 9|prop_am_bowl_01a|Bol 1
+cuisine|pose|20 20 9|prop_am_bowl_02a|Bol 2
+cuisine|pose|20 20 9|prop_am_bowl_03a|Bol 3
+deco|pose|28 28 12|prop_am_decor_bowl_shells_01a|Coupe de coquillages
+nourriture|pose|30 30 14|prop_am_plate_cake_01a|Assiette de gâteau
+nourriture|pose|32 32 9|prop_am_plate_food_l_01a|Plat garni
+nourriture|pose|30 30 10|prop_am_plate_fruit_01a|Assiette de fruits
+cuisine|pose|15 15 2|prop_am_plate_saucer_02a|Soucoupe
+cuisine|pose|26 26 14|prop_am_plate_stack_01a|Pile d'assiettes
+cuisine|pose|26 26 3|prop_am_plate_02a|Assiette 1
+cuisine|pose|26 26 3|prop_am_plate_04a|Assiette 2
+cuisine|pose|7 7 22|prop_am_glass_champagne_01a|Flûte à champagne 1
+cuisine|pose|7 7 22|prop_am_glass_champagne_01b_orng|Flûte à champagne 2
+cuisine|pose|11 11 17|prop_am_glass_cocktail_01a|Verre à cocktail 1
+cuisine|pose|11 11 17|prop_am_glass_cocktail_01b|Verre à cocktail 2
+cuisine|pose|5 5 6|prop_am_glass_shot_01a|Petit verre
+cuisine|pose|25 25 22|prop_am_glass_stack_01a|Pile de verres 1
+cuisine|pose|25 25 22|prop_am_glass_stack_02a|Pile de verres 2
+cuisine|pose|25 25 22|prop_am_glass_stack_03a|Pile de verres 3
+cuisine|pose|25 25 22|prop_am_glass_stack_04a|Pile de verres 4
+cuisine|pose|9 9 21|prop_am_glass_wine_01a|Verre à vin 1
+cuisine|pose|9 9 21|prop_am_glass_wine_01b|Verre à vin 2
+cuisine|pose|8 8 13|prop_am_glass_01a|Verre 1
+cuisine|pose|8 8 13|prop_am_glass_01b|Verre 2
+cuisine|pose|8 8 13|prop_am_glass_01c|Verre 3
+cuisine|pose|8 8 13|prop_am_glass_02a|Verre 4
+cuisine|pose|8 8 13|prop_am_glass_03a|Verre 5
+cuisine|pose|8 8 13|prop_am_glass_03b|Verre 6
+cuisine|pose|8 8 13|prop_am_glass_04a|Verre 7
+cuisine|pose|20 15 20|prop_am_cup_mug_stack_01a|Pile de tasses
+cuisine|pose|12 9 10|prop_am_cup_mug_01a|Tasse 1
+cuisine|pose|12 9 10|prop_am_cup_mug_02a|Tasse 2
+cuisine|pose|9 7 6|prop_am_cup_espresso_01e|Tasse à expresso 1
+cuisine|pose|9 7 6|prop_am_cup_espresso_01f|Tasse à expresso 2
+cuisine|pose|9 9 12|prop_am_cup_coffee_01a|Gobelet de café 1
+cuisine|pose|9 9 12|prop_am_cup_coffee_01b|Gobelet de café 2
+cuisine|pose|9 9 12|prop_am_cup_coffee_01c|Gobelet de café 3
+cuisine|pose|9 9 12|prop_am_cup_coffee_01d|Gobelet de café 4
+cuisine|pose|9 9 12|prop_am_cup_coffee_01e|Gobelet de café 5
+cuisine|pose|9 9 12|prop_am_cup_coffee_01f|Gobelet de café 6
+cuisine|pose|9 9 18|prop_am_cup_travel_01a|Gobelet de voyage
+cuisine|pose|20 20 3|prop_am_napkin_cloth_03a|Serviette de table 1
+cuisine|pose|20 20 3|prop_am_napkin_cloth_07a|Serviette de table 2
+cuisine|pose|15 12 14|prop_am_napkin_disp_01a|Distributeur de serviettes 1
+cuisine|pose|15 12 14|prop_am_napkin_disp_02a|Distributeur de serviettes 2
+cuisine|pose|15 12 14|prop_am_napkin_disp_03a|Distributeur de serviettes 3
+cuisine|pose|6 6 14|prop_am_seasoning_grinder_01a|Moulin à épices 1
+cuisine|pose|6 6 14|prop_am_seasoning_grinder_01b|Moulin à épices 2
+cuisine|pose|6 6 14|prop_am_seasoning_shaker_01a|Moulin à épices 3
+cuisine|pose|10 10 15|prop_am_jar_food_01b|Bocal 1
+cuisine|pose|10 10 15|prop_am_jar_food_02a|Bocal 2
+cuisine|pose|10 10 15|prop_am_jar_food_04a|Bocal 3
+cuisine|pose|10 10 15|prop_am_jar_food_04b|Bocal 4
+cuisine|pose|14 10 9|prop_am_sugar_caddy_01a|Sucrier 1
+cuisine|pose|14 10 9|prop_am_sugar_caddy_02a|Sucrier 2
+cuisine|sol|90 40 160|prop_am_wine_displayrack_01a|Présentoir à vin 1
+cuisine|sol|90 40 160|prop_am_wine_displayrack_02a|Présentoir à vin 2
+cuisine|sol|60 30 90|prop_am_winerack_01a|Casier à vin
+nourriture|pose|60 10 32|prop_am_wine_row_01a|Rangée de vin 1
+nourriture|pose|60 10 32|prop_am_wine_row_01b|Rangée de vin 2
+nourriture|pose|60 10 32|prop_am_wine_row_01c|Rangée de vin 3
+nourriture|pose|60 10 32|prop_am_wine_row_01d|Rangée de vin 4
+nourriture|pose|60 10 32|prop_am_wine_row_03a|Rangée de vin 5
+nourriture|pose|60 10 32|prop_am_wine_row_04a|Rangée de vin 6
+nourriture|pose|8 8 32|prop_am_wine_bludgered_bottle_01a|Bouteille de vin 1
+nourriture|pose|8 8 32|prop_am_wine_bludgered_bottle_01b|Bouteille de vin 2
+nourriture|pose|8 8 32|prop_am_wine_chateau_bottle_01a|Bouteille de vin 3
+nourriture|pose|8 8 32|prop_am_wine_chateau_bottle_01b|Bouteille de vin 4
+nourriture|pose|8 8 32|prop_am_wine_chateau_bottle_01c|Bouteille de vin 5
+nourriture|pose|8 8 32|prop_am_wine_costadelperro_bottle_01a|Bouteille de vin 6
+nourriture|pose|8 8 32|prop_am_wine_rockfordhill_bottle_01a|Bouteille de vin 7
+nourriture|pose|8 8 32|prop_am_wine_rockfordhill_bottle_01b|Bouteille de vin 8
+nourriture|pose|8 8 32|prop_am_wine_syrah_bottle_01a|Bouteille de vin 9
+nourriture|pose|8 8 32|prop_am_wine_vinewood_bottle_01a|Bouteille de vin 10
+nourriture|pose|9 9 32|prop_am_champagne_bleuterd_bottle_01a|Bouteille de champagne 1
+nourriture|pose|9 9 32|prop_am_champagne_bleuterd_bottle_01b|Bouteille de champagne 2
+nourriture|pose|9 9 32|prop_am_champagne_bleuterd_bottle_01d|Bouteille de champagne 3
+nourriture|pose|9 9 32|prop_am_champagne_stpompier_bottle_01a|Bouteille de champagne 4
+nourriture|pose|9 9 32|prop_am_champagne_vespuccio_bottle_01b|Bouteille de champagne 5
+nourriture|pose|9 9 28|prop_am_whiskey_johnsamuels_bottle_01a|Bouteille de whisky 1
+nourriture|pose|9 9 28|prop_am_whiskey_johnsamuels_bottle_01b|Bouteille de whisky 2
+nourriture|pose|9 9 28|prop_am_whiskey_macbeth_bottle_01a|Bouteille de whisky 3
+nourriture|pose|9 9 28|prop_am_whiskey_richards_bottle_01a|Bouteille de whisky 4
+nourriture|pose|9 9 28|prop_am_whiskey_satanspit_bottle_01a|Bouteille de whisky 5
+nourriture|pose|9 9 28|prop_am_whiskey_thirdleg_bottle_01a|Bouteille de whisky 6
+nourriture|pose|9 9 28|prop_am_whiskey_thirdleg_bottle_03a|Bouteille de whisky 7
+nourriture|pose|8 8 30|prop_am_vodka_cherenkov_bottle_01a|Bouteille de vodka 1
+nourriture|pose|8 8 30|prop_am_vodka_cherenkov_bottle_01b|Bouteille de vodka 2
+nourriture|pose|8 8 30|prop_am_vodka_pilok_bottle_01a|Bouteille de vodka 3
+nourriture|pose|8 8 30|prop_am_vodka_starling_bottle_01a|Bouteille de vodka 4
+nourriture|pose|8 8 29|prop_am_rum_baracoa_bottle_01a|Bouteille de rhum 1
+nourriture|pose|8 8 29|prop_am_rum_raizdelmal_bottle_03a|Bouteille de rhum 2
+nourriture|pose|8 8 29|prop_am_rum_saltysquid_bottle_01a|Bouteille de rhum 3
+nourriture|pose|8 8 29|prop_am_rum_saltysquid_bottle_01b|Bouteille de rhum 4
+nourriture|pose|8 8 29|prop_am_gin_hudsons_bottle_01f|Bouteille de gin 1
+nourriture|pose|8 8 29|prop_am_gin_windsor_bottle_01c|Bouteille de gin 2
+nourriture|pose|9 9 27|prop_am_tequila_cazafortunas_bottle_02a|Bouteille de tequila 1
+nourriture|pose|9 9 27|prop_am_tequila_chingon_bottle_01a|Bouteille de tequila 2
+nourriture|pose|9 9 27|prop_am_tequila_chingon_bottle_02a|Bouteille de tequila 3
+nourriture|pose|9 9 27|prop_am_tequila_sinsimito_bottle_01a|Bouteille de tequila 4
+nourriture|pose|8 8 30|prop_am_sticazzi_vermouth_bottle_03a|Bouteille de vermouth
+nourriture|pose|60 10 30|prop_am_spirit_row_01a|Rangée de bouteilles 1
+nourriture|pose|60 10 30|prop_am_spirit_row_01b|Rangée de bouteilles 2
+nourriture|pose|60 10 30|prop_am_spirit_row_01c|Rangée de bouteilles 3
+nourriture|pose|60 10 30|prop_am_spirit_row_03a|Rangée de bouteilles 4
+nourriture|pose|60 10 30|prop_am_spirit_row_04a|Rangée de bouteilles 5
+nourriture|pose|60 10 30|prop_am_spirit_row_04c|Rangée de bouteilles 6
+nourriture|pose|60 10 30|prop_am_spirit_row_04d|Rangée de bouteilles 7
+nourriture|pose|60 10 30|prop_am_spirit_row_05b|Rangée de bouteilles 8
+nourriture|pose|60 10 30|prop_am_spirit_row_05c|Rangée de bouteilles 9
+nourriture|pose|6 6 23|prop_am_beer_barracho_bottle_01a|Bouteille de bière 1
+nourriture|pose|6 6 23|prop_am_beer_barracho_bottle_01a_open|Bouteille de bière 2
+nourriture|pose|6 6 23|prop_am_beer_benedict_bottle_01a_open|Bouteille de bière 3
+nourriture|pose|6 6 23|prop_am_beer_blarneys_bottle_01a|Bouteille de bière 4
+nourriture|pose|6 6 23|prop_am_beer_blarneys_bottle_01a_open|Bouteille de bière 5
+nourriture|pose|6 6 23|prop_am_beer_dignity_bottle_01a_open|Bouteille de bière 6
+nourriture|pose|6 6 23|prop_am_beer_dreich_bottle_01a|Bouteille de bière 7
+nourriture|pose|6 6 23|prop_am_beer_dreich_bottle_01a_open|Bouteille de bière 8
+nourriture|pose|6 6 23|prop_am_beer_lavazas_bottle_01a|Bouteille de bière 9
+nourriture|pose|6 6 23|prop_am_beer_lavazas_bottle_01a_open|Bouteille de bière 10
+nourriture|pose|6 6 23|prop_am_beer_logger_bottle_01a|Bouteille de bière 11
+nourriture|pose|6 6 23|prop_am_beer_logger_bottle_01a_open|Bouteille de bière 12
+nourriture|pose|6 6 23|prop_am_beer_logger_bottle_01b_open|Bouteille de bière 13
+nourriture|pose|6 6 23|prop_am_beer_patriot_bottle_01a|Bouteille de bière 14
+nourriture|pose|6 6 23|prop_am_beer_pindayho_bottle_02a|Bouteille de bière 15
+nourriture|pose|6 6 23|prop_am_beer_pindayho_bottle_02a_open|Bouteille de bière 16
+nourriture|pose|6 6 23|prop_am_beer_piswasser_bottle_01a|Bouteille de bière 17
+nourriture|pose|6 6 23|prop_am_beer_piswasser_bottle_01a_open|Bouteille de bière 18
+nourriture|pose|6 6 23|prop_am_beer_piswasser_bottle_01b_open|Bouteille de bière 19
+nourriture|pose|6 6 23|prop_am_beer_steamboat_bottle_01a|Bouteille de bière 20
+nourriture|pose|6 6 23|prop_am_beer_steamboat_bottle_01a_open|Bouteille de bière 21
+nourriture|pose|6 6 23|prop_am_beer_stronzo_bottle_01a|Bouteille de bière 22
+nourriture|pose|6 6 23|prop_am_beer_stronzo_bottle_01a_open|Bouteille de bière 23
+nourriture|pose|7 7 12|prop_am_beer_barracho_can_01a|Canette de bière 1
+nourriture|pose|7 7 12|prop_am_beer_barracho_can_01a_open|Canette de bière 2
+nourriture|pose|7 7 12|prop_am_beer_barracho_can_02a|Canette de bière 3
+nourriture|pose|7 7 12|prop_am_beer_dreich_can_01a_open|Canette de bière 4
+nourriture|pose|7 7 12|prop_am_beer_helles_can_01a_open|Canette de bière 5
+nourriture|pose|7 7 12|prop_am_beer_lavazas_can_01a_open|Canette de bière 6
+nourriture|pose|7 7 12|prop_am_beer_logger_can_01a|Canette de bière 7
+nourriture|pose|7 7 12|prop_am_beer_logger_can_01a_open|Canette de bière 8
+nourriture|pose|7 7 12|prop_am_beer_logger_can_01b_open|Canette de bière 9
+nourriture|pose|7 7 12|prop_am_beer_patriot_can_01a|Canette de bière 10
+nourriture|pose|7 7 12|prop_am_beer_patriot_can_01a_open|Canette de bière 11
+nourriture|pose|7 7 12|prop_am_beer_patriot_can_02a|Canette de bière 12
+nourriture|pose|7 7 12|prop_am_beer_patriot_can_02a_open|Canette de bière 13
+nourriture|pose|7 7 12|prop_am_beer_pindayho_can_02a_open|Canette de bière 14
+nourriture|pose|7 7 12|prop_am_beer_piswasser_can_01a_open|Canette de bière 15
+nourriture|pose|7 7 12|prop_am_beer_piswasser_can_01b|Canette de bière 16
+nourriture|pose|7 7 12|prop_am_beer_piswasser_can_01b_open|Canette de bière 17
+nourriture|pose|7 7 12|prop_am_beer_piswasser_can_02a|Canette de bière 18
+nourriture|pose|7 7 12|prop_am_beer_piswasser_can_02a_open|Canette de bière 19
+nourriture|pose|7 7 12|prop_am_beer_piswasser_can_02b_open|Canette de bière 20
+nourriture|pose|7 7 12|prop_am_beer_pridebrew_can_02a_open|Canette de bière 21
+nourriture|pose|7 7 12|prop_am_beer_resaca_can_02a|Canette de bière 22
+nourriture|pose|7 7 12|prop_am_beer_resaca_can_02a_open|Canette de bière 23
+nourriture|pose|7 7 12|prop_am_beer_steamboat_can_01a_open|Canette de bière 24
+nourriture|pose|7 7 12|prop_am_beer_steamboat_can_02a_open|Canette de bière 25
+nourriture|pose|27 20 20|prop_am_beer_barracho_pack_02a|Pack de bières 1
+nourriture|pose|27 20 20|prop_am_beer_barracho_pack_03a|Pack de bières 2
+nourriture|pose|27 20 20|prop_am_beer_benedict_pack_01a|Pack de bières 3
+nourriture|pose|27 20 20|prop_am_beer_benedict_pack_03a|Pack de bières 4
+nourriture|pose|27 20 20|prop_am_beer_blarneys_pack_03a|Pack de bières 5
+nourriture|pose|27 20 20|prop_am_beer_dignity_pack_01a|Pack de bières 6
+nourriture|pose|27 20 20|prop_am_beer_dreich_pack_05a|Pack de bières 7
+nourriture|pose|27 20 20|prop_am_beer_lavazas_pack_01a|Pack de bières 8
+nourriture|pose|27 20 20|prop_am_beer_logger_pack_01a|Pack de bières 9
+nourriture|pose|27 20 20|prop_am_beer_logger_pack_03b|Pack de bières 10
+nourriture|pose|27 20 20|prop_am_beer_patriot_pack_01a|Pack de bières 11
+nourriture|pose|27 20 20|prop_am_beer_patriot_pack_02a|Pack de bières 12
+nourriture|pose|27 20 20|prop_am_beer_pindayho_pack_03a|Pack de bières 13
+nourriture|pose|27 20 20|prop_am_beer_piswasser_pack_01a|Pack de bières 14
+nourriture|pose|27 20 20|prop_am_beer_steamboat_pack_02a|Pack de bières 15
+nourriture|pose|7 7 24|prop_am_soda_ecola_bottle_01a|Bouteille de soda 1
+nourriture|pose|7 7 24|prop_am_soda_sprunk_bottle_01a|Bouteille de soda 2
+nourriture|pose|7 7 12|prop_am_soda_brownsteins_can_01a|Canette de soda 1
+nourriture|pose|7 7 12|prop_am_soda_ecola_can_01a|Canette de soda 2
+nourriture|pose|7 7 12|prop_am_soda_ecola_can_01a_open|Canette de soda 3
+nourriture|pose|7 7 12|prop_am_soda_ecola_light_can_01a|Canette de soda 4
+nourriture|pose|7 7 12|prop_am_soda_fizzazz_can_01e|Canette de soda 5
+nourriture|pose|7 7 12|prop_am_soda_fizzazz_can_01e_open|Canette de soda 6
+nourriture|pose|7 7 12|prop_am_soda_mrenigma_can_01b|Canette de soda 7
+nourriture|pose|7 7 12|prop_am_soda_sprunk_can_01a|Canette de soda 8
+nourriture|pose|7 7 12|prop_am_soda_sprunk_can_01b|Canette de soda 9
+nourriture|pose|7 7 12|prop_am_soda_sprunk_can_01c|Canette de soda 10
+nourriture|pose|27 20 13|prop_am_soda_aztecagold_pack_01c|Pack de sodas 1
+nourriture|pose|27 20 13|prop_am_soda_ecola_light_pack_01a|Pack de sodas 2
+nourriture|pose|27 20 13|prop_am_soda_ecola_pack_01a|Pack de sodas 3
+nourriture|pose|27 20 13|prop_am_soda_ecola_pack_01b|Pack de sodas 4
+nourriture|pose|27 20 13|prop_am_soda_mrenigma_pack_01a|Pack de sodas 5
+nourriture|pose|27 20 13|prop_am_soda_sprunk_pack_01a|Pack de sodas 6
+nourriture|pose|27 20 13|prop_am_soda_zesta_pack_01a|Pack de sodas 7
+nourriture|pose|7 7 22|prop_am_water_raine_bottle_01a|Bouteille d'eau 1
+nourriture|pose|7 7 22|prop_am_water_raine_bottle_02a|Bouteille d'eau 2
+nourriture|pose|10 10 24|prop_am_milk_carton_01b|Brique de lait
+nourriture|pose|15 15 27|prop_am_milk_jug_01a|Bidon de lait 1
+nourriture|pose|15 15 27|prop_am_milk_jug_02a|Bidon de lait 2
+nourriture|pose|12 10 24|prop_am_juice_bottle_popple_01a|Jus de fruits 1
+nourriture|pose|12 10 24|prop_am_juice_carton_juiceloose_01b|Jus de fruits 2
+nourriture|pose|12 10 24|prop_am_juice_carton_tuckers_01a|Jus de fruits 3
+nourriture|pose|12 10 24|prop_am_juice_jug_tuckers_01a|Jus de fruits 4
+nourriture|pose|12 10 24|prop_am_juice_pack_01a|Jus de fruits 5
+nourriture|pose|12 10 24|prop_am_juice_pack_02a|Jus de fruits 6
+nourriture|pose|12 10 24|prop_am_juice_pack_03a|Jus de fruits 7
+nourriture|pose|12 10 24|prop_am_juice_row_01a|Jus de fruits 8
+nourriture|pose|12 10 24|prop_am_juice_row_02a|Jus de fruits 9
+nourriture|pose|40 20 30|prop_am_cereal_stack_01a|Boîtes de céréales
+nourriture|pose|11 11 19|prop_am_drink_cocktail_01a|Cocktail 1
+nourriture|pose|11 11 19|prop_am_drink_cocktail_01b|Cocktail 2
+nourriture|pose|11 11 19|prop_am_drink_cocktail_02a|Cocktail 3
+nourriture|pose|11 11 19|prop_am_drink_cocktail_02b|Cocktail 4
+nourriture|pose|11 11 19|prop_am_drink_cocktail_03a|Cocktail 5
+nourriture|pose|11 11 19|prop_am_drink_cocktail_03b|Cocktail 6
+nourriture|pose|11 11 19|prop_am_drink_cocktail_03c|Cocktail 7
+nourriture|pose|11 11 19|prop_am_drink_cocktail_03d|Cocktail 8
+nourriture|pose|9 9 16|prop_am_drink_champagne_01a|Boisson servie 1
+nourriture|pose|9 9 16|prop_am_drink_coffee_01a|Boisson servie 2
+nourriture|pose|9 9 16|prop_am_drink_coffee_02a|Boisson servie 3
+nourriture|pose|9 9 16|prop_am_drink_coffee_02c|Boisson servie 4
+nourriture|pose|9 9 16|prop_am_drink_coffee_03a|Boisson servie 5
+nourriture|pose|9 9 16|prop_am_drink_smoothie_01a|Boisson servie 6
+nourriture|pose|9 9 16|prop_am_drink_whiskey_01a|Boisson servie 7
+nourriture|pose|9 9 16|prop_am_drink_wine_01a|Boisson servie 8
+nourriture|pose|36 36 5|prop_am_food_box_pizza_01a|Boîte à pizza
+nourriture|pose|13 13 8|prop_am_food_burger_01a|Hamburger
+nourriture|pose|15 10 6|prop_am_food_croissant_01a|Croissant
+nourriture|pose|18 8 6|prop_am_food_hotdog_01b|Hot-dog
+nourriture|pose|14 14 9|prop_am_food_noodle_01a|Nouilles
+nourriture|pose|16 12 7|prop_am_sandwich_01a|Sandwich 1
+nourriture|pose|16 12 7|prop_am_sandwich_03a|Sandwich 2
+nourriture|pose|18 14 14|prop_am_banana_01a|Fruit 1
+nourriture|pose|18 14 14|prop_am_lime_01a|Fruit 2
+nourriture|pose|18 14 14|prop_am_mango_01a|Fruit 3
+nourriture|pose|18 14 14|prop_am_orange_01a|Fruit 4
+nourriture|pose|18 14 14|prop_am_pineapple_01a|Fruit 5
+nourriture|pose|18 14 14|prop_am_watermelon_01a|Fruit 6
+nourriture|pose|40 30 20|prop_am_clutter_food_02a|Provisions 1
+nourriture|pose|40 30 20|prop_am_clutter_food_04a|Provisions 2
+commerce|pose|10 10 1|prop_am_coaster_bar_01a|Sous-verre 1
+commerce|pose|10 10 1|prop_am_coaster_bar_01b|Sous-verre 2
+commerce|pose|10 10 1|prop_am_coaster_bar_02a|Sous-verre 3
+commerce|pose|10 10 25|prop_am_shaker_bar_01a|Shaker 1
+commerce|pose|10 10 25|prop_am_shaker_cocktail_01a|Shaker 2
+commerce|pose|10 10 25|prop_am_shaker_sugar_01a|Shaker 3
+commerce|pose|24 24 24|prop_am_ice_bucket_01a|Seau à glace
+commerce|pose|40 25 50|prop_am_bar_pump_01a|Tireuse à bière
+commerce|pose|80 25 45|prop_am_bar_display_spirits_01a|Présentoir à bouteilles 1
+commerce|pose|80 25 45|prop_am_bar_display_spirits_01b|Présentoir à bouteilles 2
+commerce|pose|80 25 45|prop_am_bar_display_spirits_02a|Présentoir à bouteilles 3
+commerce|pose|60 60 80|prop_am_drinks_dispenser_01a|Fontaine à boissons 1
+commerce|pose|60 60 80|prop_am_drinks_dispenser_02a|Fontaine à boissons 2
+commerce|pose|60 60 80|prop_am_drinks_dispenser_04a|Fontaine à boissons 3
+commerce|pose|60 60 80|prop_am_drinks_dispenser_247_01a|Fontaine à boissons 4
+commerce|sol|80 45 85|prop_am_drinks_trolley_01a|Chariot à boissons
+commerce|sol|200 75 110|prop_am_counter_cafe_02a|Comptoir de café
+commerce|sol|120 60 110|prop_am_counter_candy_01a|Comptoir à confiseries
+commerce|sol|150 65 100|prop_am_counter_retail_08a|Comptoir de magasin 1
+commerce|sol|150 65 100|prop_am_counter_retail_08b|Comptoir de magasin 2
+commerce|sol|150 65 100|prop_am_counter_retail_12b|Comptoir de magasin 3
+commerce|sol|150 65 100|prop_am_counter_retail_18a|Comptoir de magasin 4
+commerce|sol|150 65 100|prop_am_counter_retail_18c|Comptoir de magasin 5
+commerce|sol|150 65 100|prop_am_counter_retail_18d|Comptoir de magasin 6
+commerce|sol|120 70 130|prop_am_counter_food_hot_02a|Vitrine chauffante
+commerce|sol|60 50 120|prop_am_maitre_stand_01a|Pupitre d'accueil 1
+commerce|sol|60 50 120|prop_am_maitre_stand_02a|Pupitre d'accueil 2
+commerce|sol|120 55 100|prop_am_waiter_station_02a|Desserte de service
+commerce|sol|120 60 100|prop_am_display_jeweller_01f|Vitrine de bijouterie 1
+commerce|sol|120 60 100|prop_am_display_jeweller_01k|Vitrine de bijouterie 2
+commerce|pose|10 15 20|prop_am_till_scanner_01a|Lecteur de caisse
+commerce|pose|40 45 35|prop_am_till_01a|Caisse 1
+commerce|pose|40 45 35|prop_am_till_03a|Caisse 2
+commerce|pose|40 45 35|prop_am_till_04a|Caisse 3
+commerce|sol|95 85 185|prop_am_vending_coffee_01a|Distributeur automatique 1
+commerce|sol|95 85 185|prop_am_vending_snacks_01a|Distributeur automatique 2
+commerce|sol|95 85 185|prop_am_vending_soda_01a|Distributeur automatique 3
+commerce|sol|95 85 185|prop_am_vending_soda_02a|Distributeur automatique 4
+commerce|sol|95 85 185|prop_am_vending_water_01a|Distributeur automatique 5
+commerce|sol|30 30 120|prop_am_gumball_01a|Distributeur de bonbons 1
+commerce|sol|30 30 120|prop_am_gumball_02a|Distributeur de bonbons 2
+commerce|mur|25 30 75|prop_am_barber_pole_01a|Enseigne de barbier
+commerce|mur|90 4 60|prop_am_menu_wall_01a|Menu mural
+bureau|sol|35 35 130|prop_am_watercooler_01a|Fontaine à eau
+commerce|mur|45 40 60|prop_am_water_fountain_02a|Fontaine à boire
+sdb|sol|62 62 88|prop_am_washing_machine_02a|Lave-linge
+sdb|sol|62 65 88|prop_am_dryer_01a|Sèche-linge
+sdb|sol|50 38 45|prop_am_washing_basket_01a|Panier à linge 1
+sdb|sol|50 38 45|prop_am_washing_basket_02a|Panier à linge 2
+sdb|sol|50 38 45|prop_am_washing_basket_03a|Panier à linge 3
+sdb|sol|45 45 65|prop_am_laundry_bag_01a|Sac de linge
+sdb|sol|90 60 80|prop_am_laundry_cart_01a|Chariot à linge
+sdb|sol|110 55 95|prop_am_clothes_horse_01a|Étendoir à linge
+sdb|pose|35 18 22|prop_am_clutter_toiletries_12a|Produits de toilette 1
+sdb|pose|35 18 22|prop_am_clutter_toiletries_13a|Produits de toilette 2
+sdb|pose|35 18 22|prop_am_clutter_toiletries_14a|Produits de toilette 3
+sdb|pose|35 25 22|prop_am_toiletroll_pack_01a|Paquet de papier toilette 1
+sdb|pose|35 25 22|prop_am_toiletroll_pack_02b|Paquet de papier toilette 2
+sdb|pose|12 12 11|prop_am_toiletroll_01a|Papier toilette 1
+sdb|pose|12 12 11|prop_am_toiletroll_01b|Papier toilette 2
+sdb|pose|12 12 11|prop_am_toiletroll_02a|Papier toilette 3
+sdb|pose|13 9 4|prop_am_soap_dish_01a|Porte-savon
+sdb|pose|8 8 18|prop_am_soap_bottle_01a|Flacon de savon 1
+sdb|pose|8 8 18|prop_am_soap_bottle_01b|Flacon de savon 2
+sdb|pose|8 8 18|prop_am_soap_bottle_02a|Flacon de savon 3
+sdb|pose|8 6 21|prop_am_shampoo_01a|Shampoing
+sdb|pose|50 35 30|prop_am_towel_pile_1h_01a|Pile de serviettes 1
+sdb|pose|50 35 30|prop_am_towel_pile_2h_01a|Pile de serviettes 2
+sdb|pose|50 35 30|prop_am_towel_pile_3h_01c|Pile de serviettes 3
+sdb|pose|50 35 30|prop_am_towel_pile_3h_01d|Pile de serviettes 4
+sdb|pose|50 35 30|prop_am_towel_pile_3h_01e|Pile de serviettes 5
+sdb|pose|50 35 30|prop_am_towel_pile_4h_01a|Pile de serviettes 6
+sdb|pose|50 35 30|prop_am_towel_pile_6h_01a|Pile de serviettes 7
+sdb|pose|40 15 15|prop_am_towel_roll_01a|Serviette roulée 1
+sdb|pose|40 15 15|prop_am_towel_roll_02a|Serviette roulée 2
+sdb|pose|40 15 15|prop_am_towel_roll_03a|Serviette roulée 3
+sdb|pose|40 15 15|prop_am_towel_roll_04a|Serviette roulée 4
+sdb|mur|60 10 90|prop_am_towels_hanging_01b|Serviettes suspendues 1
+sdb|mur|60 10 90|prop_am_towels_hanging_02b|Serviettes suspendues 2
+exterieur|pose|90 180 3|prop_am_towel_beach_02a|Serviette de plage
+sdb|pose|45 32 8|prop_am_towel_01a|Serviette 1
+sdb|pose|45 32 8|prop_am_towel_01b|Serviette 2
+sdb|pose|45 32 8|prop_am_towel_02a|Serviette 3
+sdb|pose|45 32 8|prop_am_towel_02b|Serviette 4
+deco|sol|90 60 3|prop_am_int_clutter_mat_05a|Paillasson
+deco|sol|180 90 3|prop_am_mat_bamboo_01a|Natte en bambou
+exterieur|sol|80 80 220|prop_am_beach_shower_01a|Douche de plage
+sdb|pose|32 32 32|prop_am_bucket_02a|Seau 1
+sdb|pose|32 32 32|prop_am_bucket_03a|Seau 2
+sdb|pose|32 32 32|prop_am_bucket_04a|Seau 3
+sdb|pose|32 32 32|prop_am_bucket_04b|Seau 4
+sdb|pose|32 32 32|prop_am_bucket_05a|Seau 5
+sdb|sol|60 40 90|prop_am_mopbucket_01a|Seau de ménage 1
+sdb|sol|60 40 90|prop_am_mopbucket_02a|Seau de ménage 2
+sdb|sol|35 45 105|prop_am_vacuum_01a|Aspirateur
+sdb|sol|35 10 140|prop_am_tool_broom_01a|Balai 1
+sdb|sol|35 10 140|prop_am_tool_broom_01b|Balai 2
+sdb|sol|35 10 140|prop_am_tool_broom_02a|Balai 3
+sdb|sol|35 10 140|prop_am_tool_broom_03a|Balai 4
+sdb|sol|110 55 105|prop_am_cleaning_trolley_01a|Chariot de ménage
+sdb|pose|12 9 28|prop_am_cleaner_lit_01a|Produit d'entretien 1
+sdb|pose|12 9 28|prop_am_cleaner_lit_02a|Produit d'entretien 2
+sdb|pose|12 9 28|prop_am_cleaner_lit_03a|Produit d'entretien 3
+sdb|pose|12 9 28|prop_am_cleaner_multi_01a|Produit d'entretien 4
+sdb|pose|12 9 28|prop_am_cleaner_mystaspot_03a|Produit d'entretien 5
+sdb|pose|12 9 28|prop_am_cleaner_row_01a|Produit d'entretien 6
+sdb|pose|12 9 28|prop_am_cleaner_row_01b|Produit d'entretien 7
+sdb|pose|12 9 28|prop_am_cleaner_row_02b|Produit d'entretien 8
+sdb|pose|12 9 28|prop_am_cleaner_spray_01a|Produit d'entretien 9
+sdb|pose|12 9 28|prop_am_cleaner_spray_sanitox_01b|Produit d'entretien 10
+eclairage|plafond|75 75 80|prop_am_light_chandelier_01a|Lustre
+eclairage|plafond|125 125 45|prop_am_light_fan_01a|Ventilateur avec lampe 1
+eclairage|plafond|125 125 45|prop_am_light_fan_01b|Ventilateur avec lampe 2
+eclairage|plafond|125 125 45|prop_am_light_fan_02a|Ventilateur avec lampe 3
+eclairage|plafond|125 125 45|prop_am_light_fan_02b|Ventilateur avec lampe 4
+eclairage|plafond|125 125 45|prop_am_light_fan_03a|Ventilateur avec lampe 5
+eclairage|plafond|125 125 45|prop_am_light_fan_03b|Ventilateur avec lampe 6
+eclairage|plafond|125 125 45|prop_am_light_fan_04a|Ventilateur avec lampe 7
+eclairage|plafond|125 125 45|prop_am_light_fan_05a|Ventilateur avec lampe 8
+eclairage|plafond|125 125 45|prop_am_light_fan_05b|Ventilateur avec lampe 9
+eclairage|plafond|125 125 45|prop_am_light_fan_06a|Ventilateur avec lampe 10
+eclairage|plafond|125 125 45|prop_am_light_fan_06b|Ventilateur avec lampe 11
+eclairage|plafond|125 125 45|prop_am_light_fan_07a|Ventilateur avec lampe 12
+eclairage|plafond|125 125 45|prop_am_light_fan_08a|Ventilateur avec lampe 13
+eclairage|plafond|125 125 45|prop_am_light_fan_08b|Ventilateur avec lampe 14
+eclairage|plafond|125 125 45|prop_am_light_fan_09a|Ventilateur avec lampe 15
+eclairage|plafond|125 125 45|prop_am_light_fan_10a|Ventilateur avec lampe 16
+eclairage|plafond|125 125 45|prop_am_light_fan_10b|Ventilateur avec lampe 17
+eclairage|plafond|125 125 45|prop_am_light_kitchen_fan_01a|Ventilateur de cuisine avec lampe
+eclairage|plafond|40 40 75|prop_am_light_pendant_bowl_01a|Suspension 1
+eclairage|plafond|40 40 75|prop_am_light_pendant_bowl_03a|Suspension 2
+eclairage|plafond|40 40 75|prop_am_light_pendant_drum_07a|Suspension 3
+eclairage|plafond|40 40 75|prop_am_light_pendant_orb_02a|Suspension 4
+eclairage|plafond|40 40 75|prop_am_light_pendant_orb_02c|Suspension 5
+eclairage|plafond|40 40 75|prop_am_light_pendant_shade_03a|Suspension 6
+eclairage|plafond|40 40 75|prop_am_light_pendant_shade_08a|Suspension 7
+eclairage|plafond|40 40 75|prop_am_light_pendant_shade_13a|Suspension 8
+eclairage|plafond|40 40 75|prop_am_light_pendant_shade_15a|Suspension 9
+eclairage|plafond|40 40 75|prop_am_light_pendant_shade_17a|Suspension 10
+eclairage|plafond|40 40 75|prop_am_light_pendant_shade_20b|Suspension 11
+eclairage|plafond|40 40 75|prop_am_light_pendant_shade_20c|Suspension 12
+eclairage|plafond|40 40 75|prop_am_light_pendant_shade_22a|Suspension 13
+eclairage|plafond|45 45 25|prop_am_ceilinglight_01a|Plafonnier 1
+eclairage|plafond|45 45 25|prop_am_ceilinglight_01b|Plafonnier 2
+eclairage|plafond|45 45 25|prop_am_ceilinglight_02a|Plafonnier 3
+eclairage|plafond|45 45 25|prop_am_ceilinglight_02b|Plafonnier 4
+eclairage|plafond|45 45 25|prop_am_ceilinglight_03a|Plafonnier 5
+eclairage|plafond|45 45 25|prop_am_ceilinglight_04a|Plafonnier 6
+eclairage|plafond|45 45 25|prop_am_ceilinglight_05a|Plafonnier 7
+eclairage|plafond|45 45 25|prop_am_ceilinglight_06a|Plafonnier 8
+eclairage|plafond|45 45 25|prop_am_ceilinglight_07a|Plafonnier 9
+eclairage|plafond|45 45 25|prop_am_ceilinglight_07b|Plafonnier 10
+eclairage|plafond|45 45 25|prop_am_ceilinglight_09a|Plafonnier 11
+eclairage|plafond|45 45 25|prop_am_ceilinglight_09b|Plafonnier 12
+eclairage|plafond|45 45 25|prop_am_ceilinglight_10a|Plafonnier 13
+eclairage|plafond|45 45 25|prop_am_ceilinglight_12a|Plafonnier 14
+eclairage|plafond|45 45 25|prop_am_ceilinglight_13a|Plafonnier 15
+eclairage|plafond|45 45 25|prop_am_ceilinglight_15a|Plafonnier 16
+eclairage|plafond|45 45 25|prop_am_ceilinglight_16a|Plafonnier 17
+eclairage|plafond|45 45 25|prop_am_ceilinglight_16b|Plafonnier 18
+eclairage|plafond|45 45 25|prop_am_ceilinglight_19a|Plafonnier 19
+eclairage|plafond|45 45 25|prop_am_ceilinglight_19b|Plafonnier 20
+eclairage|plafond|45 45 25|prop_am_ceilinglight_19c|Plafonnier 21
+eclairage|plafond|45 45 25|prop_am_ceilinglight_20a|Plafonnier 22
+eclairage|plafond|45 45 25|prop_am_ceilinglight_21a|Plafonnier 23
+eclairage|plafond|45 45 25|prop_am_ceilinglight_22a|Plafonnier 24
+eclairage|plafond|45 45 25|prop_am_ceilinglight_25a|Plafonnier 25
+eclairage|plafond|45 45 25|prop_am_ceilinglight_25b|Plafonnier 26
+eclairage|plafond|45 45 25|prop_am_ceilinglight_26a|Plafonnier 27
+eclairage|plafond|45 45 25|prop_am_ceilinglight_30a|Plafonnier 28
+eclairage|plafond|42 42 18|prop_am_light_flush_bowl_02a|Plafonnier 29
+eclairage|plafond|42 42 18|prop_am_light_flush_bowl_03b|Plafonnier 30
+eclairage|plafond|42 42 18|prop_am_light_flush_circle_01a|Plafonnier 31
+eclairage|plafond|42 42 18|prop_am_light_flush_round_05a|Plafonnier 32
+eclairage|plafond|18 18 10|prop_am_light_ceiling_recessed_02a|Spot encastré 1
+eclairage|plafond|18 18 10|prop_am_light_ceiling_recessed_03a|Spot encastré 2
+eclairage|plafond|40 40 55|prop_am_light_chinese_lantern_01a|Lanterne en papier
+eclairage|plafond|30 30 60|prop_am_light_hanging_lantern_01a|Lanterne suspendue
+eclairage|plafond|12 18 22|prop_am_light_track_04_head|Spot sur rail 1
+eclairage|plafond|12 18 22|prop_am_light_track_04_head_a|Spot sur rail 2
+eclairage|plafond|12 18 22|prop_am_light_track_05_head|Spot sur rail 3
+eclairage|plafond|12 18 22|prop_am_light_track_05_head_a|Spot sur rail 4
+eclairage|plafond|12 18 22|prop_am_light_track_06_head|Spot sur rail 5
+eclairage|plafond|120 14 20|prop_am_light_track_04|Rail de spots 1
+eclairage|plafond|120 14 20|prop_am_light_track_04_a|Rail de spots 2
+eclairage|plafond|120 14 20|prop_am_light_track_05|Rail de spots 3
+eclairage|plafond|120 60 10|prop_am_light_panel_fluoro_01a|Dalle lumineuse 1
+eclairage|plafond|120 60 10|prop_am_light_panel_fluoro_01b|Dalle lumineuse 2
+eclairage|plafond|120 60 10|prop_am_light_panel_fluoro_02a|Dalle lumineuse 3
+eclairage|plafond|120 60 10|prop_am_light_panel_led_01a|Dalle lumineuse 4
+eclairage|plafond|120 60 10|prop_am_light_panel_led_01b|Dalle lumineuse 5
+eclairage|plafond|125 20 12|prop_am_light_utility_fluoro_01a|Néon d'atelier 1
+eclairage|plafond|125 20 12|prop_am_light_utility_fluoro_01b|Néon d'atelier 2
+eclairage|plafond|125 20 12|prop_am_light_utility_fluoro_02a|Néon d'atelier 3
+eclairage|plafond|125 20 12|prop_am_light_utility_fluoro_02b|Néon d'atelier 4
+eclairage|plafond|125 20 12|prop_am_light_utility_fluoro_02c|Néon d'atelier 5
+eclairage|plafond|125 20 12|prop_am_light_utility_fluoro_02d|Néon d'atelier 6
+eclairage|plafond|125 20 12|prop_am_light_utility_fluoro_02f|Néon d'atelier 7
+eclairage|plafond|125 20 12|prop_am_light_utility_fluoro_03c|Néon d'atelier 8
+eclairage|plafond|125 20 12|prop_am_light_utility_fluoro_03e|Néon d'atelier 9
+eclairage|plafond|125 20 12|prop_am_light_utility_fluoro_04b|Néon d'atelier 10
+eclairage|plafond|125 20 12|prop_am_light_utility_fluoro_diff_01a|Néon d'atelier 11
+eclairage|plafond|125 20 12|prop_am_light_utility_fluoro_diff_01d|Néon d'atelier 12
+eclairage|plafond|125 20 12|prop_am_light_utility_fluoro_diff_02a|Néon d'atelier 13
+eclairage|plafond|125 20 12|prop_am_light_utility_led_01a|Néon d'atelier 14
+eclairage|plafond|45 45 50|prop_am_light_highbay_02a|Lampe d'entrepôt
+eclairage|plafond|8 8 14|prop_am_light_bulb_01a|Ampoule
+eclairage|plafond|45 45 50|prop_am_ind_light_02b|Lampe industrielle 1
+eclairage|plafond|45 45 50|prop_am_ind_light_03a|Lampe industrielle 2
+eclairage|plafond|45 45 50|prop_am_ind_light_03b|Lampe industrielle 3
+eclairage|plafond|45 45 50|prop_am_ind_light_03c|Lampe industrielle 4
+eclairage|plafond|45 45 50|prop_am_ind_light_04a|Lampe industrielle 5
+eclairage|plafond|45 45 50|prop_am_ind_light_05a|Lampe industrielle 6
+eclairage|plafond|45 45 50|prop_am_ind_light_07b|Lampe industrielle 7
+eclairage|plafond|45 45 50|prop_am_ind_light_08a|Lampe industrielle 8
+eclairage|mur|45 20 14|prop_am_light_sconce_picture_01a|Applique pour tableau 1
+eclairage|mur|45 20 14|prop_am_light_sconce_picture_02a|Applique pour tableau 2
+eclairage|mur|20 18 32|prop_am_light_sconce_barn_01a|Applique 1
+eclairage|mur|20 18 32|prop_am_light_sconce_barn_02a|Applique 2
+eclairage|mur|20 18 32|prop_am_light_sconce_box_03a|Applique 3
+eclairage|mur|20 18 32|prop_am_light_sconce_halfcylinder_01a|Applique 4
+eclairage|mur|20 18 32|prop_am_light_sconce_halfmoon_02a|Applique 5
+eclairage|mur|20 18 32|prop_am_light_sconce_shade_05a|Applique 6
+eclairage|mur|20 18 32|prop_am_light_sconce_shade_07a|Applique 7
+eclairage|mur|20 18 32|prop_am_light_sconce_shield_01a|Applique 8
+eclairage|mur|20 18 32|prop_am_light_sconce_spot_01a|Applique 9
+eclairage|mur|20 18 32|prop_am_light_sconce_tube_03a|Applique 10
+eclairage|mur|20 18 30|prop_am_light_wall_18a|Applique 11
+eclairage|mur|22 20 34|prop_am_walllight_01a|Applique 12
+eclairage|mur|22 20 34|prop_am_walllight_01b|Applique 13
+eclairage|mur|22 20 34|prop_am_walllight_02a|Applique 14
+eclairage|mur|22 20 34|prop_am_walllight_02b|Applique 15
+eclairage|mur|22 20 34|prop_am_walllight_03a|Applique 16
+eclairage|mur|22 20 34|prop_am_walllight_04a|Applique 17
+eclairage|mur|22 20 34|prop_am_walllight_04b|Applique 18
+eclairage|mur|22 20 34|prop_am_walllight_04c|Applique 19
+eclairage|mur|22 20 34|prop_am_walllight_05a|Applique 20
+eclairage|mur|22 20 34|prop_am_walllight_06a|Applique 21
+eclairage|mur|22 20 34|prop_am_walllight_06b|Applique 22
+eclairage|mur|22 20 34|prop_am_walllight_07a|Applique 23
+eclairage|mur|22 20 34|prop_am_walllight_07b|Applique 24
+eclairage|mur|22 20 34|prop_am_walllight_08a|Applique 25
+eclairage|mur|22 20 34|prop_am_walllight_08b|Applique 26
+eclairage|mur|22 20 34|prop_am_walllight_08c|Applique 27
+eclairage|mur|22 20 34|prop_am_walllight_09a|Applique 28
+eclairage|mur|22 20 34|prop_am_walllight_10a|Applique 29
+eclairage|mur|22 20 34|prop_am_walllight_11a|Applique 30
+eclairage|mur|22 20 34|prop_am_walllight_12a|Applique 31
+eclairage|mur|22 20 34|prop_am_walllight_12b|Applique 32
+eclairage|mur|22 20 34|prop_am_walllight_12c|Applique 33
+eclairage|mur|22 20 34|prop_am_walllight_13a|Applique 34
+eclairage|mur|22 20 34|prop_am_walllight_13b|Applique 35
+eclairage|mur|22 20 34|prop_am_walllight_14a|Applique 36
+eclairage|mur|22 20 34|prop_am_walllight_15a|Applique 37
+eclairage|mur|22 20 34|prop_am_walllight_15b|Applique 38
+eclairage|mur|22 20 34|prop_am_walllight_17a|Applique 39
+eclairage|mur|22 20 34|prop_am_walllight_18a|Applique 40
+eclairage|mur|22 20 34|prop_am_walllight_18b|Applique 41
+eclairage|mur|22 20 34|prop_am_walllight_19a|Applique 42
+eclairage|mur|22 20 34|prop_am_walllight_20a|Applique 43
+eclairage|mur|22 20 34|prop_am_walllight_21b|Applique 44
+eclairage|mur|22 20 34|prop_am_walllight_22a|Applique 45
+eclairage|mur|22 20 34|prop_am_walllight_23a|Applique 46
+eclairage|mur|22 20 34|prop_am_walllight_23b|Applique 47
+eclairage|mur|22 20 34|prop_am_walllight_25a|Applique 48
+eclairage|mur|22 20 34|prop_am_walllight_28a|Applique 49
+eclairage|mur|22 20 34|prop_am_walllight_29a|Applique 50
+eclairage|mur|22 20 34|prop_am_walllight_29b|Applique 51
+eclairage|mur|22 20 34|prop_am_walllight_32a|Applique 52
+eclairage|mur|22 20 34|prop_am_walllight_33a|Applique 53
+eclairage|mur|22 20 34|prop_am_walllight_35a|Applique 54
+eclairage|mur|22 20 34|prop_am_walllight_36a|Applique 55
+eclairage|mur|22 20 34|prop_am_walllight_37a|Applique 56
+eclairage|mur|22 20 34|prop_am_walllight_37b|Applique 57
+eclairage|mur|22 20 34|prop_am_walllight_38a|Applique 58
+eclairage|mur|22 20 34|prop_am_walllight_38b|Applique 59
+eclairage|mur|22 20 34|prop_am_walllight_40a|Applique 60
+eclairage|mur|22 20 34|prop_am_walllight_41a|Applique 61
+eclairage|mur|22 20 34|prop_am_walllight_43a|Applique 62
+eclairage|mur|22 20 34|prop_am_walllight_43b|Applique 63
+eclairage|mur|22 20 34|prop_am_walllight_44a|Applique 64
+eclairage|mur|22 20 34|prop_am_walllight_44b|Applique 65
+eclairage|mur|22 20 34|prop_am_walllight_45a|Applique 66
+eclairage|mur|22 20 34|prop_am_walllight_45b|Applique 67
+eclairage|mur|22 20 34|prop_am_walllight_47a|Applique 68
+eclairage|mur|22 20 34|prop_am_walllight_49a|Applique 69
+eclairage|mur|22 20 34|prop_am_walllight_49b|Applique 70
+eclairage|mur|22 20 34|prop_am_walllight_51a|Applique 71
+eclairage|mur|22 20 34|prop_am_walllight_52a|Applique 72
+eclairage|mur|22 20 34|prop_am_walllight_54a|Applique 73
+eclairage|mur|22 20 34|prop_am_walllight_55a|Applique 74
+eclairage|mur|22 20 34|prop_am_walllight_57a|Applique 75
+eclairage|mur|22 20 34|prop_am_walllight_58a|Applique 76
+eclairage|mur|22 20 34|prop_am_walllight_58b|Applique 77
+eclairage|mur|22 16 26|prop_am_light_wall_utility_01a|Applique d'extérieur 1
+eclairage|mur|22 16 26|prop_am_light_wall_utility_02a|Applique d'extérieur 2
+eclairage|mur|60 10 6|prop_am_light_under_cabinet_02b|Réglette sous meuble 1
+eclairage|mur|60 10 6|prop_am_light_under_cabinet_03a|Réglette sous meuble 2
+eclairage|mur|60 10 6|prop_am_light_under_cabinet_03b|Réglette sous meuble 3
+eclairage|sol|42 42 165|prop_am_floorlight_01a|Lampadaire 1
+eclairage|sol|42 42 165|prop_am_floorlight_01b|Lampadaire 2
+eclairage|sol|42 42 165|prop_am_floorlight_02a|Lampadaire 3
+eclairage|sol|42 42 165|prop_am_floorlight_03a|Lampadaire 4
+eclairage|sol|42 42 165|prop_am_floorlight_03b|Lampadaire 5
+eclairage|sol|42 42 165|prop_am_floorlight_04a|Lampadaire 6
+eclairage|sol|42 42 165|prop_am_floorlight_04b|Lampadaire 7
+eclairage|sol|42 42 165|prop_am_light_floor_01a|Lampadaire 8
+eclairage|sol|42 42 165|prop_am_light_floor_arc_01a|Lampadaire 9
+eclairage|sol|42 42 165|prop_am_light_floor_club_shade_02a|Lampadaire 10
+eclairage|sol|42 42 165|prop_am_light_floor_club_shade_04a|Lampadaire 11
+eclairage|sol|42 42 165|prop_am_light_floor_club_shade_07a|Lampadaire 12
+eclairage|sol|42 42 165|prop_am_light_floor_lamp_01a|Lampadaire 13
+eclairage|sol|42 42 165|prop_am_light_floor_torchiere_05a|Lampadaire 14
+exterieur|sol|45 45 165|prop_am_floorlight_patio_01a|Lampadaire de terrasse
+bureau|pose|25 45 50|prop_am_light_table_task_02a|Lampe de bureau
+eclairage|pose|28 28 50|prop_am_light_table_01a|Lampe à poser 1
+eclairage|pose|28 28 50|prop_am_light_table_box_01a|Lampe à poser 2
+eclairage|pose|28 28 50|prop_am_light_table_club_shade_01a|Lampe à poser 3
+eclairage|pose|28 28 50|prop_am_light_table_club_shade_04a|Lampe à poser 4
+eclairage|pose|28 28 50|prop_am_light_table_club_shade_05a|Lampe à poser 5
+eclairage|pose|28 28 50|prop_am_light_table_cordless_drum_01a|Lampe à poser 6
+eclairage|pose|28 28 50|prop_am_light_table_cordless_drum_02a|Lampe à poser 7
+eclairage|pose|28 28 50|prop_am_light_table_cube_01a|Lampe à poser 8
+eclairage|pose|28 28 50|prop_am_light_table_cylinder_02a|Lampe à poser 9
+eclairage|pose|28 28 50|prop_am_light_table_liquid_lamp_01a|Lampe à poser 10
+eclairage|pose|28 28 50|prop_am_light_table_task_swing_02a|Lampe à poser 11
+eclairage|pose|28 28 50|prop_am_light_table_urn_02a|Lampe à poser 12
+eclairage|pose|28 28 50|prop_am_light_table_urn_03a|Lampe à poser 13
+eclairage|pose|28 28 50|prop_am_light_table_urn_08a|Lampe à poser 14
+eclairage|pose|28 28 38|prop_am_light_globe_lamp_01a|Lampe globe
+eclairage|pose|28 20 30|prop_am_light_love_lamp_01a|Lampe cœur
+eclairage|pose|20 20 42|prop_am_light_pineapple_lamp_01a|Lampe ananas
+eclairage|pose|18 18 30|prop_am_light_glass_candle_lantern_01a|Lanterne en verre 1
+eclairage|pose|18 18 30|prop_am_light_glass_candle_lantern_01b|Lanterne en verre 2
+eclairage|pose|18 18 30|prop_am_light_glass_candle_lantern_01c|Lanterne en verre 3
+eclairage|pose|20 20 34|prop_am_lantern_01a|Lanterne 1
+eclairage|pose|20 20 34|prop_am_light_lantern_01b|Lanterne 2
+eclairage|plafond|35 35 45|prop_am_light_stage_01a|Projecteur de scène 1
+eclairage|plafond|35 35 45|prop_am_light_stage_02a|Projecteur de scène 2
+eclairage|plafond|35 35 45|prop_am_stage_light_02a|Projecteur de scène 3
+eclairage|plafond|35 35 45|prop_am_stage_light_02b|Projecteur de scène 4
+eclairage|plafond|40 40 45|prop_am_dj_light_01a|Projecteur de fête
+exterieur|sol|18 18 60|prop_am_garden_light_01a|Lampe de jardin 1
+exterieur|sol|18 18 60|prop_am_garden_light_03a|Lampe de jardin 2
+exterieur|sol|18 18 60|prop_am_garden_light_04a|Lampe de jardin 3
+exterieur|sol|18 18 60|prop_am_light_garden_01a|Lampe de jardin 4
+exterieur|sol|18 18 60|prop_am_pathlight_01a|Borne de jardin 1
+exterieur|sol|18 18 60|prop_am_pathlight_02a|Borne de jardin 2
+exterieur|sol|18 18 60|prop_am_pathlight_06a|Borne de jardin 3
+exterieur|sol|18 18 60|prop_am_pathlight_14a|Borne de jardin 4
+exterieur|sol|14 14 165|prop_am_torch_tiki_01a|Torche de jardin 1
+exterieur|sol|14 14 165|prop_am_torch_tiki_02a|Torche de jardin 2
+eclairage|pose|18 18 25|prop_am_lamp_salt_01a|Lampe de sel 1
+eclairage|pose|18 18 25|prop_am_lamp_salt_01b|Lampe de sel 2
+eclairage|pose|14 14 28|prop_am_lamp_candle_01a|Bougeoir 1
+eclairage|pose|14 14 28|prop_am_lamp_candle_02a|Bougeoir 2
+deco|pose|12 12 32|prop_am_candlestick_02c|Chandelier
+deco|pose|25 20 20|prop_am_candles_01a|Bougies 1
+deco|pose|25 20 20|prop_am_candles_03a|Bougies 2
+deco|pose|8 8 16|prop_am_candle_03a|Bougie 1
+deco|pose|8 8 16|prop_am_candle_04a|Bougie 2
+deco|pose|8 8 16|prop_am_candle_05a|Bougie 3
+deco|pose|8 8 16|prop_am_candle_06a|Bougie 4
+deco|pose|8 8 16|prop_am_candle_09a|Bougie 5
+eclairage|mur|200 6 30|prop_am_fairylight_01d|Guirlande lumineuse
+exterieur|mur|300 10 40|prop_am_festoonlight_01b|Guirlande de terrasse 1
+exterieur|mur|300 10 40|prop_am_festoonlight_01c|Guirlande de terrasse 2
+exterieur|mur|300 10 40|prop_am_festoonlight_01d|Guirlande de terrasse 3
+deco|mur|70 10 45|prop_am_sign_neon_benedict_01a|Néon décoratif 1
+deco|mur|70 10 45|prop_am_sign_neon_blarneys_01a|Néon décoratif 2
+deco|mur|70 10 45|prop_am_sign_neon_cocktail_01a|Néon décoratif 3
+deco|mur|70 10 45|prop_am_sign_neon_open_02a|Néon décoratif 4
+deco|mur|70 10 45|prop_am_sign_neon_open_03a|Néon décoratif 5
+deco|mur|70 10 45|prop_am_sign_neon_open_04a|Néon décoratif 6
+deco|mur|70 10 45|prop_am_sign_neon_patriot_01a|Néon décoratif 7
+deco|mur|70 10 45|prop_am_sign_neon_patriotbeer_01a|Néon décoratif 8
+deco|mur|80 5 60|prop_am_house_wallart_03a|Tableau 1
+deco|mur|80 5 60|prop_am_house_wallart_03b|Tableau 2
+deco|mur|80 5 60|prop_am_house_wallart_06b|Tableau 3
+deco|mur|80 5 60|prop_am_house_wallart_07c|Tableau 4
+deco|mur|80 5 60|prop_am_house_wallart_10b|Tableau 5
+deco|mur|80 5 60|prop_am_house_wallart_11b|Tableau 6
+deco|mur|80 5 60|prop_am_house_wallart_13a|Tableau 7
+deco|mur|80 5 60|prop_am_house_wallart_15a|Tableau 8
+deco|mur|80 5 60|prop_am_house_wallart_17a|Tableau 9
+deco|mur|80 5 60|prop_am_house_wallart_18a|Tableau 10
+deco|mur|80 5 60|prop_am_house_wallart_19a|Tableau 11
+bureau|mur|90 4 60|prop_am_wall_board_cork_01a|Tableau de liège 1
+bureau|mur|90 4 60|prop_am_wall_board_cork_01b|Tableau de liège 2
+bureau|mur|90 4 60|prop_am_wall_board_cork_02a|Tableau de liège 3
+deco|mur|32 6 32|prop_am_clock_wall_01a|Horloge murale 1
+deco|mur|32 6 32|prop_am_clock_wall_01b|Horloge murale 2
+deco|sol|50 35 205|prop_am_clock_grandfather_01a|Horloge de parquet
+deco|mur|28 5 60|prop_am_dream_catcher_01a|Attrape-rêves
+deco|sol|50 50 110|prop_am_art_sculpture_01a|Sculpture 1
+deco|sol|50 50 110|prop_am_art_sculpture_01b|Sculpture 2
+deco|sol|50 50 110|prop_am_art_sculpture_01c|Sculpture 3
+deco|pose|20 20 22|prop_am_orn_spiritual_01a|Objet spirituel 1
+deco|pose|20 20 22|prop_am_orn_spiritual_bowl_singing_01a|Objet spirituel 2
+deco|pose|20 20 22|prop_am_orn_spiritual_crystal_grid_01a|Objet spirituel 3
+deco|pose|20 20 22|prop_am_orn_spiritual_incence_01a|Objet spirituel 4
+deco|pose|16 16 20|prop_am_orn_crystal_02a|Cristal 1
+deco|pose|16 16 20|prop_am_orn_crystal_ball_01a|Cristal 2
+deco|pose|28 10 28|prop_am_orn_plate_01a|Assiette décorative
+deco|pose|28 28 12|prop_am_orn_bowl_02a|Coupe décorative
+deco|pose|18 18 24|prop_am_orn_glasspot_01a|Pot en verre
+deco|pose|38 28 5|prop_am_orn_tray_01a|Plateau décoratif
+deco|pose|18 14 26|prop_am_orn_car_05a|Bibelot 1
+deco|pose|18 14 26|prop_am_orn_clown_01a|Bibelot 2
+deco|pose|18 14 26|prop_am_orn_clown_01b|Bibelot 3
+deco|pose|18 14 26|prop_am_orn_dancer_01a|Bibelot 4
+deco|pose|18 14 26|prop_am_orn_elephant_01a|Bibelot 5
+deco|pose|18 14 26|prop_am_orn_figure_01a|Bibelot 6
+deco|pose|18 14 26|prop_am_orn_figurine_01a|Bibelot 7
+deco|pose|18 14 26|prop_am_orn_figurine_03a|Bibelot 8
+deco|pose|18 14 26|prop_am_orn_figurine_04a|Bibelot 9
+deco|pose|18 14 26|prop_am_orn_fish_02a|Bibelot 10
+deco|pose|18 14 26|prop_am_orn_flamenco_01a|Bibelot 11
+deco|pose|18 14 26|prop_am_orn_girl_01a|Bibelot 12
+deco|pose|18 14 26|prop_am_orn_horse_01b|Bibelot 13
+deco|pose|18 14 26|prop_am_orn_modern_04a|Bibelot 14
+deco|pose|18 14 26|prop_am_orn_modern_05a|Bibelot 15
+deco|pose|18 14 26|prop_am_orn_obelisk_01a|Bibelot 16
+deco|pose|18 14 26|prop_am_orn_rooster_01a|Bibelot 17
+deco|pose|18 14 26|prop_am_orn_shell_03a|Bibelot 18
+deco|pose|18 14 26|prop_am_orn_stones_01b|Bibelot 19
+deco|pose|18 14 26|prop_am_orn_surf_01a|Bibelot 20
+deco|pose|9 9 16|prop_am_desktop_bobble_01a|Figurine à ressort
+deco|pose|20 20 36|prop_am_vase_01a|Vase 1
+deco|pose|20 20 36|prop_am_vase_06a|Vase 2
+deco|pose|20 20 36|prop_am_vase_08a|Vase 3
+deco|pose|20 20 36|prop_am_vase_19b|Vase 4
+deco|pose|32 32 42|prop_am_globe_01a|Globe terrestre
+deco|mur|110 4 75|prop_am_map_vintage_01a|Carte ancienne
+deco|pose|70 25 18|prop_am_wooden_alligator_01a|Alligator en bois
+deco|pose|40 30 45|prop_am_bird_taxidermy_06a|Oiseau empaillé
+deco|mur|60 55 85|prop_am_trophy_deer_01a|Trophée de cerf 1
+deco|mur|60 55 85|prop_am_trophy_deer_antler_02a|Trophée de cerf 2
+deco|mur|95 18 45|prop_am_trophy_fish_01a|Poisson naturalisé 1
+deco|mur|95 18 45|prop_am_trophy_fish_02a|Poisson naturalisé 2
+deco|mur|95 18 45|prop_am_trophy_fish_03a|Poisson naturalisé 3
+deco|mur|95 18 45|prop_am_trophy_fish_05a|Poisson naturalisé 4
+deco|mur|95 18 45|prop_am_trophy_fish_06a|Poisson naturalisé 5
+deco|mur|95 18 45|prop_am_trophy_fish_07a|Poisson naturalisé 6
+deco|mur|95 18 45|prop_am_trophy_fish_08a|Poisson naturalisé 7
+deco|mur|95 18 45|prop_am_trophy_fish_09a|Poisson naturalisé 8
+deco|pose|16 14 32|prop_am_trophy_generic_03a|Coupe de champion
+deco|pose|12 10 14|prop_am_jewel_earring_01b|Bijou 1
+deco|pose|12 10 14|prop_am_jewel_mug_01a|Bijou 2
+deco|pose|12 10 14|prop_am_jewel_necklace_02a|Bijou 3
+deco|pose|12 10 14|prop_am_jewel_watch_01b|Bijou 4
+deco|pose|12 10 14|prop_am_jewel_watch_02a|Bijou 5
+deco|mur|180 14 240|prop_am_curtain_ds08_apt_01a|Rideau
+deco|pose|32 32 28|prop_am_pumpkin_01a|Citrouille 1
+deco|pose|32 32 28|prop_am_pumpkin_01b|Citrouille 2
+exterieur|plafond|14 14 70|prop_am_wind_chimes_01a|Carillon 1
+exterieur|plafond|14 14 70|prop_am_wind_chimes_03a|Carillon 2
+exterieur|plafond|14 14 70|prop_am_wind_chimes_04a|Carillon 3
+exterieur|plafond|14 14 70|prop_am_wind_chimes_05a|Carillon 4
+exterieur|sol|20 18 45|prop_am_gnome_01a|Nain de jardin 1
+exterieur|sol|20 18 45|prop_am_gnome_02a|Nain de jardin 2
+exterieur|sol|20 18 45|prop_am_gnome_03a|Nain de jardin 3
+exterieur|sol|35 30 75|prop_am_garden_ornament_bird_02a|Ornement de jardin 1
+exterieur|sol|35 30 75|prop_am_garden_ornament_bird_04a|Ornement de jardin 2
+exterieur|sol|35 30 75|prop_am_garden_ornament_flamingo_01a|Ornement de jardin 3
+exterieur|sol|35 30 75|prop_am_garden_ornament_flamingo_02a|Ornement de jardin 4
+exterieur|sol|35 30 75|prop_am_garden_ornament_insect_01a|Ornement de jardin 5
+exterieur|sol|35 30 75|prop_am_garden_ornament_mushroom_01a|Ornement de jardin 6
+exterieur|sol|35 30 75|prop_am_garden_ornament_mushroom_02a|Ornement de jardin 7
+exterieur|sol|35 30 75|prop_am_garden_ornament_seahorse_01a|Ornement de jardin 8
+exterieur|sol|35 30 75|prop_am_garden_ornament_windmill_01a|Ornement de jardin 9
+exterieur|sol|35 35 50|prop_am_garden_flower_01b|Fleurs de jardin
+exterieur|sol|90 90 80|prop_am_garden_jet_fountain_01a|Fontaine
+exterieur|sol|55 55 85|prop_am_birdbath_01a|Bain d'oiseaux
+deco|sol|50 50 60|prop_am_pot_roman_01a|Pot antique 1
+deco|sol|50 50 60|prop_am_pot_roman_02a|Pot antique 2
+deco|sol|50 50 60|prop_am_pot_roman_08a|Pot antique 3
+deco|sol|42 42 42|prop_am_pot_01c|Pot 1
+deco|sol|42 42 42|prop_am_pot_01d|Pot 2
+deco|sol|42 42 42|prop_am_pot_02b|Pot 3
+deco|sol|42 42 42|prop_am_pot_03a|Pot 4
+deco|sol|42 42 42|prop_am_pot_04a|Pot 5
+exterieur|pose|38 18 32|prop_am_wateringcan_01a|Arrosoir
+deco|plafond|125 125 40|prop_am_fan_ceiling_01a|Ventilateur de plafond 1
+deco|plafond|125 125 40|prop_am_fan_ceiling_04a|Ventilateur de plafond 2
+deco|plafond|125 125 40|prop_am_fan_ceiling_08a|Ventilateur de plafond 3
+deco|plafond|125 125 40|prop_am_fan_ceiling_08c|Ventilateur de plafond 4
+deco|plafond|125 125 40|prop_am_fan_ceiling_11a|Ventilateur de plafond 5
+bureau|pose|32 25 42|prop_am_fan_desk_02a|Ventilateur de bureau
+salon|sol|45 45 120|prop_am_fan_floor_01a|Ventilateur sur pied 1
+salon|sol|45 45 120|prop_am_fan_stand_01a|Ventilateur sur pied 2
+salon|sol|45 45 120|prop_am_fan_stand_01b|Ventilateur sur pied 3
+salon|sol|45 45 120|prop_am_fan_tower_01a|Ventilateur sur pied 4
+salon|mur|45 35 50|prop_am_fan_wall_01a|Ventilateur mural 1
+salon|mur|45 35 50|prop_am_fan_wall_03a|Ventilateur mural 2
+salon|sol|45 35 60|prop_am_fan_03a|Ventilateur
+exterieur|sol|80 80 220|prop_am_patio_heater_01a|Chauffage de terrasse 1
+exterieur|sol|80 80 220|prop_am_patio_heater_03a|Chauffage de terrasse 2
+exterieur|sol|95 95 45|prop_am_firepit_03a|Brasero 1
+exterieur|sol|95 95 45|prop_am_firepit_06a|Brasero 2
+exterieur|sol|50 50 115|prop_am_chiminea_01a|Cheminée de jardin
+exterieur|sol|320 320 270|prop_am_gazebo_01a|Tonnelle 1
+exterieur|sol|320 320 270|prop_am_gazebo_02a|Tonnelle 2
+exterieur|sol|270 270 260|prop_am_parasol_01a|Parasol 1
+exterieur|sol|270 270 260|prop_am_parasol_02a|Parasol 2
+exterieur|sol|270 270 260|prop_am_parasol_03a|Parasol 3
+exterieur|sol|270 270 260|prop_am_parasol_03a_lights|Parasol 4
+exterieur|sol|270 270 260|prop_am_parasol_03b|Parasol 5
+exterieur|sol|270 270 260|prop_am_parasol_03b_bolted|Parasol 6
+exterieur|sol|270 270 260|prop_am_parasol_03c|Parasol 7
+exterieur|sol|270 270 260|prop_am_parasol_04a|Parasol 8
+exterieur|sol|270 270 260|prop_am_parasol_04k|Parasol 9
+exterieur|sol|270 270 260|prop_am_parasol_05a|Parasol 10
+exterieur|sol|270 270 260|prop_am_parasol_06a|Parasol 11
+exterieur|sol|270 270 260|prop_am_parasol_06a_bolted|Parasol 12
+exterieur|sol|270 270 260|prop_am_parasol_07a|Parasol 13
+exterieur|sol|270 270 260|prop_am_parasol_07b|Parasol 14
+exterieur|sol|270 270 260|prop_am_parasol_07h|Parasol 15
+exterieur|sol|270 270 260|prop_am_parasol_08a|Parasol 16
+exterieur|sol|270 270 260|prop_am_parasol_08b|Parasol 17
+exterieur|sol|270 270 260|prop_am_parasol_09b|Parasol 18
+exterieur|sol|270 270 260|prop_am_parasol_12a|Parasol 19
+exterieur|sol|270 270 260|prop_am_parasol_13b|Parasol 20
+exterieur|sol|270 270 260|prop_am_parasol_aldentes_01a|Parasol 21
+exterieur|sol|270 270 260|prop_am_parasol_atlantishotel_01b|Parasol 22
+exterieur|sol|270 270 260|prop_am_parasol_beach_01a|Parasol 23
+exterieur|sol|270 270 260|prop_am_parasol_beach_01b|Parasol 24
+exterieur|sol|270 270 260|prop_am_parasol_beach_02a|Parasol 25
+exterieur|sol|270 270 260|prop_am_parasol_beach_02b|Parasol 26
+exterieur|sol|270 270 260|prop_am_parasol_beach_03a|Parasol 27
+exterieur|sol|270 270 260|prop_am_parasol_beach_03b|Parasol 28
+exterieur|sol|270 270 260|prop_am_parasol_beach_03c|Parasol 29
+exterieur|sol|270 270 260|prop_am_parasol_beach_04a|Parasol 30
+exterieur|sol|270 270 260|prop_am_parasol_beach_04b|Parasol 31
+exterieur|sol|270 270 260|prop_am_parasol_beach_04c|Parasol 32
+exterieur|sol|270 270 260|prop_am_parasol_beanmachine_02a|Parasol 33
+exterieur|sol|270 270 260|prop_am_parasol_cazzotto_01a|Parasol 34
+exterieur|sol|270 270 260|prop_am_parasol_charlestonhotelbar_01a|Parasol 35
+exterieur|sol|270 270 260|prop_am_parasol_coolbeans_01a|Parasol 36
+exterieur|sol|270 270 260|prop_am_parasol_cordeliahotel_01b|Parasol 37
+exterieur|sol|270 270 260|prop_am_parasol_deliciosogrill_01a|Parasol 38
+exterieur|sol|270 270 260|prop_am_parasol_divino_01a|Parasol 39
+exterieur|sol|270 270 260|prop_am_parasol_ecola_01a|Parasol 40
+exterieur|sol|270 270 260|prop_am_parasol_hoteldixon_01a|Parasol 41
+exterieur|sol|270 270 260|prop_am_parasol_imperialhotel_01b|Parasol 42
+exterieur|sol|270 270 260|prop_am_parasol_mimi_01a|Parasol 43
+exterieur|sol|270 270 260|prop_am_parasol_oceanviewhotel_01a|Parasol 44
+exterieur|sol|270 270 260|prop_am_parasol_pisswasser_01a|Parasol 45
+exterieur|sol|270 270 260|prop_am_parasol_ramensushibar_01a|Parasol 46
+exterieur|sol|270 270 260|prop_am_parasol_ricecity_01b|Parasol 47
+exterieur|sol|270 270 260|prop_am_parasol_seahorsehotel_01b|Parasol 48
+exterieur|sol|270 270 260|prop_am_parasol_shermanhotel_01b|Parasol 49
+exterieur|sol|270 270 260|prop_am_parasol_thebuckingham_01a|Parasol 50
+exterieur|sol|270 270 260|prop_am_parasol_zoomburger_01a|Parasol 51
+exterieur|sol|130 75 130|prop_am_bbq_smoker_01a|Fumoir
+exterieur|sol|120 60 115|prop_am_bbq_01a|Barbecue 1
+exterieur|sol|120 60 115|prop_am_bbq_02a|Barbecue 2
+exterieur|sol|120 60 115|prop_am_bbq_03a|Barbecue 3
+exterieur|sol|120 60 115|prop_am_bbq_04a|Barbecue 4
+exterieur|sol|120 60 115|prop_am_bbq_05a|Barbecue 5
+exterieur|sol|120 60 115|prop_am_bbq_06a|Barbecue 6
+exterieur|sol|120 60 115|prop_am_bbq_07a|Barbecue 7
+exterieur|sol|120 60 115|prop_am_bbq_08a|Barbecue 8
+exterieur|sol|120 60 115|prop_am_bbq_08b|Barbecue 9
+exterieur|sol|120 60 115|prop_am_bbq_09a|Barbecue 10
+exterieur|sol|65 42 42|prop_am_coolbox_01a|Glacière 1
+exterieur|sol|65 42 42|prop_am_coolbox_01b|Glacière 2
+exterieur|sol|65 42 42|prop_am_coolbox_02a|Glacière 3
+exterieur|sol|65 42 42|prop_am_coolbox_02b|Glacière 4
+exterieur|sol|65 42 42|prop_am_coolbox_03a|Glacière 5
+exterieur|sol|65 42 42|prop_am_coolbox_04a|Glacière 6
+exterieur|sol|65 42 42|prop_am_coolbox_04b|Glacière 7
+exterieur|sol|65 42 42|prop_am_coolbox_04c|Glacière 8
+exterieur|sol|65 42 42|prop_am_coolbox_05a|Glacière 9
+exterieur|sol|65 42 42|prop_am_coolbox_06a|Glacière 10
+deco|pose|20 20 85|prop_am_umbrella_souv_01a|Parapluie
+deco|sol|80 60 20|prop_am_dog_bed_01a|Panier pour chien
+deco|sol|24 24 8|prop_am_dog_bowl_01a|Gamelle
+deco|sol|18 10 8|prop_am_dog_toy_02a|Jouet pour chien 1
+deco|sol|18 10 8|prop_am_dog_toy_04a|Jouet pour chien 2
+deco|sol|16 10 8|prop_am_cat_toy_01a|Jouet pour chat
+exterieur|sol|85 105 90|prop_am_doghouse_01a|Niche
+exterieur|sol|180 180 40|prop_am_paddlingpool_02a|Pataugeoire
+exterieur|sol|140 110 60|prop_am_inflatable_01a|Bouée géante 1
+exterieur|sol|140 110 60|prop_am_inflatable_alligator_01a|Bouée géante 2
+exterieur|sol|140 110 60|prop_am_inflatable_dinghy_01a|Bouée géante 3
+exterieur|sol|140 110 60|prop_am_inflatable_flamingo_01a|Bouée géante 4
+exterieur|sol|140 110 60|prop_am_inflatable_flamingo_01b|Bouée géante 5
+exterieur|sol|140 110 60|prop_am_inflatable_floatie_01a|Bouée géante 6
+exterieur|sol|140 110 60|prop_am_inflatable_lilo_01a|Bouée géante 7
+exterieur|sol|140 110 60|prop_am_inflatable_turtle_01a|Bouée géante 8
+exterieur|sol|140 110 60|prop_am_inflatable_weiner_01a|Bouée géante 9
+electronique|pose|5 17 3|prop_am_tv_remote_01a|Télécommande
+electronique|pose|32 24 7|prop_am_tv_cablebox_01a|Décodeur
+commerce|mur|120 8 70|prop_am_tv_menu_01a|Écran de menu
+electronique|sol|130 20 80|prop_am_tv_boxed_01a|Télévision en carton
+electronique|pose|35 20 40|prop_am_tv_ariel_01a|Antenne de télévision
+electronique|pose|120 28 75|prop_am_tv_01a|Télévision 1
+electronique|pose|120 28 75|prop_am_tv_02b|Télévision 2
+electronique|pose|120 28 75|prop_am_tv_02d|Télévision 3
+electronique|pose|120 28 75|prop_am_tv_03a|Télévision 4
+electronique|pose|120 28 75|prop_am_tv_03b|Télévision 5
+electronique|pose|120 28 75|prop_am_tv_04b|Télévision 6
+electronique|pose|120 28 75|prop_am_tv_05a|Télévision 7
+electronique|pose|120 28 75|prop_am_tv_07a|Télévision 8
+electronique|pose|120 28 75|prop_am_tv_08b|Télévision 9
+electronique|pose|120 28 75|prop_am_tv_10a|Télévision 10
+electronique|pose|45 35 28|prop_am_stereo_02a|Chaîne hi-fi 1
+electronique|pose|45 35 28|prop_am_stereo_03a|Chaîne hi-fi 2
+electronique|sol|70 60 120|prop_am_speaker_stage_01a|Enceinte de scène 1
+electronique|sol|70 60 120|prop_am_speaker_stage_01c|Enceinte de scène 2
+electronique|pose|28 14 16|prop_am_speaker_portable_01a|Enceinte portable 1
+electronique|pose|28 14 16|prop_am_speaker_portable_02a|Enceinte portable 2
+electronique|mur|22 20 34|prop_am_speaker_wall_01a|Enceinte murale
+electronique|sol|32 32 80|prop_am_speaker_01a|Enceinte 1
+electronique|sol|32 32 80|prop_am_speaker_03a|Enceinte 2
+electronique|sol|32 32 80|prop_am_speaker_04a|Enceinte 3
+electronique|sol|32 32 80|prop_am_speaker_07a|Enceinte 4
+electronique|sol|32 32 80|prop_am_speaker_08a|Enceinte 5
+electronique|sol|32 32 80|prop_am_speaker_09a|Enceinte 6
+electronique|pose|45 36 16|prop_am_turntable_02b|Platine vinyle
+chambre|pose|20 12 10|prop_am_radio_alarm_01a|Radio-réveil 1
+chambre|pose|20 12 10|prop_am_radio_alarm_01b|Radio-réveil 2
+electronique|pose|30 12 20|prop_am_radio_01a|Radio
+electronique|pose|42 32 10|prop_am_vcr_01a|Magnétoscope
+electronique|pose|16 11 6|prop_am_game_controller_01a|Manette de jeu
+electronique|sol|25 20 100|prop_am_cd_storage_01a|Colonne à disques
+electronique|pose|30 20 15|prop_am_clutter_dvdcases_03a|Boîtiers de films 1
+electronique|pose|30 20 15|prop_am_clutter_dvdcases_04a|Boîtiers de films 2
+electronique|pose|30 20 15|prop_am_clutter_dvdcases_05a|Boîtiers de films 3
+electronique|sol|170 75 105|prop_am_dj_desk_01a|Table de mixage
+electronique|pose|60 50 16|prop_am_analoguemixer_01a|Console de mixage
+electronique|sol|180 90 100|prop_am_studio_mixing_01a|Console de studio
+electronique|sol|40 40 160|prop_am_microphone_stand_01a|Micro sur pied 1
+electronique|sol|40 40 160|prop_am_microphone_stand_02a|Micro sur pied 2
+electronique|pose|14 14 28|prop_am_microphone_tabletop_02a|Micro de table
+electronique|pose|19 18 9|prop_am_headphones_01a|Casque audio
+loisirs|sol|60 30 50|prop_am_guitar_amp_02a|Ampli de guitare
+loisirs|sol|45 15 120|prop_am_guitar_case_01a|Étui de guitare
+loisirs|sol|35 12 100|prop_am_guitar_electric_01a|Guitare électrique 1
+loisirs|sol|35 12 100|prop_am_guitar_electric_02a|Guitare électrique 2
+loisirs|sol|130 40 90|prop_am_piano_keyboard_02a|Piano électrique
+loisirs|sol|150 270 82|prop_am_pool_table_01a|Billard
+loisirs|sol|4 4 145|prop_am_pool_cue_01a|Queue de billard
+loisirs|pose|30 27 6|prop_am_pool_triangle_01a|Triangle de billard
+loisirs|pose|4 4 8|prop_am_chess_pawn_01a|Pion d'échecs
+loisirs|pose|45 45 10|prop_am_chess_01a|Jeu d'échecs
+loisirs|pose|12 9 3|prop_am_playing_cards_01a|Cartes à jouer 1
+loisirs|pose|12 9 3|prop_am_playing_cards_01b|Cartes à jouer 2
+loisirs|pose|12 9 3|prop_am_playing_cards_01c|Cartes à jouer 3
+loisirs|pose|12 9 3|prop_am_playing_cards_02a|Cartes à jouer 4
+loisirs|pose|12 9 3|prop_am_playing_cards_02b|Cartes à jouer 5
+loisirs|pose|12 9 3|prop_am_playing_cards_02c|Cartes à jouer 6
+loisirs|pose|8 13 2|prop_am_card_tarot_deck_01a|Tarot 1
+loisirs|pose|8 13 2|prop_am_card_tarot_single_01a|Tarot 2
+loisirs|pose|8 13 2|prop_am_card_tarot_single_01c|Tarot 3
+loisirs|pose|8 13 2|prop_am_card_tarot_single_01d|Tarot 4
+loisirs|sol|52 25 200|prop_am_surfboard_01a|Planche de surf 1
+loisirs|sol|52 25 200|prop_am_surfboard_02a|Planche de surf 2
+loisirs|sol|52 25 200|prop_am_surfboard_03a|Planche de surf 3
+loisirs|sol|52 12 105|prop_am_boogie_board_01a|Bodyboard
+sport|sol|38 38 115|prop_am_golf_bag_01a|Sac de golf 1
+sport|sol|38 38 115|prop_am_golf_bag_01b|Sac de golf 2
+bureau|pose|36 28 24|prop_am_laptop_01a|Ordinateur portable 1
+bureau|pose|36 28 24|prop_am_laptop_01b|Ordinateur portable 2
+bureau|pose|36 28 24|prop_am_laptop_02a|Ordinateur portable 3
+bureau|pose|36 28 24|prop_am_laptop_02b|Ordinateur portable 4
+bureau|sol|21 45 45|prop_am_pc_tower_01a|Unité centrale 1
+bureau|sol|21 45 45|prop_am_pc_tower_02a|Unité centrale 2
+bureau|sol|21 45 45|prop_am_pc_tower_04a|Unité centrale 3
+bureau|pose|45 16 4|prop_am_pc_keyboard_01a|Clavier
+bureau|pose|7 11 4|prop_am_pc_mouse_01a|Souris 1
+bureau|pose|7 11 4|prop_am_pc_mouse_03a|Souris 2
+bureau|pose|50 45 45|prop_am_pc_01a|Ordinateur 1
+bureau|pose|50 45 45|prop_am_pc_01b|Ordinateur 2
+bureau|pose|55 22 45|prop_am_monitor_crt_01a|Écran d'ordinateur 1
+bureau|pose|55 22 45|prop_am_monitor_lcd_01a|Écran d'ordinateur 2
+bureau|pose|55 22 45|prop_am_monitor_lcd_01d|Écran d'ordinateur 3
+bureau|pose|55 22 45|prop_am_monitor_lcd_01g|Écran d'ordinateur 4
+bureau|pose|45 40 28|prop_am_printer_02a|Imprimante
+bureau|sol|65 65 115|prop_am_copier_01a|Photocopieur
+bureau|sol|35 25 50|prop_am_shredder_01a|Destructeur de papier
+bureau|pose|22 20 10|prop_am_phone_desk_01a|Téléphone de bureau 1
+bureau|pose|22 20 10|prop_am_phone_desk_02a|Téléphone de bureau 2
+bureau|pose|22 20 10|prop_am_phone_desk_03a|Téléphone de bureau 3
+bureau|mur|20 12 26|prop_am_phone_wall_02a|Téléphone mural
+bureau|mur|14 6 22|prop_am_intercom_01a|Interphone 1
+bureau|mur|14 6 22|prop_am_intercom_02a|Interphone 2
+bureau|pose|40 28 20|prop_am_clutter_desk_01a|Affaires de bureau 1
+bureau|pose|40 28 20|prop_am_clutter_desk_01b|Affaires de bureau 2
+bureau|pose|40 28 20|prop_am_clutter_desk_02a|Affaires de bureau 3
+bureau|pose|40 28 20|prop_am_clutter_desk_04a|Affaires de bureau 4
+bureau|pose|40 28 20|prop_am_clutter_desk_05a|Affaires de bureau 5
+bureau|pose|40 28 20|prop_am_clutter_desk_06a|Affaires de bureau 6
+bureau|pose|40 28 20|prop_am_clutter_desk_07a|Affaires de bureau 7
+bureau|pose|40 28 20|prop_am_clutter_desk_08a|Affaires de bureau 8
+bureau|pose|12 12 14|prop_am_desktop_holder_01a|Pot à crayons 1
+bureau|pose|12 12 14|prop_am_desktop_holder_02a|Pot à crayons 2
+bureau|pose|38 28 28|prop_am_clutter_filing_01a|Dossiers classés 1
+bureau|pose|38 28 28|prop_am_clutter_filing_01b|Dossiers classés 2
+bureau|pose|38 28 28|prop_am_clutter_filing_02a|Dossiers classés 3
+bureau|pose|32 28 10|prop_am_clutter_paper_02a|Papiers 1
+bureau|pose|32 28 10|prop_am_clutter_paper_03a|Papiers 2
+bureau|pose|32 28 10|prop_am_clutter_paper_04a|Papiers 3
+bureau|pose|32 24 15|prop_am_folder_stack_01a|Pile de dossiers 1
+bureau|pose|32 24 15|prop_am_folder_stack_02a|Pile de dossiers 2
+bureau|pose|32 24 15|prop_am_folder_stack_03a|Pile de dossiers 3
+bureau|pose|32 24 15|prop_am_folder_stack_04a|Pile de dossiers 4
+bureau|pose|32 24 15|prop_am_folder_stack_04b|Pile de dossiers 5
+bureau|pose|32 24 3|prop_am_folder_01a|Dossier
+bureau|pose|16 22 3|prop_am_notebook_01a|Carnet 1
+bureau|pose|16 22 3|prop_am_notebook_02b|Carnet 2
+bureau|pose|16 22 3|prop_am_notebook_03a|Carnet 3
+bureau|pose|15 21 2|prop_am_notepad_01a|Bloc-notes
+bureau|pose|9 15 3|prop_am_calculator_01a|Calculatrice
+bureau|pose|22 16 6|prop_am_modem_01a|Box internet
+bureau|pose|23 32 2|prop_am_clipboard_01a|Porte-bloc
+bureau|pose|15 13 12|prop_am_cardindex_01a|Fichier rotatif
+deco|pose|32 22 24|prop_am_books_01a|Livres 1
+deco|pose|32 22 24|prop_am_books_02a|Livres 2
+deco|pose|32 22 24|prop_am_books_03a|Livres 3
+deco|pose|32 22 24|prop_am_books_04a|Livres 4
+deco|pose|32 22 24|prop_am_books_05a|Livres 5
+deco|pose|32 22 24|prop_am_books_artisan_01a|Livres 6
+deco|pose|32 22 24|prop_am_books_artisan_01b|Livres 7
+deco|pose|32 22 24|prop_am_books_artisan_02b|Livres 8
+deco|pose|32 22 24|prop_am_books_nautical_01a|Livres 9
+deco|pose|16 23 4|prop_am_book_conspiracy_01a|Livre 1
+deco|pose|16 23 4|prop_am_book_conspiracy_01b|Livre 2
+deco|pose|16 23 4|prop_am_book_conspiracy_01c|Livre 3
+deco|pose|16 23 4|prop_am_book_design_01b|Livre 4
+deco|pose|16 23 4|prop_am_book_diving_row_01a|Livre 5
+deco|pose|16 23 4|prop_am_book_fiction_01a|Livre 6
+deco|pose|16 23 4|prop_am_book_old_01a|Livre 7
+deco|pose|16 23 4|prop_am_book_travel_01c|Livre 8
+salon|sol|35 25 40|prop_am_magazine_rack_01a|Porte-revues 1
+salon|sol|35 25 40|prop_am_magazine_rack_02a|Porte-revues 2
+salon|pose|30 24 14|prop_am_magazine_pile_01a|Pile de magazines
+salon|pose|22 29 2|prop_am_magazine_artisan_01a|Magazine 1
+salon|pose|22 29 2|prop_am_magazine_artisan_02a|Magazine 2
+salon|pose|22 29 2|prop_am_magazine_artisan_03a|Magazine 3
+salon|pose|22 29 2|prop_am_magazine_artisan_03b|Magazine 4
+salon|pose|22 29 2|prop_am_magazine_artisan_04a|Magazine 5
+salon|pose|22 29 2|prop_am_magazine_auto_01a|Magazine 6
+salon|pose|22 29 2|prop_am_magazine_auto_05a|Magazine 7
+salon|pose|22 29 2|prop_am_magazine_fashion_01a|Magazine 8
+salon|pose|22 29 2|prop_am_magazine_fashion_01b|Magazine 9
+salon|pose|22 29 2|prop_am_magazine_fashion_02a|Magazine 10
+salon|pose|22 29 2|prop_am_magazine_fashion_02b|Magazine 11
+salon|pose|22 29 2|prop_am_magazine_gossip_01a|Magazine 12
+salon|pose|22 29 2|prop_am_magazine_gossip_02a|Magazine 13
+salon|pose|22 29 2|prop_am_magazine_hunting_01a|Magazine 14
+salon|pose|22 29 2|prop_am_magazine_hunting_01b|Magazine 15
+salon|pose|22 29 2|prop_am_magazine_motorbike_01a|Magazine 16
+salon|pose|22 29 2|prop_am_magazine_property_01a|Magazine 17
+salon|pose|22 29 2|prop_am_magazine_sport_01a|Magazine 18
+salon|pose|22 29 2|prop_am_magazine_wellness_01a|Magazine 19
+salon|pose|22 29 2|prop_am_magazine_wellness_01b|Magazine 20
+loisirs|pose|14 10 11|prop_am_camera_analog_01a|Appareil photo 1
+loisirs|pose|14 10 11|prop_am_camera_digital_01a|Appareil photo 2
+loisirs|pose|14 10 11|prop_am_camera_digital_02a|Appareil photo 3
+loisirs|pose|14 10 11|prop_am_camera_digital_04a|Appareil photo 4
+loisirs|pose|14 10 11|prop_am_camera_video_01a|Appareil photo 5
+sport|sol|60 115 130|prop_am_exercise_bike_01a|Vélo d'appartement
+sport|sol|85 195 145|prop_am_gym_treadmill_01a|Tapis de course
+sport|sol|180 120 215|prop_am_gym_cable_machine_01a|Poulie de musculation
+sport|sol|150 120 200|prop_am_gym_fly_machine_01a|Machine à pectoraux
+sport|sol|140 150 220|prop_am_gym_rack_power_01a|Cage de musculation
+sport|mur|60 20 30|prop_am_gym_rack_hooks_01a|Crochets de musculation
+sport|sol|180 60 3|prop_am_gym_mat_01a|Tapis de gymnastique
+sport|sol|95 85 185|prop_am_gym_vending_machine_01a|Distributeur de salle de sport
+sport|sol|130 200 150|prop_am_leg_press_01|Presse à cuisses
+sport|sol|110 130 140|prop_am_leg_extension_01a|Machine à jambes
+sport|sol|65 145 120|prop_am_weight_bench_01a|Banc de musculation 1
+sport|sol|65 145 120|prop_am_weight_bench_01b|Banc de musculation 2
+sport|sol|180 65 100|prop_am_weight_rack_01a|Rangement d'haltères
+sport|sol|60 60 105|prop_am_weight_platetree_01a|Support de disques 1
+sport|sol|60 60 105|prop_am_weight_platetree_01b|Support de disques 2
+sport|sol|42 42 5|prop_am_weight_plate_01a|Disque de musculation 1
+sport|sol|42 42 5|prop_am_weight_plate_01c|Disque de musculation 2
+sport|sol|42 42 5|prop_am_weight_plate_03a|Disque de musculation 3
+sport|sol|42 42 5|prop_am_weight_plate_03b|Disque de musculation 4
+sport|sol|42 42 5|prop_am_weight_plate_03c|Disque de musculation 5
+sport|sol|42 42 5|prop_am_weight_plate_03d|Disque de musculation 6
+sport|sol|42 42 5|prop_am_weight_plate_03e|Disque de musculation 7
+sport|sol|18 18 28|prop_am_weight_bell_01a|Kettlebell 1
+sport|sol|18 18 28|prop_am_weight_bell_01c|Kettlebell 2
+sport|sol|18 18 28|prop_am_weight_bell_01d|Kettlebell 3
+sport|sol|18 18 28|prop_am_weight_bell_01e|Kettlebell 4
+sport|sol|200 42 42|prop_am_barbell_01c|Barre de musculation 1
+sport|sol|200 42 42|prop_am_barbell_deadlift_urethane_01a|Barre de musculation 2
+sport|sol|200 42 42|prop_am_barbell_squat_urethane_01a|Barre de musculation 3
+sport|sol|32 16 16|prop_am_dumbbell_01a|Haltère 1
+sport|sol|32 16 16|prop_am_dumbbell_01b|Haltère 2
+sport|sol|32 16 16|prop_am_dumbbell_01c|Haltère 3
+sport|sol|32 16 16|prop_am_dumbbell_01d|Haltère 4
+sport|sol|32 16 16|prop_am_dumbbell_01e|Haltère 5
+sport|sol|32 16 16|prop_am_dumbbell_01g|Haltère 6
+sport|sol|32 16 16|prop_am_dumbbell_01h|Haltère 7
+sport|sol|32 16 16|prop_am_dumbbell_01i|Haltère 8
+sport|sol|32 16 16|prop_am_dumbbell_01j|Haltère 9
+sport|sol|32 16 16|prop_am_dumbbell_01k|Haltère 10
+sport|sol|32 16 16|prop_am_dumbbell_01m|Haltère 11
+sport|sol|32 16 16|prop_am_dumbbell_01n|Haltère 12
+sport|sol|65 65 65|prop_am_swissball_01a|Ballon de gymnastique
+sport|sol|180 60 3|prop_am_yogamat_01a|Tapis de yoga
+sport|mur|100 55 30|prop_am_pullup_bar_02a|Barre de traction
+sport|sol|45 15 15|prop_am_step_roller_01a|Rouleau de massage
+sport|pose|25 20 5|prop_am_jumprope_01a|Corde à sauter
+sport|mur|180 120 110|prop_am_basketball_hoop_01d|Panier de basket 1
+sport|mur|180 120 110|prop_am_basketball_hoop_01e|Panier de basket 2
+sport|sol|180 200 390|prop_am_basketball_stand_01a|Panier de basket sur pied
+sport|pose|24 24 24|prop_am_baseball_ball_01a|Ballon 1
+sport|pose|24 24 24|prop_am_basketball_01a|Ballon 2
+sport|pose|24 24 24|prop_am_beachball_01a|Ballon 3
+sport|pose|24 24 24|prop_am_beachball_01b|Ballon 4
+sport|pose|24 24 24|prop_am_football_mini_01a|Ballon 5
+sport|pose|24 24 24|prop_am_golf_ball_01a|Ballon 6
+sport|pose|24 24 24|prop_am_soccerball_01a|Ballon 7
+sport|pose|24 24 24|prop_am_tennis_ball_01a|Ballon 8
+sport|pose|24 24 24|prop_am_volleyball_01a|Ballon 9
+sport|pose|28 70 4|prop_am_tennis_racket_01a|Raquette de tennis
+rangement|sol|160 70 90|prop_am_workbench_metal_01a|Établi 1
+rangement|sol|160 70 90|prop_am_workbench_wood_02a|Établi 2
+rangement|pose|48 24 26|prop_am_toolbox_01a|Boîte à outils 1
+rangement|pose|48 24 26|prop_am_toolbox_02a|Boîte à outils 2
+rangement|pose|48 24 26|prop_am_toolbox_02b|Boîte à outils 3
+rangement|pose|48 24 26|prop_am_toolbox_03a|Boîte à outils 4
+rangement|pose|48 24 26|prop_am_toolbox_04a|Boîte à outils 5
+rangement|pose|48 24 26|prop_am_toolbox_05a|Boîte à outils 6
+rangement|sol|70 45 55|prop_am_tool_topchest_01a|Coffre à outils
+rangement|sol|70 45 95|prop_am_tool_drawer_01a|Servante d'atelier 1
+rangement|sol|70 45 95|prop_am_tool_drawer_01b|Servante d'atelier 2
+rangement|mur|20 20 55|prop_am_extinguisher_wall_01a|Extincteur mural 1
+rangement|mur|20 20 55|prop_am_extinguisher_wall_01b|Extincteur mural 2
+rangement|sol|20 20 55|prop_am_extinguisher_01a|Extincteur 1
+rangement|sol|20 20 55|prop_am_extinguisher_01b|Extincteur 2
+rangement|sol|20 20 55|prop_am_extinguisher_02a|Extincteur 3
+rangement|sol|20 20 55|prop_am_extinguisher_04a|Extincteur 4
+rangement|plafond|14 14 6|prop_am_fire_alarm_ceiling_01a|Détecteur de fumée 1
+rangement|plafond|14 14 6|prop_am_fire_alarm_ceiling_02a|Détecteur de fumée 2
+commerce|sol|65 110 185|prop_am_trolley_porter_01a|Chariot de bagagiste 1
+commerce|sol|65 110 185|prop_am_trolley_porter_01b|Chariot de bagagiste 2
+rangement|sol|38 38 60|prop_am_bin_01b|Poubelle 1
+rangement|sol|38 38 60|prop_am_bin_02a|Poubelle 2
+rangement|sol|38 38 60|prop_am_bin_02b|Poubelle 3
+rangement|sol|38 38 60|prop_am_bin_03a|Poubelle 4
+rangement|sol|38 38 60|prop_am_bin_04a|Poubelle 5
+rangement|sol|38 38 60|prop_am_bin_04b|Poubelle 6
+rangement|sol|38 38 60|prop_am_bin_04c|Poubelle 7
+rangement|sol|38 38 60|prop_am_bin_04d|Poubelle 8
+rangement|sol|38 38 60|prop_am_bin_04e|Poubelle 9
+rangement|sol|38 38 60|prop_am_bin_05a|Poubelle 10
+rangement|sol|38 38 60|prop_am_bin_06a|Poubelle 11
+rangement|sol|38 38 60|prop_am_bin_06b|Poubelle 12
+rangement|sol|38 38 60|prop_am_bin_06c|Poubelle 13
+rangement|sol|38 38 60|prop_am_bin_06d|Poubelle 14
+rangement|sol|38 38 60|prop_am_bin_07a|Poubelle 15
+rangement|sol|38 38 60|prop_am_bin_07b|Poubelle 16
+rangement|sol|38 38 60|prop_am_bin_07c|Poubelle 17
+rangement|sol|38 38 60|prop_am_bin_08a|Poubelle 18
+rangement|sol|38 38 60|prop_am_bin_09a|Poubelle 19
+rangement|sol|38 38 60|prop_am_bin_10a|Poubelle 20
+rangement|sol|38 38 60|prop_am_bin_11a|Poubelle 21
+rangement|sol|38 38 60|prop_am_bin_12a|Poubelle 22
+rangement|sol|38 38 60|prop_am_bin_13a|Poubelle 23
+rangement|sol|38 38 60|prop_am_bin_14a|Poubelle 24
+rangement|sol|38 38 60|prop_am_bin_15a|Poubelle 25
+rangement|sol|38 38 60|prop_am_bin_17a|Poubelle 26
+rangement|sol|38 38 60|prop_am_bin_18a|Poubelle 27
+rangement|sol|38 38 60|prop_am_bin_18b|Poubelle 28
+rangement|sol|38 38 60|prop_am_bin_18c|Poubelle 29
+rangement|sol|38 38 60|prop_am_bin_21a|Poubelle 30
+rangement|sol|38 38 60|prop_am_bin_22a|Poubelle 31
+rangement|sol|38 38 60|prop_am_bin_23a|Poubelle 32
+rangement|sol|38 38 60|prop_am_bin_24a|Poubelle 33
+rangement|sol|38 38 60|prop_am_bin_26a|Poubelle 34
+rangement|sol|38 38 60|prop_am_bin_26b|Poubelle 35
+rangement|sol|38 38 60|prop_am_bin_27a|Poubelle 36
+rangement|sol|38 38 60|prop_am_bin_31a|Poubelle 37
+rangement|sol|38 38 60|prop_am_bin_33a|Poubelle 38
+rangement|sol|38 38 60|prop_am_bin_36a|Poubelle 39
+rangement|sol|38 38 60|prop_am_bin_41a|Poubelle 40
+rangement|sol|38 38 60|prop_am_bin_42a|Poubelle 41
+chambre|sol|48 28 70|prop_am_luggage_01a|Valise 1
+chambre|sol|48 28 70|prop_am_luggage_01b|Valise 2
+chambre|sol|48 28 70|prop_am_luggage_02a|Valise 3
+chambre|sol|48 28 70|prop_am_luggage_02b|Valise 4
+chambre|sol|48 28 70|prop_am_luggage_03a|Valise 5
+chambre|sol|48 28 70|prop_am_luggage_03b|Valise 6
+chambre|sol|48 28 70|prop_am_luggage_04a|Valise 7
+chambre|sol|48 28 70|prop_am_luggage_06a|Valise 8
+chambre|sol|48 28 70|prop_am_luggage_09a|Valise 9
+chambre|sol|48 28 70|prop_am_luggage_11a|Valise 10
+chambre|sol|48 28 70|prop_am_luggage_13a|Valise 11
+chambre|sol|48 28 70|prop_am_luggage_13b|Valise 12
+chambre|sol|48 28 70|prop_am_luggage_14a|Valise 13
+chambre|sol|48 28 70|prop_am_luggage_14b|Valise 14
+chambre|pose|32 22 45|prop_am_backpack_01a|Sac à dos 1
+chambre|pose|32 22 45|prop_am_backpack_01b|Sac à dos 2
+cuisine|pose|7 7 20|prop_am_sauce_hot_01a|Sauce 1
+cuisine|pose|7 7 20|prop_am_sauce_ketchup_01a|Sauce 2
+deco|pose|14 14 4|prop_am_ashtray_01a|Cendrier 1
+deco|pose|14 14 4|prop_am_ashtray_01b|Cendrier 2

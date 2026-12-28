@@ -210,6 +210,19 @@ an unknown section by `LmbConfig`): `api` (default `http://127.0.0.1:7790`),
 settings journal (`settings-backup/*`) snapshots `lmb.toml` before each save,
 so a saved token also lives in those snapshots until they are pruned.
 
+## DLSS 5 Neural Rendering (2026-12-28)
+
+The engine runs it by itself (`crates/larp-gpu/src/nr.rs`); it only lacks NVIDIA's file,
+`nvngx_dlssnr.dll`. NVIDIA offers no download of it (its public Streamline and DLSS kits do not
+have it): it comes with the games that use DLSS 5. So turning the setting on makes the launcher
+look for it in the Steam, Xbox and Epic games of the PC (`apps/larp-launcher/src/dlss5.rs`), take
+the newest that still bears NVIDIA's signature, and copy it to `bin/dlssnr/standard/`, the only
+folder the engine reads on every card while the build is "Auto". Nothing is fetched from the
+internet, no copy is in the repository or the downloads, and a file changed to run on other cards
+is refused. Where no game has it, the screen says so and lets the player pick one. The folder is
+left alone by updates. `cargo test -p larp-launcher dlss5 -- --include-ignored` also looks through
+the games of this PC.
+
 ## "Benchmark" screen (2026-12-27)
 
 `src/bench.rs`, the launcher lot of `docs/benchmark.md` (section 6). The

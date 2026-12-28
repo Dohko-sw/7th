@@ -184,10 +184,9 @@ pub struct Portrait {
     pub width: f32,
     pub top: f32,
     pub bottom: f32,
+    /// The widest it is saved.
+    pub most: usize,
 }
-
-/// The widest a portrait is saved.
-const PORTRAIT_WIDTH: usize = 512;
 
 static PORTRAIT: Mutex<Option<Portrait>> = Mutex::new(None);
 
@@ -218,14 +217,19 @@ impl Portrait {
         let (x, y, w, h) = self.cut(f.Width as usize, f.Height as usize).ok_or("outside the picture")?;
         let from = rows.get(y * pitch + x * 4..).ok_or("outside the picture")?;
         let (w, h, mut rgb) =
-            sdr_picture(from, w, h, pitch, f.Format, paper, peak, PORTRAIT_WIDTH).ok_or("unsupported frame format")?;
+            sdr_picture(from, w, h, pitch, f.Format, paper, peak, self.most.max(1)).ok_or("unsupported frame format")?;
         lighten(&mut rgb);
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
         // Whoever reads the folder never sees half a picture.
         let part = self.path.with_extension("part");
-        crate::capture::write_png(&part, w, h, rgb).map_err(|e| e.to_string())?;
+        if self.path.extension().is_some_and(|e| e == "rgb") {
+            let size = [w as u32, h as u32].map(u32::to_le_bytes).concat();
+            std::fs::write(&part, [size, rgb].concat()).map_err(|e| e.to_string())?;
+        } else {
+            crate::capture::write_png(&part, w, h, rgb).map_err(|e| e.to_string())?;
+        }
         std::fs::rename(&part, &self.path).map_err(|e| e.to_string())
     }
 }

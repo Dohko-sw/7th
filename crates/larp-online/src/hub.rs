@@ -41,6 +41,8 @@ pub enum Page {
     /// One received.
     Reply(i64),
     Activities,
+    /// An administrator's.
+    Homes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +66,8 @@ pub enum Row {
     Leave,
     Back,
     Answer(i64, bool),
+    /// Opens a window of the homes' page.
+    Homes(crate::homes::Wish),
     Soon(&'static str),
     Nothing(&'static str),
 }
@@ -78,25 +82,32 @@ pub struct Known {
     pub walks: Vec<u32>,
     pub moods: Vec<u32>,
     pub done: Option<Answer>,
+    pub admin: bool,
+}
+
+/// The players the server tells of, the closest first.
+pub(crate) fn near_by(sh: &Shared, my_pos: Option<[f32; 3]>) -> Vec<(u16, String)> {
+    let far = |r: &crate::net::RemoteView| {
+        let (Some(m), Some(p)) = (my_pos, r.timeline.last_t().and_then(|t| r.timeline.at(t))) else { return f32::MAX };
+        (0..3).map(|k| (p.pos[k] - m[k]).powi(2)).sum::<f32>()
+    };
+    let mut near: Vec<_> =
+        sh.remotes.values().filter(|r| r.kind == seventh_proto::ENTITY_PLAYER && !r.name.starts_with('#')).collect();
+    near.sort_by(|a, b| far(a).total_cmp(&far(b)));
+    near.into_iter().take(NEAR).map(|r| (r.net, r.name.clone())).collect()
 }
 
 impl Known {
     pub fn of(sh: &Shared, my_pos: Option<[f32; 3]>) -> Known {
-        let far = |r: &crate::net::RemoteView| {
-            let (Some(m), Some(p)) = (my_pos, r.timeline.last_t().and_then(|t| r.timeline.at(t))) else { return f32::MAX };
-            (0..3).map(|k| (p.pos[k] - m[k]).powi(2)).sum::<f32>()
-        };
-        let mut near: Vec<_> =
-            sh.remotes.values().filter(|r| r.kind == seventh_proto::ENTITY_PLAYER && !r.name.starts_with('#')).collect();
-        near.sort_by(|a, b| far(a).total_cmp(&far(b)));
         let (walks, moods) = manners().clone();
         Known {
             me: sh.playing.clone(),
             party: sh.party.clone().unwrap_or_default(),
-            near: near.into_iter().take(NEAR).map(|r| (r.net, r.name.clone())).collect(),
+            near: near_by(sh, my_pos),
             walks,
             moods,
             done: sh.done.clone(),
+            admin: crate::homes::is_admin(),
         }
     }
 
@@ -212,6 +223,7 @@ impl Hub {
             Page::Invites => "Mes invitations".into(),
             Page::Reply(g) => self.invite(g).map_or(String::new(), |i| i.name.clone()),
             Page::Activities => "Courses et activités".into(),
+            Page::Homes => "Logements".into(),
         }
     }
 
@@ -222,7 +234,11 @@ impl Hub {
     pub fn rows(&self) -> Vec<Row> {
         let k = &self.known;
         match self.page {
-            Page::Root => [Page::Walk, Page::Mood, Page::Group, Page::Invites, Page::Activities].map(Row::Open).to_vec(),
+            Page::Root => {
+                let all = [Page::Walk, Page::Mood, Page::Group, Page::Invites, Page::Activities, Page::Homes];
+                all.into_iter().filter(|p| *p != Page::Homes || k.admin).map(Row::Open).collect()
+            }
+            Page::Homes => vec![Row::Homes(crate::homes::Wish::Shells), Row::Homes(crate::homes::Wish::Admins)],
             Page::Walk => std::iter::once(0).chain(k.walks.iter().copied()).map(Row::Walk).collect(),
             Page::Mood => std::iter::once(0).chain(k.moods.iter().copied()).map(Row::Mood).collect(),
             Page::Group => match k.group() {
@@ -268,6 +284,9 @@ impl Hub {
             Row::Open(Page::Group) => ("Groupe".into(), k.group().map_or("Aucun".into(), |g| g.name.clone())),
             Row::Open(Page::Invites) => ("Mes invitations".into(), k.party.invites.len().to_string()),
             Row::Open(Page::Activities) => ("Courses et activités".into(), "Bientôt".into()),
+            Row::Open(Page::Homes) => ("Logements".into(), "Admin".into()),
+            Row::Homes(crate::homes::Wish::Shells) => ("Créer et placer".into(), String::new()),
+            Row::Homes(crate::homes::Wish::Admins) => ("Administrateurs".into(), String::new()),
             Row::Open(Page::Invite) => {
                 let g = k.group();
                 ("Inviter un joueur".into(), format!("{} / {MOST_MEMBERS}", g.map_or(0, |g| g.members.len())))
@@ -323,6 +342,9 @@ impl Hub {
             Row::Open(Page::Mood) | Row::Mood(_) => "L'expression de son visage.".into(),
             Row::Open(Page::Group) if k.group().is_none() => "Crée un groupe pour jouer avec tes amis.".into(),
             Row::Open(Page::Group) => "Tes membres, les invitations et les réglages du groupe.".into(),
+            Row::Open(Page::Homes) => "Dessine des intérieurs et mets-les en vente dans la ville.".into(),
+            Row::Homes(crate::homes::Wish::Shells) => "Tes intérieurs : en dessiner un, le modifier, le placer devant une porte.".into(),
+            Row::Homes(crate::homes::Wish::Admins) => "Qui peut dessiner et placer des logements.".into(),
             Row::Open(Page::Invites) => "Les groupes qui veulent de toi.".into(),
             Row::Open(Page::Activities) | Row::Soon(_) => "À faire seul ou avec ton groupe. Elles arrivent bientôt.".into(),
             Row::Open(Page::Invite) => match k.group().map(|g| g.invited.join(", ")).filter(|s| !s.is_empty()) {
@@ -420,6 +442,10 @@ impl Hub {
             Row::Answer(group, yes) => {
                 let say = if yes { "Tu es dans le groupe." } else { "Invitation refusée." };
                 self.ask(Ask::Group(GroupAsk::Reply { group, yes }), say, now);
+            }
+            Row::Homes(wish) => {
+                crate::homes::wish(wish);
+                self.open = false;
             }
             Row::Soon(_) => self.say("Pas encore disponible.", false, now),
             _ => {}
@@ -610,6 +636,7 @@ pub(crate) mod tests {
             walks: vec![crate::clothes::joaat("", "casual"), 77],
             moods: crate::manner::moods().collect(),
             done: None,
+            admin: false,
         }
     }
 

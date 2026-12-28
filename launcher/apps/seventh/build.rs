@@ -33,8 +33,8 @@ const RC_SOURCE: &str = r#"1 24 "7th-launcher.manifest"
 1 ICON "7th.ico"
 
 1 VERSIONINFO
-FILEVERSION 0,9,7,5
-PRODUCTVERSION 0,9,7,5
+FILEVERSION 0,9,8,0
+PRODUCTVERSION 0,9,8,0
 FILEFLAGSMASK 0x3f
 FILEFLAGS 0x0
 FILEOS 0x40004
@@ -46,11 +46,11 @@ BEGIN
     BLOCK "040904B0"
     BEGIN
       VALUE "FileDescription", "7th Launcher\0"
-      VALUE "FileVersion", "0.9.7.5\0"
+      VALUE "FileVersion", "0.9.8\0"
       VALUE "InternalName", "7th-launcher\0"
       VALUE "OriginalFilename", "7th-launcher.exe\0"
       VALUE "ProductName", "7th\0"
-      VALUE "ProductVersion", "0.9.7.5\0"
+      VALUE "ProductVersion", "0.9.8\0"
     END
   END
   BLOCK "VarFileInfo"

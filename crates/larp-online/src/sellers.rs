@@ -21,6 +21,9 @@ const TWICE_M: f32 = 12.0;
 /// Still for this long: at their counter, not on their way.
 const STILL_MS: u64 = 2_500;
 const STILL_M: f32 = 0.3;
+/// One who moves about their shop floor, no further than this for so long, is at work too.
+const ROUND_MS: u64 = 12_000;
+const ROUND_M: f32 = 6.0;
 /// Seen this far from where they were: the shop has another counter now.
 const ELSEWHERE_M: f32 = 1.5;
 /// A person's middle over their feet.
@@ -122,8 +125,8 @@ pub(crate) struct Seller {
 #[derive(Debug, Default)]
 pub(crate) struct Sellers {
     known: Option<Vec<Seller>>,
-    /// Seen near by: the game's id, where, since when.
-    watched: Vec<(u32, [f32; 3], u64)>,
+    /// Seen near by: the game's id, where, since when; then where and when they were first seen.
+    watched: Vec<(u32, [f32; 3], u64, [f32; 3], u64)>,
 }
 
 static FILE: OnceLock<PathBuf> = OnceLock::new();
@@ -182,6 +185,11 @@ fn write(known: &[Seller]) -> String {
 }
 
 impl Sellers {
+    #[cfg(test)]
+    pub(crate) fn with(kind: Kind, at: [f32; 3]) -> Sellers {
+        Sellers { known: Some(vec![Seller { kind, by: at, stand: at }]), ..Sellers::default() }
+    }
+
     fn known(&mut self) -> &mut Vec<Seller> {
         self.known.get_or_insert_with(|| {
             FILE.get().and_then(|f| std::fs::read_to_string(f).ok()).map_or_else(Vec::new, |t| read(&t))
@@ -201,15 +209,19 @@ impl Sellers {
             let since = match self.watched.iter_mut().find(|w| w.0 == n.id) {
                 Some(w) if flat(w.1, n.pos) <= STILL_M => w.2,
                 Some(w) => {
-                    *w = (n.id, n.pos, now);
+                    if flat(w.3, n.pos) > ROUND_M {
+                        (w.3, w.4) = (n.pos, now);
+                    }
+                    (w.1, w.2) = (n.pos, now);
                     now
                 }
                 None => {
-                    self.watched.push((n.id, n.pos, now));
+                    self.watched.push((n.id, n.pos, now, n.pos, now));
                     now
                 }
             };
-            if now.saturating_sub(since) < STILL_MS {
+            let first = self.watched.iter().find(|w| w.0 == n.id).map_or(now, |w| w.4);
+            if now.saturating_sub(since) < STILL_MS && now.saturating_sub(first) < ROUND_MS {
                 continue;
             }
             // One counter of a kind in a shop: the first seen, until someone else is there and it

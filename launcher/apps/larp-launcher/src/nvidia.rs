@@ -251,6 +251,11 @@ pub fn check(
 
 const NOT_A_DLL: &str = "the file is not a 64-bit Windows DLL";
 
+/// A 64-bit DLL as NVIDIA signed it.
+pub(crate) fn original(p: &Path) -> Result<()> {
+    verify(p, true)
+}
+
 fn verify(p: &Path, nvidia: bool) -> Result<()> {
     verify_with(p, nvidia, default_signer)
 }

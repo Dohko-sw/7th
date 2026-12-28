@@ -128,7 +128,7 @@ pub(crate) fn take_i64(b: &mut &[u8]) -> Option<i64> {
     Some(i64::from_le_bytes(take(b, 8)?.try_into().ok()?))
 }
 
-fn take_u32(b: &mut &[u8]) -> Option<u32> {
+pub(crate) fn take_u32(b: &mut &[u8]) -> Option<u32> {
     Some(u32::from_le_bytes(take(b, 4)?.try_into().ok()?))
 }
 

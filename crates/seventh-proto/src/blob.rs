@@ -37,6 +37,13 @@ pub const KIND_GROUP: u8 = 13;
 pub const KIND_PHONE: u8 = 14;
 pub const KIND_PHONE_SAYS: u8 = 15;
 pub const KIND_DUES: u8 = 16;
+/// Homes: a `phone::Call` from the game, a `phone::Says` from the server, their bodies as in the crate
+/// `seventh-house`. The server sends none before the game's `hello` there.
+pub const KIND_HOME: u8 = 17;
+pub const KIND_HOME_SAYS: u8 = 18;
+/// What a character owns: see `things`. THINGS comes from the game, the other from the server.
+pub const KIND_THINGS: u8 = 19;
+pub const KIND_THINGS_SAYS: u8 = 20;
 
 /// The largest blob a receiver accepts (a resource file, a big event).
 pub const MAX_BLOB: usize = 4 << 20;

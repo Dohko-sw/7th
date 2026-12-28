@@ -11,15 +11,19 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use seventh_proto::condition::Condition;
 use seventh_proto::client::Client;
-use seventh_proto::blob::{KIND_ANSWER, KIND_CHARACTER, KIND_DEED, KIND_DUES, KIND_GROUP, KIND_LEVEL, KIND_PHONE, KIND_PHONE_SAYS, KIND_ROSTER};
+use seventh_proto::pose::Bones;
+use seventh_proto::blob::{KIND_ANSWER, KIND_CHARACTER, KIND_DEED, KIND_DUES, KIND_GROUP, KIND_HOME, KIND_HOME_SAYS, KIND_LEVEL, KIND_PHONE, KIND_PHONE_SAYS, KIND_ROSTER, KIND_THINGS, KIND_THINGS_SAYS};
+use seventh_proto::fight::{EVENT_HIT, Hit};
 use seventh_proto::group::Party;
 use seventh_proto::level::{Deed, Gain, Why, level_of};
 use seventh_proto::phone::{Call, Dues, Says};
 use seventh_proto::roster::{Answer, Ask, Entry, Manner, Roster};
+use seventh_proto::things;
 use seventh_proto::{
-    ENTITY_PLAYER, Look, Model, Msg, NODE_APPEARANCE, NODE_HEALTH, NODE_IDENTITY, NODE_LEVEL, NODE_MANNER, NODE_MODEL, NODE_VEHICLE, Pose, ServerInfo,
-    Timeline, info_request, read_health, read_vehicle,
+    ENTITY_PLAYER, EVENT_ENTER_VEHICLE, EVENT_LEAVE_VEHICLE, EVENT_SHOOT, Look, Model, Msg, NODE_APPEARANCE, NODE_CONDITION, NODE_HEALTH, NODE_IDENTITY, NODE_LEVEL, NODE_MANNER, NODE_MODEL, NODE_VEHICLE, NODE_WEAPON, Pose, ServerInfo,
+    Timeline, info_request, read_health, read_shot, read_vehicle, read_weapon,
 };
 
 use crate::Config;
@@ -29,6 +33,8 @@ use crate::Config;
 pub enum Outgoing {
     /// My pose, stamped with the shared clock when sent.
     Move(Pose),
+    /// My bones at the same moment, stamped likewise.
+    Bones(Bones),
     /// What the game's check of itself found (`REPORT_*`).
     Report { kind: u8, text: String },
     /// A state node of mine.
@@ -49,8 +55,14 @@ pub enum Outgoing {
     Ask { number: u32, ask: Ask },
     /// Something the player did, for the server's levels.
     Deed(Deed),
+    /// What the character owns now ([`crate::things`]).
+    Things(things::Report),
     /// What the phone asks; the server answers with its number.
     Call(Call),
+    /// Asked about homes ([`crate::homes`]).
+    Home(Call),
+    /// Something my player does at this moment (`EVENT_*`).
+    Event { event: u8, data: Vec<u8> },
     /// Leave: BYE, then the thread ends.
     Bye,
 }
@@ -71,6 +83,19 @@ impl ConnState {
     }
 }
 
+/// A player began to get into a vehicle, or out of theirs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Way {
+    /// The vehicle and the seat; `None`: out, or not going in after all.
+    pub into: Option<(u16, i8)>,
+    pub out: bool,
+    /// Local time it was heard.
+    pub at: u64,
+}
+
+/// Older than this it says nothing.
+const WAY_LASTS_MS: u64 = 10_000;
+
 /// Someone else's entity, as the tick and the overlay see it.
 #[derive(Debug, Clone)]
 pub struct RemoteView {
@@ -87,6 +112,10 @@ pub struct RemoteView {
     pub model: Option<Model>,
     /// The vehicle a player is in, and the seat.
     pub seat: Option<(u16, i8)>,
+    /// The way into a vehicle or out of it a player began last.
+    pub way: Option<Way>,
+    /// Of a vehicle, once its owner's game said it.
+    pub condition: Option<Condition>,
     pub dead: bool,
     pub timeline: Timeline,
     /// Local time of the last pose sample received for it.
@@ -151,8 +180,14 @@ pub struct Shared {
     /// server said last, and up to which one `playing.money` has them.
     pub dues: Vec<(i64, i64)>,
     pub dues_in: i64,
+    /// What the character came in with, by the server; `None`: one that does not keep it.
+    pub things: Option<(i64, things::Things)>,
+    /// The report of it answered last, and whether it is kept.
+    pub things_kept: Option<(u32, bool)>,
     /// What the server said to the phone, oldest first, until the phone takes it.
     pub phone: VecDeque<Says>,
+    /// What the server said about homes, each with its place in all that it said.
+    pub homes: VecDeque<(u64, Says)>,
     /// What the bank answered the shops last ([`crate::shops`]).
     pub teller: VecDeque<Says>,
     /// The answers to what it asked about the group.
@@ -167,7 +202,36 @@ pub struct Shared {
     pub notices: VecDeque<(String, u64)>,
     /// Why the socket could not be made, if it could not.
     pub socket_error: Option<String>,
+    /// What the other players have in hand, those that do, and whether they aim it.
+    pub weapons: BTreeMap<u16, (u32, bool)>,
+    /// The server passes poses on, and those of the others not taken yet: whose, the shared clock
+    /// when it came. Beside the rest, which is copied every frame.
+    pub relays_bones: bool,
+    pub bones: Arc<Mutex<VecDeque<(u16, u32, Bones)>>>,
+    /// The others' shots and what they did to the player, not taken yet, likewise.
+    pub fights: Arc<Mutex<VecDeque<Told>>>,
 }
+
+/// What another player's game told of a fight, and when it came.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Told {
+    pub from: u16,
+    pub at: u64,
+    pub what: Act,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Act {
+    /// They struck the player.
+    Hit(Hit),
+    /// They fired, towards there.
+    Shot([f32; 3]),
+}
+
+const FIGHTS_KEPT: usize = 128;
+
+/// Nobody takes them in the menu.
+const BONES_KEPT: usize = 256;
 
 /// The numbers of the asks that are not the menu's (which count from 1): leaving for the menu,
 /// and going back in after a lost connection.
@@ -188,6 +252,7 @@ pub const NOTICES_KEPT: usize = 4;
 /// Past it nobody takes them.
 const PHONE_KEPT: usize = 64;
 const TELLER_KEPT: usize = 4;
+const HOMES_KEPT: usize = 128;
 /// Silence after WELCOME that counts as a lost connection.
 pub const LOST_AFTER_MS: u64 = 8_000;
 /// Between tries to resolve or bind.
@@ -222,7 +287,10 @@ impl Shared {
             playing: None,
             dues: Vec::new(),
             dues_in: 0,
+            things: None,
+            things_kept: None,
             phone: VecDeque::new(),
+            homes: VecDeque::new(),
             teller: VecDeque::new(),
             phone_done: VecDeque::new(),
             news: VecDeque::new(),
@@ -230,6 +298,10 @@ impl Shared {
             done: None,
             notices: VecDeque::new(),
             socket_error: None,
+            weapons: BTreeMap::new(),
+            relays_bones: false,
+            bones: Default::default(),
+            fights: Default::default(),
         }
     }
 
@@ -278,6 +350,7 @@ struct Session {
     spawn_seq: u32,
     session: u32,
     chat_seq: u64,
+    ways: BTreeMap<u16, Way>,
     welcomed_logged: bool,
     /// Asked and not answered yet.
     asked: Vec<(u32, Ask)>,
@@ -285,15 +358,23 @@ struct Session {
     playing: Option<i64>,
 }
 
+/// The protocol's side of this game, which reads poses.
+fn client(name: &str, token: &[u8]) -> Client {
+    let mut c = Client::with_token(name, token.to_vec());
+    c.reads_bones = true;
+    c
+}
+
 impl Session {
     fn new(name: &str, token: &[u8]) -> Session {
         Session {
-            client: Client::with_token(name, token.to_vec()),
+            client: client(name, token),
             name: name.to_string(),
             token: token.to_vec(),
             last_rx: BTreeMap::new(),
             spawn_seq: 0,
             session: 1,
+            ways: BTreeMap::new(),
             chat_seq: 0,
             welcomed_logged: false,
             asked: Vec::new(),
@@ -308,7 +389,7 @@ impl Session {
 
     /// A fresh client, same name and token: HELLO goes again.
     fn reconnect(&mut self) {
-        self.client = Client::with_token(&self.name, self.token.clone());
+        self.client = client(&self.name, &self.token);
         self.session += 1;
         self.last_rx.clear();
         self.welcomed_logged = false;
@@ -323,6 +404,18 @@ impl Session {
             }
         }
         self.client.on_datagram(b, now);
+    }
+
+    /// The bones that came: they come most often, and nothing else is copied for them.
+    fn publish_bones(&mut self, shared: &mut Shared, now: u64) {
+        shared.relays_bones = self.client.relays_bones;
+        let bones = std::mem::take(&mut self.client.bones);
+        if let (Some(clock), false) = (self.client.server_now(now), bones.is_empty()) {
+            let mut kept = shared.bones.lock().unwrap_or_else(|e| e.into_inner());
+            kept.extend(bones.into_iter().map(|(net, b)| (net, clock, b)));
+            let over = kept.len().saturating_sub(BONES_KEPT);
+            kept.drain(..over);
+        }
     }
 
     /// Copies what the client knows into `shared`, taking what is to be taken (spawn, chat).
@@ -343,6 +436,7 @@ impl Session {
         shared.rtt_ms = self.client.clock.rtt_ms;
         shared.offset = self.client.clock.offset;
         shared.session = self.session;
+        self.publish_bones(shared, now);
         shared.mine.clone_from(&self.client.mine);
         shared.owned.clone_from(&self.client.owned);
         if let Some(s) = self.client.spawn.take() {
@@ -350,8 +444,43 @@ impl Session {
             shared.spawn = Some((s, self.spawn_seq));
             tracing::info!("online: spawn at {:.1} {:.1} {:.1}, heading {:.2}", s[0], s[1], s[2], s[3]);
         }
+        self.ways.retain(|_, w| now.saturating_sub(w.at) < WAY_LASTS_MS);
+        let mut fights = Vec::new();
+        for (net, _, event, data) in std::mem::take(&mut self.client.events) {
+            // No two of one player at one time: the next is told from the last by it.
+            let at = self.ways.get(&net).map_or(now, |w| now.max(w.at + 1));
+            match event {
+                EVENT_ENTER_VEHICLE => {
+                    let into = read_vehicle(&data).filter(|v| v.0 != 0);
+                    self.ways.insert(net, Way { into, out: false, at });
+                }
+                EVENT_LEAVE_VEHICLE => {
+                    self.ways.insert(net, Way { into: None, out: true, at });
+                }
+                EVENT_HIT => {
+                    let hit = Hit::decode(&data).filter(|h| Some(h.victim) == self.client.id);
+                    fights.extend(hit.map(|h| Told { from: net, at: now, what: Act::Hit(h) }));
+                }
+                EVENT_SHOOT => {
+                    let to = read_shot(&data).filter(|to| to.iter().all(|v| v.is_finite()));
+                    fights.extend(to.map(|to| Told { from: net, at: now, what: Act::Shot(to) }));
+                }
+                _ => {}
+            }
+        }
+        if !fights.is_empty() {
+            let mut kept = shared.fights.lock().unwrap_or_else(|e| e.into_inner());
+            kept.extend(fights);
+            let over = kept.len().saturating_sub(FIGHTS_KEPT);
+            kept.drain(..over);
+        }
         shared.remotes.clear();
+        shared.weapons.clear();
         for (net, r) in &self.client.remotes {
+            let weapon = r.nodes.get(&NODE_WEAPON).filter(|_| r.kind == ENTITY_PLAYER).and_then(|(_, d)| read_weapon(d));
+            if let Some((hash, aims)) = weapon.and_then(|w| Some((u32::try_from(w.0).ok()?, w.1))).filter(|w| w.0 != 0) {
+                shared.weapons.insert(*net, (hash, aims));
+            }
             let name = r
                 .nodes
                 .get(&NODE_IDENTITY)
@@ -377,6 +506,8 @@ impl Session {
                     manner,
                     model,
                     seat,
+                    way: self.ways.get(net).copied(),
+                    condition: r.nodes.get(&NODE_CONDITION).and_then(|(_, d)| Condition::decode(d)),
                     dead,
                     timeline: r.timeline.clone(),
                     last_rx: self.last_rx.get(net).copied().unwrap_or(0),
@@ -393,13 +524,12 @@ impl Session {
             self.chat_seq += 1;
         }
         shared.chat_seq = self.chat_seq;
-        // Not used yet: dropped so they do not pile up.
-        self.client.events.clear();
         if !shared.state.is_welcomed() {
             shared.roster = None;
             shared.answer = None;
             shared.party = None;
             shared.dues.clear();
+            shared.things = None;
         }
         for (kind, body) in std::mem::take(&mut self.client.blobs) {
             match kind {
@@ -408,6 +538,11 @@ impl Session {
                 KIND_LEVEL => on_level(shared, &body, now),
                 KIND_GROUP => on_party(shared, &body, now),
                 KIND_DUES => shared.dues = Dues::decode(&body).unwrap_or_default().0,
+                KIND_THINGS_SAYS => match things::Says::decode(&body) {
+                    Some(things::Says::Has { character, things }) => shared.things = Some((character, things)),
+                    Some(things::Says::Kept { number, ok }) => shared.things_kept = Some((number, ok)),
+                    None => {}
+                },
                 KIND_PHONE_SAYS => {
                     let (bank, page) = Says::decode(&body).into_iter().partition::<Vec<_>, _>(|s| s.number >= CALL_TELLER);
                     shared.teller.extend(bank);
@@ -417,6 +552,15 @@ impl Session {
                     shared.phone.extend(page);
                     while shared.phone.len() > PHONE_KEPT {
                         shared.phone.pop_front();
+                    }
+                }
+                KIND_HOME_SAYS => {
+                    if let Some(says) = Says::decode(&body) {
+                        let seq = shared.homes.back().map_or(0, |s| s.0) + 1;
+                        shared.homes.push_back((seq, says));
+                        while shared.homes.len() > HOMES_KEPT {
+                            shared.homes.pop_front();
+                        }
                     }
                 }
                 _ => {}
@@ -586,6 +730,14 @@ pub fn start(cfg: &Config) -> Result<(Arc<Mutex<Shared>>, Sender<Outgoing>), Str
     Ok((shared, tx))
 }
 
+/// Somebody's pose, and nothing else.
+fn is_bones(b: &[u8]) -> bool {
+    matches!(seventh_proto::pose::from_server(b), Some(seventh_proto::pose::FromServer::Of(..)))
+}
+
+/// What comes waits at most this long for the thread.
+const WAIT_MS: u64 = 1;
+
 fn run(server: &str, name: &str, token: &[u8], rx: Receiver<Outgoing>, shared: Arc<Mutex<Shared>>) {
     let mut session = Session::new(name, token);
     let mut socket: Option<UdpSocket> = None;
@@ -599,7 +751,8 @@ fn run(server: &str, name: &str, token: &[u8], rx: Receiver<Outgoing>, shared: A
         let mut now = crate::now_ms();
         // Orders: wait a little for one, then take all that are there.
         let mut orders = Vec::new();
-        match rx.recv_timeout(Duration::from_millis(5)) {
+        let wait = if session.client.id.is_some() { WAIT_MS } else { 5 };
+        match rx.recv_timeout(Duration::from_millis(wait)) {
             Ok(o) => orders.push(o),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
@@ -614,6 +767,11 @@ fn run(server: &str, name: &str, token: &[u8], rx: Receiver<Outgoing>, shared: A
                 Outgoing::Move(p) => {
                     if let Some(net) = session.client.id {
                         session.client.send_move(net, p, now);
+                    }
+                }
+                Outgoing::Bones(b) => {
+                    if let Some(t) = session.client.server_now(now) {
+                        session.client.send_bones(&Bones { t, ..b });
                     }
                 }
                 Outgoing::Node { node, data } => {
@@ -637,10 +795,17 @@ fn run(server: &str, name: &str, token: &[u8], rx: Receiver<Outgoing>, shared: A
                 Outgoing::Take { net } => session.client.take(net),
                 Outgoing::Say(text) => session.client.say(&text),
                 Outgoing::Call(call) => session.client.send_blob(KIND_PHONE, &call.encode()),
+                Outgoing::Home(call) => session.client.send_blob(KIND_HOME, &call.encode()),
                 Outgoing::Deed(deed) => session.client.send_blob(KIND_DEED, &deed.encode()),
+                Outgoing::Things(report) => session.client.send_blob(KIND_THINGS, &report.encode()),
                 Outgoing::Ask { number, ask } => session.ask(number, ask),
                 Outgoing::Report { kind, text } if session.client.refused.is_none() => session.client.report(kind, &text),
                 Outgoing::Report { .. } => {}
+                Outgoing::Event { event, data } => {
+                    if let Some(net) = session.client.id {
+                        session.client.event(net, event, data, now);
+                    }
+                }
                 Outgoing::Bye => bye = true,
             }
         }
@@ -657,7 +822,7 @@ fn run(server: &str, name: &str, token: &[u8], rx: Receiver<Outgoing>, shared: A
                 }
             }
         }
-        let mut received = false;
+        let (mut received, mut bones) = (false, false);
         if let Some(s) = &socket {
             loop {
                 match s.recv(&mut buf) {
@@ -671,7 +836,9 @@ fn run(server: &str, name: &str, token: &[u8], rx: Receiver<Outgoing>, shared: A
                         }
                     }
                     Ok(n) => {
-                        received = true;
+                        let bone = is_bones(&buf[..n]);
+                        bones |= bone;
+                        received |= !bone;
                         last_rx = now;
                         session.on_datagram(&buf[..n], now);
                     }
@@ -723,6 +890,10 @@ fn run(server: &str, name: &str, token: &[u8], rx: Receiver<Outgoing>, shared: A
                 sh.last_rx = last_rx;
             }
             session.publish(&mut sh, now, state);
+        } else if bones {
+            let mut sh = shared.lock().unwrap_or_else(|e| e.into_inner());
+            sh.last_rx = last_rx;
+            session.publish_bones(&mut sh, now);
         }
         if bye {
             tracing::info!("online: left the server");
@@ -868,7 +1039,7 @@ mod tests {
         for (net, kind) in [(1u16, ENTITY_PLAYER), (2, ENTITY_PLAYER), (3, seventh_proto::ENTITY_VEHICLE)] {
             sh.remotes.insert(
                 net,
-                RemoteView { net, owner: net, kind, name: String::new(), look: None, level: None, manner: Manner::default(), model: None, seat: None, dead: false, timeline: Timeline::default(), last_rx: 0 },
+                RemoteView { net, owner: net, kind, name: String::new(), look: None, level: None, manner: Manner::default(), model: None, seat: None, way: None, condition: None, dead: false, timeline: Timeline::default(), last_rx: 0 },
             );
         }
         assert_eq!(sh.players_online(), 3, "two came in since the last answer; a car is nobody");

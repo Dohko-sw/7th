@@ -71,6 +71,11 @@ static GROUPS: LazyLock<Groups> = LazyLock::new(|| {
     }
 });
 
+#[cfg(test)]
+pub(crate) fn category_of(slot: u8) -> u32 {
+    GROUPS.slots[slot as usize][0]
+}
+
 /// Clothes the body is seen without: only changed on someone who has a body under them.
 pub const fn covers_body(slot: u8) -> bool {
     matches!(slot, TOP | SHIRT | JACKET | DRESS | BOTTOM | SHOES | GLOVES)

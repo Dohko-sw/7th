@@ -17,6 +17,7 @@ use crate::natives::Entity;
 
 unsafe extern "C" {
     fn larp_online_call(f: *mut c_void, args: *const u64, out: *mut u64) -> i32;
+    fn larp_online_call10(f: *mut c_void, args: *const u64, out: *mut u64) -> i32;
     fn larp_online_call_f32(f: *mut c_void, a: u64, b: u32, c: f32) -> i32;
     fn larp_online_write_f32(at: *mut f32, v: f32) -> i32;
     fn larp_online_write_u32(at: *mut u32, v: u32) -> i32;
@@ -113,6 +114,7 @@ const ICONS_EVERY_MS: u64 = 2_000;
 /// The task types of the creations, as their records' hashes (the token differs per script program).
 pub const PED_TASK_TYPE: u64 = 0x50C4_00F3_3D4A_0D55;
 pub const VEHICLE_TASK_TYPE: u64 = 0xB160_382E_3F59_FF92;
+pub const OBJECT_TASK_TYPE: u64 = 0x5A67_CA80_1EB4_3EC7;
 const TOKENS_KEPT: usize = 16;
 const TASK_FRAMES: u32 = 300;
 
@@ -431,7 +433,7 @@ impl Title {
                 if let Some(p) = self.pending.remove(&ticket) {
                     Box::leak(p.holder);
                 }
-                tracing::warn!("online: a ped or a vehicle was not made after {TASK_FRAMES} frames");
+                tracing::warn!("online: a ped, a vehicle or an object was not made after {TASK_FRAMES} frames");
                 return PedTask::Refused;
             }
             return PedTask::Waiting;
@@ -451,6 +453,20 @@ pub(crate) fn guarded(base: usize, rva: usize, args: &[u64]) -> Option<u64> {
     // SAFETY: guarded; the callers name a function of the checked build (or of a table inside the
     // image) taking integer or pointer arguments, run on a game script thread.
     let code = unsafe { larp_online_call(base.wrapping_add(rva) as *mut c_void, a.as_ptr(), &mut out) };
+    if code != 0 {
+        tracing::warn!("online: a game function at +{rva:#x} faulted ({code:#010x})");
+        return None;
+    }
+    Some(out)
+}
+
+/// [`guarded`] for a function of at most ten arguments.
+pub(crate) fn guarded_10(base: usize, rva: usize, args: &[u64]) -> Option<u64> {
+    let mut a = [0u64; 10];
+    a[..args.len()].copy_from_slice(args);
+    let mut out = 0u64;
+    // SAFETY: as in `guarded`.
+    let code = unsafe { larp_online_call10(base.wrapping_add(rva) as *mut c_void, a.as_ptr(), &mut out) };
     if code != 0 {
         tracing::warn!("online: a game function at +{rva:#x} faulted ({code:#010x})");
         return None;

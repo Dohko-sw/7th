@@ -11,13 +11,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use seventh_proto::{ENTITY_VEHICLE, Model, NODE_MODEL, NODE_VEHICLE, Pose, turn};
+use seventh_proto::{ENTITY_VEHICLE, EVENT_ENTER_VEHICLE, EVENT_LEAVE_VEHICLE, Model, NODE_MODEL, NODE_VEHICLE, Pose, turn};
 
-use crate::crowd::Near;
+use crate::condition::{Change, Shown, Told};
+use crate::crowd::{Kind, Near};
+use seventh_proto::NODE_CONDITION;
+use seventh_proto::condition::Condition;
 use crate::engine::PedTask;
 use crate::natives::{Entity, Game};
 use crate::net::Outgoing;
 use crate::remotes::Bin;
+use crate::ride::{self, Ride};
 use crate::street::NEW_AT_ONCE;
 
 pub const DRIVER: i8 = -1;
@@ -35,6 +39,8 @@ pub(crate) fn asked_in() -> bool {
 
 /// The poses of what moves, and of what stands.
 const MOVES_EVERY_MS: u64 = 33;
+/// The one the player is in, with another player close.
+const CLOSE_EVERY_MS: u64 = 15;
 const STREET_EVERY_MS: u64 = 80;
 const STANDS_EVERY_MS: u64 = 1_000;
 /// A vehicle left behind this far is no longer shared.
@@ -54,6 +60,13 @@ const HOP_IN_M: f32 = 8.0;
 const MODEL_WAIT_MS: u64 = 20_000;
 const RETRY_MS: u64 = 5_000;
 const ENGINE_EVERY_MS: u64 = 5_000;
+/// The game forgets now and then whose wheel it is.
+const KEEP_EVERY_MS: u64 = 2_000;
+/// How often the state of the vehicle driven is read, of the player's others, and of one of the
+/// street's, each in turn.
+const STATE_MS: u64 = 100;
+const STATE_STANDS_MS: u64 = 1_000;
+const STATE_STREET_MS: u64 = 100;
 
 /// Someone else's vehicle, as the server has it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -64,6 +77,7 @@ pub struct CarInfo {
     pub pose: Option<Pose>,
     /// Where it is now, as far as its last speed says.
     pub ahead: Option<Pose>,
+    pub condition: Option<Condition>,
 }
 
 /// What the tick knows of vehicles this frame.
@@ -102,6 +116,8 @@ struct Mine {
     used_at: u64,
     /// One of the game's own traffic, shared while others are near ([`crate::street`]).
     street: bool,
+    told: Told,
+    read_at: u64,
 }
 
 #[derive(Debug, Default)]
@@ -117,12 +133,17 @@ struct Copy {
     asked_at: Option<u64>,
     next_try: u64,
     engine_at: Option<u64>,
+    /// The wheel is its driver's alone since then.
+    kept_at: Option<u64>,
     /// Has the paint and parts it should.
     painted: bool,
+    shown: Shown,
 }
 
 #[derive(Debug, Default)]
 pub struct Cars {
+    /// Another player is close: the one ridden in is sent more often.
+    pub close: bool,
     mine: Vec<Mine>,
     copies: BTreeMap<u16, Copy>,
     orphans: Vec<u32>,
@@ -133,6 +154,13 @@ pub struct Cars {
     seat: Option<(u16, i8)>,
     took_at: Option<u64>,
     boarded_at: Option<u64>,
+    ride: Ride,
+    /// The way in the others were told of.
+    way: Option<(u16, i8)>,
+    /// When one of the street's was last read.
+    street_read_at: u64,
+    /// Sat, and the others were not told of getting out.
+    sat: bool,
     /// The network ids of the people shared: not vehicles, and not to be given back here.
     pub people: BTreeSet<u16>,
     pub made: u32,
@@ -191,7 +219,7 @@ impl Cars {
         let local = self.next_local;
         out.push(Outgoing::Claim { local, kind: ENTITY_VEHICLE });
         let model = Model { model, look: g.preset(car).unwrap_or(0) };
-        self.mine.push(Mine { car, local, net: None, asked_at: now, model, said: false, sent: None, used_at: now, street });
+        self.mine.push(Mine { car, local, net: None, asked_at: now, model, said: false, sent: None, used_at: now, street, told: Told::default(), read_at: 0 });
     }
 
     pub(crate) fn net_of(&self, car: Entity) -> Option<u16> {
@@ -214,6 +242,8 @@ impl Cars {
             }
         }
         self.seat = None;
+        self.ride.clear();
+        (self.way, self.sat) = Default::default();
     }
 
     /// The creations nobody waits for any more. Every frame, whatever goes on.
@@ -233,9 +263,36 @@ impl Cars {
     pub fn update(&mut self, g: &mut impl Game, now: u64, ped: Entity, at: [f32; 3], view: &View, out: &mut Vec<Outgoing>) {
         self.claims(g, now, ped, at, view, out);
         let riding = g.vehicle_of(ped);
-        self.copies(g, now, at, riding, view);
-        self.sit(g, now, ped, riding, view, out);
+        self.copies(g, now, ped, at, riding, view);
+        self.sit(g, now, ped, at, riding, view, out);
         self.send(g, now, riding, out);
+        self.tell_states(g, now, ped, riding, out);
+    }
+
+    /// The state of mine, when it changed.
+    fn tell_states(&mut self, g: &mut impl Game, now: u64, ped: Entity, riding: Option<Entity>, out: &mut Vec<Outgoing>) {
+        let turn = now.saturating_sub(self.street_read_at) >= STATE_STREET_MS;
+        let street = self.mine.iter().filter(|m| turn && m.street && m.net.is_some()).min_by_key(|m| m.read_at).map(|m| m.car);
+        if street.is_some() {
+            self.street_read_at = now;
+        }
+        for m in &mut self.mine {
+            let Some(net) = m.net else { continue };
+            let mine = riding == Some(m.car);
+            let every = if mine { STATE_MS } else { STATE_STANDS_MS };
+            if if m.street { street != Some(m.car) } else { now.saturating_sub(m.read_at) < every } {
+                continue;
+            }
+            m.read_at = now;
+            let me = Some(ped).filter(|_| mine && g.in_seat(m.car, DRIVER as i32) == Some(ped));
+            let Some(mut c) = g.condition(m.car, m.told.open(), me) else { continue };
+            if me.is_none() {
+                c.dirt = m.told.dirt();
+            }
+            if let Some(c) = m.told.news(now, c) {
+                out.push(Outgoing::NodeOf { net, node: NODE_CONDITION, data: c.encode() });
+            }
+        }
     }
 
     /// Another connection: what was claimed on the last is asked for again.
@@ -246,6 +303,7 @@ impl Cars {
             self.mine.retain(|m| !m.street);
             for m in &mut self.mine {
                 (m.net, m.said, m.sent, m.asked_at) = (None, false, None, now);
+                m.told = Told::default();
                 self.next_local = self.next_local.wrapping_add(1).max(1);
                 m.local = self.next_local;
                 out.push(Outgoing::Claim { local: m.local, kind: ENTITY_VEHICLE });
@@ -297,9 +355,13 @@ impl Cars {
             };
             tracing::info!("online: vehicle {net} is the player's now");
             self.taken += 1;
+            if c.kept_at.is_some() {
+                g.only_driver(car, None);
+            }
             g.keep_vehicle(car, false);
+            g.free_lights(car);
             let model = Model { model, look: 0 };
-            self.mine.push(Mine { car, local: 0, net: Some(net), asked_at: now, model, said: true, sent: None, used_at: now, street: false });
+            self.mine.push(Mine { car, local: 0, net: Some(net), asked_at: now, model, said: true, sent: None, used_at: now, street: false, told: Told::anew(), read_at: 0 });
         }
         // Answered too late, or from before a loading: nobody has it.
         for &net in view.owned.iter().filter(|n| !self.people.contains(n) && !self.mine.iter().any(|m| m.net == Some(**n))) {
@@ -325,7 +387,7 @@ impl Cars {
     }
 
     /// The others' vehicles: made, driven, taken away.
-    fn copies(&mut self, g: &mut impl Game, now: u64, at: [f32; 3], riding: Option<Entity>, view: &View) {
+    fn copies(&mut self, g: &mut impl Game, now: u64, ped: Entity, at: [f32; 3], riding: Option<Entity>, view: &View) {
         let orphans = &mut self.orphans;
         self.copies.retain(|net, c| {
             if view.cars.iter().any(|v| v.net == *net) {
@@ -333,6 +395,9 @@ impl Cars {
             }
             orphans.extend(c.task);
             if let Some(car) = c.car {
+                if c.shown.horn {
+                    g.change(car, Change::Horn(false));
+                }
                 // Not from under the player: it is then one like any other.
                 if c.made && riding != Some(car) {
                     g.hide_vehicle(car, true);
@@ -359,7 +424,7 @@ impl Cars {
                         g.set_rotation(car, angles(&pose));
                         g.hide_vehicle(car, true);
                         (c.car, c.made, c.task, c.asked_at) = (Some(car), true, None, None);
-                        (c.wheels, c.engine_at) = Default::default();
+                        (c.wheels, c.engine_at, c.shown) = Default::default();
                         (c.made_at, c.ready, c.painted) = (now, false, model.look == 0);
                         self.made += 1;
                         tracing::info!("online: vehicle {} made with model {:#018x}", v.net, model.model);
@@ -398,9 +463,36 @@ impl Cars {
                 g.keep_vehicle(car, true);
             }
             let driven = view.driven.contains(&v.net);
-            if driven && c.engine_at.is_none_or(|t| now.saturating_sub(t) >= ENGINE_EVERY_MS) {
+            if let Some(want) = v.condition {
+                if let Some(horn) = c.shown.horn(&want) {
+                    g.change(car, horn);
+                }
+                if c.shown.due(now, &want)
+                    && let Some(have) = g.condition(car, want.open, None)
+                {
+                    let todo = c.shown.step(now, &have, &want, riding == Some(car));
+                    if !todo.is_empty() {
+                        tracing::debug!("online: vehicle {}: {todo:?}", v.net);
+                    }
+                    for what in todo {
+                        g.change(car, what);
+                    }
+                }
+            }
+            if driven && v.condition.is_none() && c.engine_at.is_none_or(|t| now.saturating_sub(t) >= ENGINE_EVERY_MS) {
                 c.engine_at = Some(now);
                 g.engine_on(car);
+            }
+            // The game's ways in go for the wheel: not for that of a player.
+            if !view.rider(v.net, DRIVER) {
+                if c.kept_at.take().is_some() {
+                    g.only_driver(car, None);
+                }
+            } else if c.kept_at.is_none_or(|t| now.saturating_sub(t) >= KEEP_EVERY_MS)
+                && let Some(driver) = g.in_seat(car, DRIVER as i32).filter(|d| *d != ped)
+            {
+                c.kept_at = Some(now);
+                g.only_driver(car, Some(driver));
             }
             let (Some(pos), Some(rot)) = (g.coords(car), g.rotation(car)) else { continue };
             let body = Body { pos, rot, vel: g.velocity(car).unwrap_or_default(), on_wheels: g.on_wheels(car) };
@@ -419,28 +511,35 @@ impl Cars {
     }
 
     /// Where the player sits, and where they are about to.
-    fn sit(&mut self, g: &mut impl Game, now: u64, ped: Entity, riding: Option<Entity>, view: &View, out: &mut Vec<Outgoing>) {
+    #[allow(clippy::too_many_arguments)]
+    fn sit(&mut self, g: &mut impl Game, now: u64, ped: Entity, at: [f32; 3], riding: Option<Entity>, view: &View, out: &mut Vec<Outgoing>) {
         let Some(car) = riding else {
             self.tell_seat(0, 0, out);
-            // Going for a seat someone is in: the next free one instead, nobody is thrown out.
-            if let Some((car, seat)) = g.getting_in(ped)
-                && let Some(net) = self.net_of(car)
-                && view.rider(net, seat.clamp(-1, 15) as i8)
-                && self.boarded_at.is_none_or(|t| now.saturating_sub(t) >= BOARD_EVERY_MS)
-            {
-                self.boarded_at = Some(now);
-                match free_seat(g, view, net, car) {
-                    Some(seat) => {
-                        tracing::info!("online: getting in beside the driver of vehicle {net}, seat {seat}");
-                        g.get_in(ped, car, seat);
-                    }
-                    None => g.clear_tasks(ped),
-                }
+            self.sat = false;
+            let pressed = g.pressed(ride::ENTER);
+            if !self.ride.on_foot(g, now, ped, pressed) && !g.is_dead(ped) {
+                self.beside(g, now, ped, at, pressed, view);
             }
+            self.tell_way(g, ped, view, out);
             return;
         };
+        self.way = None;
+        // The start of getting out, a while before being out.
+        let sits = g.sitting(ped);
+        if std::mem::replace(&mut self.sat, sits) && !sits
+            && let Some(net) = self.net_of(car)
+        {
+            out.push(Outgoing::Event { event: EVENT_LEAVE_VEHICLE, data: net.to_le_bytes().to_vec() });
+        }
         let last = self.seat.map_or(DRIVER, |s| s.1) as i32;
         let seat = std::iter::once(last).chain(-1..=g.seats(car)).find(|&s| g.in_seat(car, s) == Some(ped));
+        if let Some(net) = self.net_of(car) {
+            self.ride.aboard(g, now, ped, (net, car), seat, view.rider(net, DRIVER));
+            // Just put back from the wheel.
+            if seat == Some(DRIVER as i32) && self.ride.seat().is_some() {
+                return;
+            }
+        }
         // Between two seats, or getting out.
         let Some(seat) = seat.map(|s| s as i8) else { return };
         let known = self.mine.iter().any(|m| m.car == car) || self.copies.values().any(|c| c.car == Some(car));
@@ -481,6 +580,52 @@ impl Cars {
         }
     }
 
+    /// The way into a vehicle another player drives: a seat beside them, whatever the game does.
+    fn beside(&mut self, g: &mut impl Game, now: u64, ped: Entity, at: [f32; 3], pressed: bool, view: &View) {
+        let to = match g.boarding(ped) {
+            // Going for a seat someone is in.
+            Some((Some(car), seat)) => self.net_of(car).filter(|n| view.rider(*n, seat as i8)).map(|n| (n, car)),
+            Some((None, _)) => self.driven_beside(g, at, view),
+            None if pressed => self.driven_beside(g, at, view),
+            None => None,
+        };
+        let Some((net, car)) = to else { return };
+        match free_seat(g, view, net, car) {
+            Some(seat) => self.ride.start(g, now, ped, (net, car), seat, true),
+            None => {
+                g.clear_tasks(ped);
+                if self.boarded_at.is_none_or(|t| now.saturating_sub(t) >= BOARD_EVERY_MS) {
+                    self.boarded_at = Some(now);
+                    crate::shops::tell_player("Ce véhicule est complet.");
+                }
+            }
+        }
+    }
+
+    /// The nearest vehicle in reach, if another player drives it.
+    fn driven_beside(&self, g: &mut impl Game, at: [f32; 3], view: &View) -> Option<(u16, Entity)> {
+        if !view.riders.iter().any(|r| r.2 == DRIVER) {
+            return None;
+        }
+        let mut cars: Vec<Entity> = self.mine.iter().map(|m| m.car).chain(self.copies.values().filter_map(|c| c.car)).collect();
+        let street = g.streets(at, ride::REACH_M).unwrap_or_default();
+        cars.extend(street.iter().filter(|n| n.kind == Kind::Vehicle).map(|n| n.handle));
+        let far = |g: &mut _, car| Game::coords(g, car).map(|p| apart(p, at)).filter(|d| *d <= ride::REACH_M);
+        let near = cars.into_iter().filter_map(|car| Some((far(g, car)?, car))).min_by(|a, b| a.0.total_cmp(&b.0))?;
+        self.net_of(near.1).filter(|n| view.rider(*n, DRIVER)).map(|n| (n, near.1))
+    }
+
+    /// The others see the player walk to the door and get in.
+    fn tell_way(&mut self, g: &mut impl Game, ped: Entity, view: &View, out: &mut Vec<Outgoing>) {
+        let to = self.ride.seat().or_else(|| g.boarding(ped).and_then(|(car, seat)| Some((car?, seat))));
+        let to = to.and_then(|(car, seat)| Some((self.net_of(car)?, seat as i8))).filter(|t| !view.rider(t.0, t.1));
+        if self.way != to {
+            self.way = to;
+            let (net, seat) = to.unwrap_or_default();
+            out.push(Outgoing::Event { event: EVENT_ENTER_VEHICLE, data: seventh_proto::vehicle(net, seat) });
+        }
+    }
+
     fn tell_seat(&mut self, net: u16, seat: i8, out: &mut Vec<Outgoing>) {
         if self.seat != Some((net, seat)) {
             self.seat = Some((net, seat));
@@ -514,7 +659,12 @@ impl Cars {
         for m in &mut self.mine {
             let Some(net) = m.net else { continue };
             let since = m.sent.map_or(u64::MAX, |s| now.saturating_sub(s.1));
-            if since < if m.street { STREET_EVERY_MS } else { MOVES_EVERY_MS } {
+            let every = match () {
+                _ if m.street => STREET_EVERY_MS,
+                _ if self.close && riding == Some(m.car) => CLOSE_EVERY_MS,
+                _ => MOVES_EVERY_MS,
+            };
+            if since < every {
                 continue;
             }
             let (Some(pos), Some(rot)) = (g.coords(m.car), g.rotation(m.car)) else { continue };
@@ -641,7 +791,7 @@ mod tests {
     }
 
     fn info(net: u16, x: f32) -> CarInfo {
-        CarInfo { net, model: Some(Model { model: 5, look: 0 }), pose: Some(pose(x, 0.0)), ahead: Some(pose(x, 0.0)) }
+        CarInfo { net, model: Some(Model { model: 5, look: 0 }), pose: Some(pose(x, 0.0)), ahead: Some(pose(x, 0.0)), condition: None }
     }
 
     fn world() -> (FakeGame, Cars) {
@@ -725,22 +875,103 @@ mod tests {
             step(&mut c, &mut g, i * 180, &view);
         }
         let car = c.handle(9).unwrap();
-        // The game heads for the wheel: beside instead.
-        g.getting_in = Some((car, -1));
-        step(&mut c, &mut g, 3000, &view);
+        g.add_vehicle([1, 1], 7, [9.0, 9.0, 10.0]);
+        g.seated.insert([3, 3], (car, -1));
+        step(&mut c, &mut g, 2900, &view);
+        assert_eq!(g.only[&car], [3, 3], "the wheel is its driver's alone");
+        // The game heads for the wheel, of what it does not say yet: beside instead.
+        g.getting_in = Some((None, -1));
+        let out = step(&mut c, &mut g, 3000, &view);
         assert!(g.log.contains(&format!("get in {ME:?} {car:?} 1")), "{:?}", g.log);
-        // At the wheel all the same.
+        assert_eq!(out, [Outgoing::Event { event: EVENT_ENTER_VEHICLE, data: seventh_proto::vehicle(9, 1) }]);
+        // It pulls the driver out all the same: into the seat at once.
+        g.pulling = true;
+        step(&mut c, &mut g, 3016, &view);
+        assert_eq!(g.seated[&ME], (car, 1));
+        g.pulling = false;
         g.getting_in = None;
+        step(&mut c, &mut g, 3032, &view);
+        // Moved over to the wheel: back.
+        g.seated.remove(&[3, 3]);
         g.seated.insert(ME, (car, -1));
-        let out = step(&mut c, &mut g, 6000, &view);
+        let out = step(&mut c, &mut g, 3048, &view);
         assert_eq!(g.seated[&ME], (car, 1));
         assert!(!out.iter().any(|o| matches!(o, Outgoing::Take { .. })));
-        assert_eq!(step(&mut c, &mut g, 6016, &view), [Outgoing::Node { node: NODE_VEHICLE, data: seventh_proto::vehicle(9, 1) }]);
+        // Out by the button, the others told as it begins.
+        g.buttons = vec![ride::EXIT];
+        step(&mut c, &mut g, 3064, &view);
+        g.buttons.clear();
+        assert_eq!(g.log.last().unwrap(), "leave 0");
+        g.rising = true;
+        let out = step(&mut c, &mut g, 3080, &view);
+        assert_eq!(out, [Outgoing::Event { event: EVENT_LEAVE_VEHICLE, data: vec![9, 0] }]);
+        g.rising = false;
+        g.seated.clear();
+        step(&mut c, &mut g, 3096, &view);
+        // By the button, but another vehicle is nearer: the game's own way.
+        g.buttons = vec![ride::ENTER];
+        g.add_vehicle(CAR, 5, [2.0, 0.0, 10.0]);
+        g.street = vec![Near { handle: CAR, ..crate::street::tests::a_car() }];
+        let n = g.log.len();
+        step(&mut c, &mut g, 3112, &view);
+        assert_eq!(g.log.len(), n);
+        g.street.clear();
+        step(&mut c, &mut g, 3128, &view);
+        assert_eq!(g.log.last().unwrap(), &format!("get in {ME:?} {car:?} 1"));
+        // Some bodies cannot climb in.
+        g.buttons.clear();
+        step(&mut c, &mut g, 3128 + 5000, &view);
+        assert_eq!(g.seated[&ME], (car, 1));
+        g.seated.clear();
+        (c.ride, c.seat) = Default::default();
+        // At the wheel all the same.
+        g.seated.insert(ME, (car, -1));
+        let out = step(&mut c, &mut g, 9000, &view);
+        assert_eq!(g.seated[&ME], (car, 1));
+        assert!(!out.iter().any(|o| matches!(o, Outgoing::Take { .. })));
+        assert_eq!(step(&mut c, &mut g, 9016, &view), [Outgoing::Node { node: NODE_VEHICLE, data: seventh_proto::vehicle(9, 1) }]);
         // By the command, from beside it.
         g.seated.clear();
         assert!(c.hop_in(&mut g, ME, [4.0, 0.0, 10.0], &view));
         assert_eq!(g.seated[&ME], (car, 1));
         assert!(!c.hop_in(&mut g, ME, [40.0, 0.0, 10.0], &view));
+    }
+
+    #[test]
+    fn the_state_it_is_in_is_told_and_put_on_the_copy() {
+        use seventh_proto::condition::{C_ENGINE, C_HORN};
+        let (mut g, mut c) = world();
+        let mut view = View { session: 1, ..View::default() };
+        g.seated.insert(ME, (CAR, -1));
+        step(&mut c, &mut g, 1000, &view);
+        view.mine.insert(1, 40);
+        view.owned.insert(40);
+        let told = |out: Vec<Outgoing>| {
+            let of = |o| match o {
+                Outgoing::NodeOf { net: 40, node: NODE_CONDITION, data } => Condition::decode(&data),
+                _ => None,
+            };
+            out.into_iter().filter_map(of).collect::<Vec<_>>()
+        };
+        assert!(told(step(&mut c, &mut g, 1016, &view)).is_empty(), "whole and still, as a copy is made");
+        let hit = Condition { tyres: 1, body: 90, flags: C_HORN | C_ENGINE, ..Condition::default() };
+        g.conditions.insert(CAR, hit);
+        assert_eq!(told(step(&mut c, &mut g, 1200, &view)), [hit]);
+        assert!(told(step(&mut c, &mut g, 1400, &view)).is_empty());
+        // On the other screen.
+        let (mut g, mut c) = world();
+        let view = View { session: 1, cars: vec![CarInfo { condition: Some(hit), ..info(9, 5.0) }], driven: [9].into(), ..View::default() };
+        step(&mut c, &mut g, 0, &view);
+        step(&mut c, &mut g, 16, &view);
+        assert!(g.changed.is_empty(), "not while it is made");
+        step(&mut c, &mut g, 1800, &view);
+        assert_eq!(g.changed, [Change::Horn(true), Change::Body(90), Change::Tyre(0), Change::Engine(true)]);
+        g.conditions.insert(c.handle(9).unwrap(), hit);
+        step(&mut c, &mut g, 4000, &view);
+        assert_eq!(g.changed.len(), 4);
+        // It goes while it sounds.
+        step(&mut c, &mut g, 4016, &View { session: 1, ..View::default() });
+        assert_eq!(g.changed.last(), Some(&Change::Horn(false)));
     }
 
     #[test]

@@ -423,7 +423,7 @@ covers them.
 - **Where it starts.** Both entry points call
   `larp_gpu::vitals::init("7th", seventh_version())` before the title loads:
   the hosted `run.rs` and the native `native/run.rs`. The version label is
-  `0.9.7.5-7th+<commit>`, so VItals' "compare with another runtime" tells
+  `0.9.8-7th+<commit>`, so VItals' "compare with another runtime" tells
   builds apart. Log line at startup: `vitals: frame facts published ...`.
 - **Install side.** VItals is a ViceHook `.asi`; it goes in `mods\` with VISE
   active (VISE carries the ViceHook compatibility). The launcher library got a
@@ -556,6 +556,20 @@ What the batch changes, as a 7th-only feature set on top of 0.9.0.
 
 - **The upstream in-game menus are gone** from the story and the online mode: the Classic Menu, its look and its sharing page are deleted, not hidden. Before, F10 fell back to it whenever our panel could not be drawn (loading, for instance) or when `overlay_style = classic` was saved. `overlay_style`, `perf_overlay_style` and `LARP_OVERLAY_LEGACY` are still read without error and do nothing.
 - **The panel is redone after the launcher** (`docs/ingame-ui-v3.md`, section 3): 6 categories in a side rail, at most 7 settings each, a title and one help line. The advanced settings are in the launcher only.
+
+## Online, homes and DLSS 5 (0.9.8, 2026-12-28)
+
+- **Synchronisation.** Moves and events go on at once instead of waiting for the server's next turn,
+  close players get up to 60 poses a second, the bones of a body are those its own game draws, and
+  the state of a vehicle (doors, windows, tyres, damage, lights, horn, siren) is one for everyone.
+  The use key puts one beside another player, never at the wheel they hold.
+- **Fights and belongings.** Blows, shots, falls and deaths between players. Weapons, ammunition and
+  items are kept by the server.
+- **Homes** (`docs/online-housing.md`): interiors drawn in the game by the administrators of the
+  server and sold in the town. A player visits, buys, gives keys and answers the bell; everything
+  that draws or places is refused by the server to anyone else.
+- **DLSS 5 Neural Rendering.** Turned on in the launcher, it looks for the file NVIDIA signed in the
+  games of the player and copies it. Nothing is downloaded, none is given.
 
 ## Not changed on purpose
 

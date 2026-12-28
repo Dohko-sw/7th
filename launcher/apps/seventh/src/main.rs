@@ -5,6 +5,7 @@
 mod app;
 mod assets;
 mod bench;
+mod dlss5;
 mod emblem;
 mod home;
 mod keys;

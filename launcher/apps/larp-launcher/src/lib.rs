@@ -356,6 +356,7 @@ pub mod achievements;
 pub mod art;
 mod cpu_features;
 pub mod discover;
+pub mod dlss5;
 pub mod large_pages;
 pub mod launch;
 pub mod mfg_unlocker;

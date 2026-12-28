@@ -10,6 +10,7 @@
 //! is too. See CREDITS.md.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::Mutex;
 use std::ffi::{CString, c_char};
 
 use larp_weather::game::read;
@@ -155,6 +156,8 @@ pub enum Kind {
     Races,
     Hospital,
     Police,
+    /// A home of ours ([`crate::homes`]).
+    Home,
 }
 
 impl Kind {
@@ -188,6 +191,7 @@ impl Kind {
             Kind::Races => "Circuit",
             Kind::Hospital => "Hôpital",
             Kind::Police => "Police",
+            Kind::Home => "Logement",
         }
     }
 
@@ -221,6 +225,7 @@ impl Kind {
             Kind::Races => &["blip_race"],
             Kind::Hospital => &["blip_hospital", "blip_ambient_hospital", "blip_store_convenience"],
             Kind::Police => &["blip_police_station", "blip_police", "blip_ambient_police", "blip_car"],
+            Kind::Home => &["blip_safehouse", "blip_ambient_safehouse", "blip_home", "blip_house", "blip_property", "blip_real_estate", "blip_motel", "blip_garage"],
         }
     }
 }
@@ -337,7 +342,20 @@ pub(crate) struct Tables {
     pub icons: Option<usize>,
 }
 
+/// The homes to show, and whether they changed since they were looked at.
+static HOMES: Mutex<(bool, Vec<([f32; 3], String)>)> = Mutex::new((false, Vec::new()));
+
+pub(crate) fn set_homes(all: Vec<([f32; 3], String)>) {
+    let mut homes = HOMES.lock().unwrap_or_else(|e| e.into_inner());
+    if homes.1 != all {
+        *homes = (true, all);
+    }
+}
+
 pub(crate) struct Atlas {
+    /// The homes still to put on the map, and those that are.
+    homes: VecDeque<([f32; 3], String)>,
+    homes_made: Vec<u32>,
     tables: Tables,
     places_at: u64,
     queue: VecDeque<(u32, bool)>,
@@ -375,6 +393,8 @@ impl Atlas {
             systems_said: false,
             icons: None,
             made: Vec::new(),
+            homes: VecDeque::new(),
+            homes_made: Vec::new(),
             sprites: HashMap::new(),
         }
     }
@@ -388,6 +408,7 @@ impl Atlas {
         self.checks.clear();
         self.systems_at = 0;
         self.icons = None;
+        HOMES.lock().unwrap_or_else(|e| e.into_inner()).0 = true;
     }
 
     /// Once a frame in freeroam, `up` ms after the arrival.
@@ -421,6 +442,7 @@ impl Atlas {
         }
         if up >= ICONS_AFTER_MS && self.queue.is_empty() {
             self.own_icons(command);
+            self.home_icons(command);
         }
     }
 
@@ -526,6 +548,26 @@ impl Atlas {
             }
             if self.icons.as_ref().is_some_and(VecDeque::is_empty) {
                 tracing::info!("online: {} icons of ours on the map", self.made.len());
+            }
+        }
+    }
+
+    /// The icons of the homes, made again when one changed.
+    fn home_icons(&mut self, command: Command) {
+        {
+            let mut homes = HOMES.lock().unwrap_or_else(|e| e.into_inner());
+            if std::mem::take(&mut homes.0) {
+                self.homes = homes.1.iter().cloned().collect();
+                for old in std::mem::take(&mut self.homes_made) {
+                    remove(command, old);
+                }
+            }
+        }
+        for _ in 0..ICONS_PER_FRAME {
+            let Some((at, name)) = self.homes.pop_front() else { return };
+            if let Some(icon) = self.icon(command, Kind::Home, at) {
+                named(command, icon, &name);
+                self.homes_made.push(icon);
             }
         }
     }

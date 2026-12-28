@@ -60,7 +60,7 @@ use crate::natives::{Entity, Game, pose_flags};
 use crate::net::{Outgoing, Shared};
 use crate::cars::{self, CarInfo, Cars, View};
 use crate::street::Street;
-use crate::remotes::{RemoteInfo, RemotePeds, STALE_MS, Seat};
+use crate::remotes::{Way, RemoteInfo, RemotePeds, STALE_MS, Seat};
 use crate::stage::Stage;
 use crate::wallet::Purse;
 use crate::Config;
@@ -88,13 +88,16 @@ const PLACE_WAIT_MS: u64 = 3_000;
 /// The way into the world is covered until the character is there, at most this long.
 const COVER_MS: u64 = 20_000;
 pub const POSE_EVERY_MS: u64 = 33;
+/// With another player this near, every frame up to 60 a second.
+const CLOSE_M: f32 = 45.0;
+const CLOSE_POSE_EVERY_MS: u64 = 15;
 pub const SECOND_MS: u64 = 1_000;
 /// The game timer standing still this long while the world is up: the game is paused, unpause it.
 pub const PAUSE_STALL_MS: u64 = 300;
 /// How far behind the shared clock the others are followed: people, who are walked there, hardly;
 /// what is put in its place every frame, enough to be always between two poses.
 pub const PEOPLE_DELAY_MS: u32 = 40;
-pub const SMOOTH_DELAY_MS: u32 = 110;
+pub const SMOOTH_DELAY_MS: u32 = 70;
 const ELECTION_WINDOW_FRAMES: u32 = 60;
 const ELECTION_SILENCE_FRAMES: u32 = 90;
 /// After an owner was told to end: the others are already calling, no need to count for long.
@@ -294,7 +297,7 @@ pub struct Machine {
     scripts_logged: bool,
     last_pose_at: u64,
     /// Whether the server was told the player is dead: it lets the game bring them back elsewhere.
-    said_dead: bool,
+    vital: crate::fight::Vital,
     prev_pos: Option<([f32; 3], u64)>,
     peds_enabled: bool,
     fallback_known: bool,
@@ -303,6 +306,9 @@ pub struct Machine {
     pub peds: RemotePeds,
     /// The people of a street another game makes.
     passers: RemotePeds,
+    poses: crate::pose::Poses,
+    arms: crate::arms::Arms,
+    fight: crate::fight::Fight,
     body: Body,
     manner: crate::manner::Keeper,
     /// The walks and moods the panel lists.
@@ -310,8 +316,18 @@ pub struct Machine {
     /// What the player changed on the character, on its way to the server.
     saver: Saver,
     purse: Purse,
+    /// What the character owns, on its body and on its way to the server.
+    things: crate::things::Keeper,
+    sender: crate::things::Sender,
+    marks: crate::marks::Marks,
+    bag_at: u64,
+    /// The character in the world last.
+    was: i64,
     deeds: Deeds,
     shops: Shops,
+    probe: crate::house::probe::Probe,
+    night: crate::house::night::Night,
+    homes: crate::homes::Homes,
     stage: Stage,
     wish: Wish,
     booth: crate::photo::Booth,
@@ -347,7 +363,7 @@ impl Machine {
             spawn_seen: 0,
             scripts_logged: false,
             last_pose_at: 0,
-            said_dead: false,
+            vital: Default::default(),
             prev_pos: None,
             peds_enabled: cfg.peds,
             fallback_known: false,
@@ -355,13 +371,24 @@ impl Machine {
             street: Street::default(),
             peds: RemotePeds::new(cfg.model),
             passers: RemotePeds::default(),
+            poses: Default::default(),
+            arms: Default::default(),
+            fight: Default::default(),
             body: Body::new(if cfg.model == 0 { Look::default() } else { Look::plain(cfg.model) }),
             manner: Default::default(),
             lister: Default::default(),
             saver: Saver::default(),
             purse: Purse::default(),
+            things: Default::default(),
+            sender: Default::default(),
+            marks: Default::default(),
+            bag_at: 0,
+            was: 0,
             deeds: Deeds::default(),
             shops: Shops::default(),
+            probe: Default::default(),
+            night: Default::default(),
+            homes: Default::default(),
             stage: Stage::default(),
             wish: Wish::default(),
             booth: crate::photo::Booth::new(cfg.photos.clone()),
@@ -408,6 +435,8 @@ impl Machine {
             tracing::info!("online: tick on script {hash:08x} (thread {thread}), set not to pause with the game");
         }
         self.run(g, now, net, out);
+        // Here, for all the ways out of an interior end up here.
+        self.night.step(g, now, self.homes.away() || self.probe.away());
     }
 
     fn kind(&mut self, g: &mut impl Game, thread: u32) -> Kind {
@@ -449,8 +478,14 @@ impl Machine {
         {
             out.push(Outgoing::Ask { number, ask });
         }
+        if net.state.is_welcomed()
+            && let Some(report) = self.sender.step(now, net.session, net.things_kept)
+        {
+            out.push(Outgoing::Things(report));
+        }
 
         if net.choosing() {
+            self.homes.leave(g, ped);
             if let (Some(_), Some(ped)) = (self.handed_at, ped) {
                 self.choose(g, now, ped, net, out);
             }
@@ -460,6 +495,9 @@ impl Machine {
             self.chosen(g, now);
         }
         if let Some(c) = &net.playing {
+            if std::mem::replace(&mut self.was, c.id) != c.id {
+                self.body.another();
+            }
             self.body.become_(self.saver.look_of(c.id).unwrap_or(c.look));
         }
         if let Some(since) = self.entering {
@@ -472,15 +510,22 @@ impl Machine {
         }
 
         if !net.state.is_welcomed() {
+            self.homes.lost();
+            // One who is in an interior stays in it, and goes on drawing.
+            if let Some(ped) = ped.filter(|_| self.homes.away() && self.handed_at.is_some()) {
+                self.homes.frame(g, now, ped, net, false, out);
+            }
             if self.phase != Phase::Connecting {
                 tracing::info!("online: not connected: waiting for the server");
+                self.poses.clear();
+                self.fight.clear(g);
                 self.peds.clear(g);
                 self.passers.clear(g);
                 self.street.clear(g);
                 self.cars.clear(g);
                 self.phase = Phase::Connecting;
                 // The next session starts from a living player.
-                self.said_dead = false;
+                self.vital = Default::default();
             }
             return;
         }
@@ -488,10 +533,12 @@ impl Machine {
             self.phase = Phase::WaitWorld;
         }
         let (Some(handed_at), Some(ped)) = (self.handed_at, ped) else { return };
+        self.homes.hear(g, now, net);
         if self.phase == Phase::WaitWorld {
             match net.spawn {
                 Some((target, seq)) if seq != self.spawn_seen => {
                     self.spawn_seen = seq;
+                    self.homes.go_out(g, Some(ped));
                     self.go_home = false;
                     tracing::info!("online: world ready: going to the spawn");
                     self.phase = Phase::Arrive(Trip::to(target, now));
@@ -513,8 +560,11 @@ impl Machine {
             && seq != self.spawn_seen
         {
             self.spawn_seen = seq;
-            tracing::info!("online: a new spawn from the server: going there");
-            self.phase = Phase::Arrive(Trip::to(target, now));
+            if !self.homes.takes(target, now) {
+                tracing::info!("online: a new spawn from the server: going there");
+                self.homes.go_out(g, Some(ped));
+                self.phase = Phase::Arrive(Trip::to(self.homes.outside(target), now));
+            }
         }
         match self.phase {
             Phase::Connecting | Phase::WaitWorld | Phase::Menu => {}
@@ -529,13 +579,23 @@ impl Machine {
             Phase::Freeroam => {
                 g.no_phone();
                 let dead = g.is_dead(ped);
-                if dead != self.said_dead {
-                    self.said_dead = dead;
-                    let data = seventh_proto::health(if dead { 0 } else { -1 }, dead);
-                    out.push(Outgoing::Node { node: seventh_proto::NODE_HEALTH, data });
-                    tracing::info!("online: the player {}", if dead { "died" } else { "is alive again" });
+                let health = g.health_of(ped).map(|h| h.0);
+                out.extend(self.vital.tell(now, dead, health).map(|data| Outgoing::Node { node: seventh_proto::NODE_HEALTH, data }));
+                if let Some(home) = self.probe.step(&mut self.homes.scene, g, now, ped) {
+                    self.phase = Phase::Arrive(Trip::to(home, now));
+                    return;
                 }
-                if now.saturating_sub(self.last_pose_at) >= POSE_EVERY_MS {
+                if self.probe.away() {
+                    crate::house::stay_in();
+                }
+                if self.probe.is_idle() {
+                    self.homes.frame(g, now, ped, net, true, out);
+                }
+                let indoors = self.homes.away();
+                if indoors {
+                    self.street.clear(g);
+                }
+                if !self.probe.away() && now.saturating_sub(self.last_pose_at) >= if self.cars.close { CLOSE_POSE_EVERY_MS } else { POSE_EVERY_MS } {
                     self.last_pose_at = now;
                     if let Some(p) = self.own_pose(g, ped, now) {
                         out.push(Outgoing::Move(p));
@@ -552,7 +612,7 @@ impl Machine {
                     }
                     if let (Some(at), true) = (self.my_pos, net.playing.is_some() || !net.account) {
                         let view = car_view(net, now);
-                        if let Some(me) = net.my_id {
+                        if let Some(me) = net.my_id.filter(|_| !indoors) {
                             let others = players(net, now);
                             self.street.step(g, now, ped, (me, at), &others, self.passers.len(), &view, &mut self.cars, out);
                         }
@@ -561,8 +621,20 @@ impl Machine {
                             crate::shops::tell_player("Aucun véhicule avec un joueur et une place libre à côté de toi.");
                         }
                     }
-                    let infos = remote_infos(net, now, &self.cars, ENTITY_PLAYER);
+                    let off = |p: [f32; 3], q: [f32; 3]| (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f32>().sqrt();
+                    let nearest = self.my_pos.and_then(|me| players(net, now).iter().map(|p| off(p.1, me)).min_by(f32::total_cmp));
+                    self.cars.close = nearest.is_some_and(|m| m <= CLOSE_M);
+                    out.extend(self.poses.own(g, now, net, ped, dead, nearest).map(Outgoing::Bones));
+                    let mut infos = remote_infos(net, now, &self.cars, ENTITY_PLAYER);
+                    self.poses.clock(now, net, &mut infos);
+                    self.peds.posed = infos.iter().map(|i| i.net).filter(|&n| self.poses.moves(n)).collect();
                     self.peds.update(g, now, &infos);
+                    self.poses.show(g, now, net, &self.peds);
+                    if self.fight.look(g, now, ped, dead) {
+                        self.arms.hurry();
+                    }
+                    out.extend(self.arms.step(g, now, net, ped, &self.peds));
+                    self.fight.step(g, now, net, ped, dead, &mut self.peds, out);
                     let infos = remote_infos(net, now, &self.cars, ENTITY_PED);
                     self.passers.update(g, now, &infos);
                 }
@@ -580,10 +652,17 @@ impl Machine {
                     if let Some(money) = self.purse.step(g, now, c.id, ped, has, &net.dues) {
                         self.saver.keep_money(c.id, money);
                     }
-                    out.extend(self.deeds.step(g, now, ped).into_iter().map(Outgoing::Deed));
+                    if !indoors {
+                        out.extend(self.deeds.step(g, now, ped).into_iter().map(Outgoing::Deed));
+                    }
+                    self.belongings(g, now, c.id, ped, net);
                 } else {
                     // Another body may come under the same handle.
                     (self.manner, self.lister) = Default::default();
+                }
+                if !self.body.changed() {
+                    self.things.off();
+                    self.marks.off();
                 }
                 let ours = net.playing.is_some() && self.body.settled();
                 out.extend(self.shops.step(g, now, ped, &mut self.body, ours, &net.teller).into_iter().map(Outgoing::Call));
@@ -591,10 +670,34 @@ impl Machine {
         }
     }
 
+    /// What the character owns, and what the inventory menu puts on and takes off.
+    fn belongings(&mut self, g: &mut impl Game, now: u64, id: i64, ped: Entity, net: &Shared) {
+        if !self.body.changed() {
+            return;
+        }
+        if now >= self.bag_at {
+            self.bag_at = now + crate::things::PASS_MS;
+            let bag = g.belongings();
+            if let Some(bag) = &bag {
+                self.marks.read(g, now, ped, &self.body, bag);
+            }
+            // Without the server's list nothing is known of what is theirs.
+            if let Some((_, has)) = net.things.as_ref().filter(|t| t.0 == id) {
+                let has = self.sender.of(id).unwrap_or(has).clone();
+                if let Some(owns) = self.things.step(g, now, id, ped, &has, bag.as_ref()) {
+                    self.sender.keep(id, owns);
+                }
+            }
+        }
+        self.marks.step(g, now, ped, &mut self.body);
+    }
+
     /// One frame of the character menu.
     fn choose(&mut self, g: &mut impl Game, now: u64, ped: Entity, net: &Shared, out: &mut Vec<Outgoing>) {
         if self.phase != Phase::Menu {
             tracing::info!("online: the character menu");
+            self.poses.clear();
+            self.fight.clear(g);
             self.peds.clear(g);
             self.passers.clear(g);
             self.street.clear(g);
@@ -604,7 +707,7 @@ impl Machine {
             self.entering = None;
             self.wish = Wish::default();
             // The character that comes in next is alive.
-            self.said_dead = false;
+            self.vital = Default::default();
         }
         let seen = if self.stage.is_open() || net.place.is_some() || now.saturating_sub(self.menu_since) >= PLACE_WAIT_MS {
             self.stage.step(g, now, ped, net.place, self.wish.look.as_ref(), self.wish.view)
@@ -657,12 +760,18 @@ impl Machine {
         self.helpers.clear();
         self.hashes.clear();
         self.black_since = None;
+        self.poses.clear();
+        self.fight.clear(g);
         self.peds.clear(g);
         self.passers.clear(g);
         self.street.clear(g);
         self.cars.clear(g);
         self.body.world_gone();
+        self.things.off();
+        self.marks.off();
         self.shops.world_gone();
+        self.probe.world_gone(&mut self.homes.scene);
+        self.homes.world_gone(g);
         self.stage.world_gone(g);
         g.world_gone();
         if self.phase != Phase::Connecting {
@@ -862,7 +971,10 @@ impl Machine {
         }
         self.prev_pos = Some((pos, now));
         self.my_pos = Some(pos);
-        self.home = Some([pos[0], pos[1], pos[2], heading]);
+        // An interior is only there while the player is in it.
+        if !self.homes.away() {
+            self.home = Some([pos[0], pos[1], pos[2], heading]);
+        }
         Some(Pose { pos, heading, vel, flags: pose_flags(g.gait(ped)), rot: [0.0; 2] })
     }
 }
@@ -872,7 +984,7 @@ pub fn car_view(net: &Shared, now: u64) -> View {
     let server_now = net.server_now(now);
     let cars = net.remotes.values().filter(|r| r.kind == ENTITY_VEHICLE).map(|r| {
         let at = |behind: u32| server_now.and_then(|t| r.timeline.at(t.wrapping_sub(behind)));
-        CarInfo { net: r.net, model: r.model, pose: at(SMOOTH_DELAY_MS), ahead: at(0) }
+        CarInfo { net: r.net, model: r.model, pose: at(SMOOTH_DELAY_MS), ahead: at(0), condition: r.condition }
     });
     let players = net.remotes.values().filter(|r| r.kind == ENTITY_PLAYER);
     let riders = players.filter_map(|r| r.seat.map(|(car, seat)| (r.net, car, seat)));
@@ -905,11 +1017,15 @@ pub fn remote_infos(net: &Shared, now: u64, cars: &Cars, kind: u8) -> Vec<Remote
         .map(|r| {
             let pose = server_now.and_then(|t| r.timeline.at(t.wrapping_sub(PEOPLE_DELAY_MS)));
             let seat = r.seat.map(|(car, seat)| Seat { car: cars.handle(car), seat });
+            let way = r.way.and_then(|w| match w.into {
+                Some((car, seat)) => cars.handle(car).map(|car| Way { into: Some((car, seat)), out: false, at: w.at }),
+                None => Some(Way { into: None, out: w.out, at: w.at }),
+            });
             let fresh = match (server_now, r.timeline.last_t()) {
                 (Some(t), Some(last)) => tdiff(t, last) < STALE_MS as i32,
                 _ => false,
             };
-            RemoteInfo { net: r.net, look: r.look, manner: r.manner, pose, seat, dead: r.dead, npc: r.model.filter(|_| kind == ENTITY_PED), fresh }
+            RemoteInfo { net: r.net, look: r.look, manner: r.manner, pose, seat, way, dead: r.dead, npc: r.model.filter(|_| kind == ENTITY_PED), fresh }
         })
         .collect()
 }
@@ -959,6 +1075,34 @@ mod tests {
     }
 
     const SETTLE: u64 = WORLD_SETTLE_MS / 16 + 2;
+
+    #[test]
+    fn the_clock_is_put_back_whichever_way_one_leaves_an_interior() {
+        // A loading screen, the character menu, a new place from the server.
+        let ways: [fn(&mut FakeGame, &mut Shared); 3] = [
+            |g, _| g.loading = true,
+            |_, net| (net.account, net.playing) = (true, None),
+            |_, net| net.spawn = Some(([5.0, 6.0, 7.0, 0.0], 2)),
+        ];
+        for (i, leave) in ways.into_iter().enumerate() {
+            let (mut m, mut g, mut net, mut now, mut out) = (Machine::new(&cfg()), world(&[]), welcomed(), 1_000, Vec::new());
+            g.clock = Some((14, 35));
+            frames(&mut m, &mut g, &net, &mut now, SETTLE + 400, &mut out);
+            assert_eq!((m.phase, g.clock, g.clock_held), (Phase::Freeroam, Some((14, 35)), false));
+            assert!(!g.indoors);
+            m.homes.stand_inside();
+            frames(&mut m, &mut g, &net, &mut now, 100, &mut out);
+            assert_eq!((g.clock, g.clock_held, g.indoors), (Some((0, 0)), true, true));
+            // Without the server one stays in there, and it stays night.
+            net.state = ConnState::Connecting;
+            frames(&mut m, &mut g, &net, &mut now, 10, &mut out);
+            assert!(m.homes.away() && g.clock_held);
+            net.state = ConnState::Welcomed { id: 7 };
+            leave(&mut g, &mut net);
+            frames(&mut m, &mut g, &net, &mut now, 3, &mut out);
+            assert_eq!((m.homes.away(), g.clock, g.clock_held, g.indoors), (false, Some((14, 35)), false, false), "way {i}");
+        }
+    }
 
     struct Run {
         m: Machine,
@@ -1159,6 +1303,64 @@ mod tests {
     }
 
     #[test]
+    fn what_a_character_buys_is_told_and_comes_back_and_never_goes_to_another() {
+        use seventh_proto::roster::Entry;
+        use seventh_proto::things::Things;
+        const ANA: u64 = 0xA4A;
+        const PISTOL: u32 = 0x362C_337E;
+        let look = Look { model: ANA, ..Look::default() };
+        let entry = |id| Some(Entry { id, name: "Ana".into(), look, money: 0, xp: 0, manner: Default::default() });
+        let told = |r: &mut Run| -> Vec<seventh_proto::things::Report> {
+            std::mem::take(&mut r.out).into_iter().filter_map(|o| if let Outgoing::Things(t) = o { Some(t) } else { None }).collect()
+        };
+        let mut r = Run::new(&[]);
+        r.g.loaded_models.insert(ANA);
+        r.g.bag = Some(Default::default());
+        r.net.account = true;
+        r.net.playing = entry(4);
+        r.net.things = Some((4, Things::default()));
+        r.frames(SETTLE + 600);
+        assert_eq!(r.m.phase, Phase::Freeroam);
+        assert!(told(&mut r).is_empty(), "nothing is said of a character that has nothing");
+        r.g.weapons.insert(PISTOL, 24);
+        r.frames(60);
+        let said = told(&mut r);
+        assert_eq!((said.len(), said[0].character, said[0].things.weapons.get(&PISTOL)), (1, 4, Some(&Some(24))));
+
+        // To the menu before the server answered: told again from there.
+        r.net.playing = None;
+        r.net.things = None;
+        r.frames(1_100);
+        let again = told(&mut r);
+        assert_eq!((again.len(), again[0].character, &again[0].things), (1, 4, &said[0].things));
+        r.net.things_kept = Some((again[0].number, true));
+
+        // Another character with the same look has a body of its own, with nothing on it.
+        let body = r.g.player;
+        r.net.playing = entry(5);
+        r.net.things = Some((5, Things::default()));
+        r.net.spawn = Some(([500.0, 600.0, 30.0, 0.0], 2));
+        r.frames(1_000);
+        assert!(r.m.phase == Phase::Freeroam && r.g.player != body);
+        assert!(r.g.weapons.is_empty() && told(&mut r).is_empty());
+
+        // The first one again: as the server has it.
+        r.net.playing = entry(4);
+        r.net.things = Some((4, said[0].things.clone()));
+        r.frames(1_000);
+        assert_eq!(r.g.weapons, [(PISTOL, 24)].into());
+        assert!(told(&mut r).is_empty());
+
+        // A server that keeps no things: nothing is given nor said.
+        r.net.playing = entry(6);
+        r.net.things = None;
+        r.frames(1_000);
+        r.g.weapons.insert(PISTOL, 3);
+        r.frames(200);
+        assert!(told(&mut r).is_empty());
+    }
+
+    #[test]
     fn arrives_then_freeroams() {
         let mut r = Run::in_freeroam(&[]);
         assert_eq!(r.m.stats.arrivals, 1);
@@ -1298,7 +1500,7 @@ mod tests {
         tl.push(clock(base), Pose { pos: [1.0, 0.0, 0.0], vel: [1.0, 0.0, 0.0], ..Pose::default() });
         r.net.remotes.insert(
             3,
-            RemoteView { net: 3, owner: 3, kind: 1, name: "Bob".into(), look: None, level: None, manner: Default::default(), model: None, seat: None, dead: false, timeline: tl, last_rx: base },
+            RemoteView { net: 3, owner: 3, kind: 1, name: "Bob".into(), look: None, level: None, manner: Default::default(), model: None, seat: None, way: None, condition: None, dead: false, timeline: tl, last_rx: base },
         );
         r.now += 200;
         r.frames(1);
@@ -1391,12 +1593,17 @@ mod tests {
                     late.push(off);
                     if t > 10.0 && stage == 1 {
                         p[1].g.coords.insert(me, p[1].g.coords[&c]);
-                        p[1].g.seated.insert(me, (c, 0));
+                        // The button beside it: behind her, not in her place.
+                        p[1].g.buttons = vec![crate::ride::ENTER];
                         stage = 2;
                     }
                 }
             }
+            if p[1].g.seated.contains_key(&me) {
+                p[1].g.buttons.clear();
+            }
             if stage == 2 && t > 13.0 {
+                assert_eq!(p[1].g.seated[&me], (copy.unwrap(), 0));
                 let ped = *p[1].g.created.iter().find(|e| p[1].g.seated.contains_key(*e)).expect("Ana sits on Beto's copy");
                 assert_eq!(p[1].g.seated[&ped], (copy.unwrap(), -1));
                 assert!(p[0].g.seated.values().any(|s| *s == (bike, 0)), "and Beto on hers");
@@ -1422,6 +1629,306 @@ mod tests {
         for q in &p {
             q.tx.send(Outgoing::Bye).unwrap();
         }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    /// A fight over a real server: Ana punches, knocks down and shoots Beto, who loses what she
+    /// took once each, dies, comes back, and is safe for a moment.
+    /// `SEVENTH_TEST_SERVER=127.0.0.1:port cargo test -p larp-online a_fight_over -- --ignored`.
+    #[test]
+    #[ignore]
+    fn a_fight_over_a_server() {
+        use std::time::{Duration, Instant};
+        const MODEL: u64 = 0xF00D;
+        const PISTOL: u32 = 0x362C_337E;
+        type One = (FakeGame, Machine, std::sync::Arc<std::sync::Mutex<Shared>>, std::sync::mpsc::Sender<Outgoing>);
+        let server = std::env::var("SEVENTH_TEST_SERVER").expect("SEVENTH_TEST_SERVER");
+        let join = |name: &str| -> One {
+            let cfg = Config { server: server.clone(), name: name.into(), ..cfg() };
+            let (shared, tx) = crate::net::start(&cfg).unwrap();
+            let mut g = world(&[]);
+            let me = g.player.unwrap();
+            g.loaded_models.insert(MODEL);
+            g.models.insert(me, MODEL);
+            (g.new_health, g.view) = (200, Some(([0.0; 3], [0.0; 3])));
+            g.health.insert(me, (200, 200));
+            (g, Machine::new(&cfg), shared, tx)
+        };
+        let mut p = [join("Ana"), join("Beto")];
+        let me = p[0].0.player.unwrap();
+        fn frame(p: &mut [One; 2]) {
+            for (g, m, shared, tx) in p {
+                let net = shared.lock().unwrap().clone();
+                g.frame += 1;
+                let mut out = Vec::new();
+                m.step(g, crate::now_ms(), &net, &mut out);
+                out.into_iter().for_each(|o| tx.send(o).unwrap());
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        fn run(p: &mut [One; 2], ms: u64) {
+            let begin = Instant::now();
+            while begin.elapsed() < Duration::from_millis(ms) {
+                frame(p);
+            }
+        }
+        /// The copy of the other here, if it can be fought.
+        fn copy(q: &One) -> Option<Entity> {
+            q.0.created.iter().rev().copied().find(|e| q.0.existing.contains(e) && q.0.fair.contains(e))
+        }
+        let until = |p: &mut [One; 2], what: &str, is: &dyn Fn(&[One; 2]) -> bool| {
+            let begin = Instant::now();
+            while !is(p) {
+                assert!(begin.elapsed() < Duration::from_secs(20), "{what}: {:?} {:?}", p[1].0.health, p[1].0.log);
+                frame(p);
+            }
+            begin.elapsed().as_millis()
+        };
+        let beto = |p: &[One; 2]| p[1].0.health[&me].0;
+        // The blow the game of Ana's makes of it.
+        let takes = |p: &mut [One; 2], health: i32| {
+            let c = copy(&p[0]).expect("Beto's copy");
+            p[0].0.health.get_mut(&c).unwrap().0 -= health;
+        };
+
+        until(&mut p, "both see the other", &|p| p.iter().all(|q| matches!(q.1.phase, Phase::Freeroam) && copy(q).is_some()));
+        // Those who just came in are safe.
+        run(&mut p, 3_500);
+
+        p[0].0.swings = true;
+        frame(&mut p);
+        takes(&mut p, 22);
+        let ms = until(&mut p, "the blow", &|p| beto(p) < 200);
+        println!("a blow is felt after {ms} ms");
+        run(&mut p, 1_000);
+        assert_eq!(beto(&p), 178, "once");
+        takes(&mut p, 195);
+        until(&mut p, "on the ground", &|p| p[1].0.lies);
+        assert_eq!(beto(&p), 148);
+        until(&mut p, "up again", &|p| !p[1].0.lies);
+
+        // Who was wounded is made again once the fight is calm. Then a gun, drawn and fired in the
+        // same instant.
+        p[0].0.swings = false;
+        let wounded = copy(&p[0]);
+        until(&mut p, "a whole copy", &|p| copy(&p[0]).is_some_and(|c| Some(c) != wounded));
+        p[0].0.in_hand = Some(PISTOL);
+        for shot in 1..=5 {
+            p[0].0.shooting = true;
+            frame(&mut p);
+            p[0].0.shooting = false;
+            takes(&mut p, 34);
+            run(&mut p, 300);
+            assert_eq!(beto(&p), (148 - 34 * shot).max(0));
+        }
+        assert_eq!(p[1].0.shots.len(), 5, "and seen");
+        assert!(p[1].0.shots.iter().all(|s| Some(s.0) == copy(&p[1]) && s.3 == PISTOL), "from Ana's hand");
+        let kills = |p: &[One; 2]| p[0].0.log.iter().filter(|l| l.starts_with("kill")).count();
+        until(&mut p, "dead on Ana's too", &|p| kills(p) == 1);
+        let hurts = |p: &[One; 2]| p[1].0.log.iter().filter(|l| l.starts_with("hurt")).count();
+        assert_eq!(hurts(&p), 7, "two blows, five shots");
+
+        // Back to life: safe, then not.
+        let body = copy(&p[0]);
+        p[1].0.health.insert(me, (200, 200));
+        until(&mut p, "another copy", &|p| copy(&p[0]).is_some_and(|c| Some(c) != body));
+        p[0].0.in_hand = None;
+        p[0].0.swings = true;
+        frame(&mut p);
+        takes(&mut p, 22);
+        run(&mut p, 500);
+        assert_eq!((beto(&p), hurts(&p)), (200, 7));
+        run(&mut p, 3_000);
+        takes(&mut p, 22);
+        until(&mut p, "a blow again", &|p| beto(p) == 178);
+        assert_eq!(p[0].0.health[&me].0, 200, "Ana has all hers");
+        for q in &p {
+            q.3.send(Outgoing::Bye).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    /// An administrator over a real server, from an interior to draw to a home to live in:
+    /// `SEVENTH_TEST_SERVER=127.0.0.1:port SEVENTH_TEST_ADMIN="<ticket> <character>"`, on a new
+    /// database.
+    #[test]
+    #[ignore]
+    fn a_home_over_a_server() {
+        use crate::homes::page::desk;
+        use seventh_house::page::{FromPage, Mode, Said};
+        use seventh_house::talk::VOID;
+        use std::time::{Duration, Instant};
+        let server = std::env::var("SEVENTH_TEST_SERVER").expect("SEVENTH_TEST_SERVER");
+        let admin = std::env::var("SEVENTH_TEST_ADMIN").expect("SEVENTH_TEST_ADMIN");
+        let (ticket, character) = admin.trim().split_once(' ').unwrap();
+        let cfg = Config { server, token: crate::config::parse_token(Some(ticket)).unwrap(), ..cfg() };
+        let (shared, tx) = crate::net::start(&cfg).unwrap();
+        let (mut g, mut m) = (world(&[]), Machine::new(&cfg));
+        let me = g.player.unwrap();
+        m.homes.scene = Some(crate::house::scene::tests::fake().0);
+        let wait = |what: &str, g: &mut FakeGame, m: &mut Machine, is: &mut dyn FnMut(&FakeGame, &Machine) -> bool| {
+            let begin = Instant::now();
+            while !is(g, m) {
+                assert!(begin.elapsed() < Duration::from_secs(20), "{what}: {:?} at {:?}", m.phase, g.coords[&me]);
+                let net = shared.lock().unwrap().clone();
+                g.frame += 1;
+                let mut out = Vec::new();
+                m.step(g, crate::now_ms(), &net, &mut out);
+                out.into_iter().for_each(|o| tx.send(o).unwrap());
+                std::thread::sleep(Duration::from_millis(16));
+            }
+        };
+        let say = |n: u32, what: FromPage| desk().hear(&serde_json::to_string(&Said { n, what }).unwrap(), &mut 0);
+        let back = |n: u32| -> String {
+            let out = desk().take_out();
+            let said: String = out.into_iter().filter_map(|t| if let larp_phone::Tell::Say(s) = t { Some(s + "\n") } else { None }).collect();
+            said.lines().filter(|l| l.contains(&format!("\"n\":{n},"))).collect()
+        };
+        let press = || {
+            for held in [false, true, false] {
+                let _ = desk().act(held, b'E', true);
+            }
+        };
+        let void = |g: &FakeGame| (g.coords[&me][0] - VOID[0]).abs() < 100.0;
+
+        wait("welcomed", &mut g, &mut m, &mut |_, _| shared.lock().unwrap().state.is_welcomed());
+        tx.send(Outgoing::Ask { number: 1, ask: seventh_proto::roster::Ask::Play { id: character.parse().unwrap() } }).unwrap();
+        desk().ready = true;
+        wait("freeroam", &mut g, &mut m, &mut |_, m| m.phase == Phase::Freeroam);
+        wait("an administrator", &mut g, &mut m, &mut |_, _| crate::homes::is_admin());
+        say(1, FromPage::ShellNew {});
+        wait("drawing", &mut g, &mut m, &mut |g, _| desk().mode() == Mode::Editor && void(g));
+        say(2, FromPage::Save { name: "Studio".into() });
+        let mut kept = String::new();
+        wait("saved", &mut g, &mut m, &mut |_, _| { kept += &back(2); !kept.is_empty() });
+        assert!(kept.contains("Studio") && kept.contains("\"id\":1"), "{kept}");
+        say(0, FromPage::Leave {});
+        wait("back outside", &mut g, &mut m, &mut |g, m| !void(g) && m.phase == Phase::Freeroam);
+        wait("the body is free", &mut g, &mut m, &mut |g, _| g.hidden.last() == Some(&(me, false)) && g.shot.is_none());
+
+        say(3, FromPage::ShellPlace { id: 1 });
+        wait("the form", &mut g, &mut m, &mut |_, _| desk().mode() == Mode::HomeEdit);
+        say(4, FromPage::HomeSave { id: 0, shell: 1, name: "Le Phare".into(), about: String::new(), price: 500, here: true });
+        wait("for sale", &mut g, &mut m, &mut |_, _| desk().offer.as_deref() == Some("Le Phare, à vendre"));
+        let door = g.coords[&me];
+        for (n, buy) in [(5, false), (7, true)] {
+            press();
+            wait("the card", &mut g, &mut m, &mut |_, _| desk().mode() == Mode::Card);
+            if buy {
+                say(n - 1, FromPage::HomeBuy { id: 1, card: true });
+                wait("bought", &mut g, &mut m, &mut |_, _| !back(n - 1).is_empty());
+                say(n, FromPage::HomeEnter { id: 1 });
+            } else {
+                say(n, FromPage::HomeVisit { id: 1 });
+            }
+            wait("in it", &mut g, &mut m, &mut |g, m| void(g) && desk().offer.as_deref() == Some("Sortir") && m.homes.away());
+            let there = Instant::now();
+            wait("staying", &mut g, &mut m, &mut |g, _| { assert!(void(g)); there.elapsed() > Duration::from_secs(4) });
+            press();
+            wait("out", &mut g, &mut m, &mut |g, m| !void(g) && m.phase == Phase::Freeroam && desk().offer.is_some());
+            let at = g.coords[&me];
+            assert!((at[0] - door[0]).hypot(at[1] - door[1]) < 0.1 && (at[2] - door[2]).abs() < 0.1, "{at:?}, not {door:?}");
+        }
+        assert_eq!(desk().offer.as_deref(), Some("Le Phare"), "theirs");
+        tx.send(Outgoing::Bye).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    /// A weapon bought just before leaving, over a real server: `SEVENTH_TEST_SERVER=127.0.0.1:port
+    /// SEVENTH_TEST_TICKET=<ticket>`, of an account that has no character yet.
+    #[test]
+    #[ignore]
+    fn what_a_character_owns_over_a_server() {
+        use seventh_proto::roster::Ask;
+        use std::time::{Duration, Instant};
+        const PISTOL: u32 = 0x362C_337E;
+        const KIT: u32 = 0xF00D_0001;
+        let server = std::env::var("SEVENTH_TEST_SERVER").expect("SEVENTH_TEST_SERVER");
+        let ticket = std::env::var("SEVENTH_TEST_TICKET").expect("SEVENTH_TEST_TICKET");
+        let cfg = Config { server, token: crate::config::parse_token(Some(&ticket)).unwrap(), ..cfg() };
+        let look = Look::plain(seventh_proto::wardrobe::LUCIA);
+        struct Player {
+            g: FakeGame,
+            m: Machine,
+            shared: std::sync::Arc<std::sync::Mutex<Shared>>,
+            tx: std::sync::mpsc::Sender<Outgoing>,
+        }
+        impl Player {
+            fn until(&mut self, what: &str, is: &mut dyn FnMut(&Player) -> bool) {
+                let begin = Instant::now();
+                while !is(self) {
+                    assert!(begin.elapsed() < Duration::from_secs(25), "{what}: {:?}, {:?}", self.m.phase, self.g.weapons);
+                    let net = self.shared.lock().unwrap().clone();
+                    self.g.frame += 1;
+                    let mut out = Vec::new();
+                    self.m.step(&mut self.g, crate::now_ms(), &net, &mut out);
+                    out.into_iter().for_each(|o| self.tx.send(o).unwrap());
+                    std::thread::sleep(Duration::from_millis(16));
+                }
+            }
+            fn stay(&mut self, ms: u64) {
+                let begin = Instant::now();
+                self.until("staying", &mut |_| begin.elapsed() >= Duration::from_millis(ms));
+            }
+            fn ask(&mut self, number: u32, ask: Ask) -> i64 {
+                self.tx.send(Outgoing::Ask { number, ask }).unwrap();
+                let mut got = 0;
+                self.until("an answer", &mut |p| {
+                    let net = p.shared.lock().unwrap();
+                    let answer = net.answer.as_ref().filter(|a| a.ask == number);
+                    got = answer.map_or(0, |a| *a.result.as_ref().expect("asked"));
+                    answer.is_some()
+                });
+                got
+            }
+            fn owns(&self, id: i64) -> bool {
+                self.shared.lock().unwrap().things.as_ref().is_some_and(|t| t.0 == id && !t.1.is_empty())
+            }
+        }
+        let join = || {
+            let (shared, tx) = crate::net::start(&cfg).unwrap();
+            let mut g = world(&[]);
+            g.loaded_models.insert(look.model);
+            g.bag = Some(Default::default());
+            let mut p = Player { g, m: Machine::new(&cfg), shared, tx };
+            p.until("welcomed", &mut |p| p.shared.lock().unwrap().roster.is_some());
+            p
+        };
+        let in_body = |p: &Player| p.m.phase == Phase::Freeroam && p.m.body.changed() && p.m.body.settled();
+
+        let mut p = join();
+        let ana = p.ask(1, Ask::Create { name: "Ana".into(), look });
+        p.ask(2, Ask::Play { id: ana });
+        p.until("in", &mut |p| in_body(p));
+        p.stay(2_500);
+        assert!(!p.owns(ana) && p.g.weapons.is_empty(), "a new character has nothing");
+        p.g.weapons.insert(PISTOL, 24);
+        p.g.bag.as_mut().unwrap().stacks.push((KIT, 7, 2));
+        let bought = Instant::now();
+        p.until("kept", &mut |p| p.shared.lock().unwrap().things_kept.is_some_and(|k| k.1));
+        assert!(bought.elapsed() < Duration::from_secs(2), "{:?}", bought.elapsed());
+        p.tx.send(Outgoing::Bye).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+
+        // Another game, with nothing: it all comes back.
+        let mut p = join();
+        p.ask(1, Ask::Play { id: ana });
+        p.until("given back", &mut |p| p.g.weapons.get(&PISTOL) == Some(&24) && p.g.bag.as_ref().is_some_and(|b| b.stacks == [(KIT, 7, 2)]));
+        p.stay(1_500);
+        // Shots just before the menu, then another character of the account.
+        p.g.weapons.insert(PISTOL, 9);
+        p.stay(600);
+        p.ask(2, Ask::Leave);
+        p.stay(1_500);
+        let zoe = p.ask(3, Ask::Create { name: "Zoe".into(), look });
+        p.ask(4, Ask::Play { id: zoe });
+        p.until("in", &mut |p| in_body(p));
+        p.stay(3_000);
+        assert!(!p.owns(zoe) && p.g.weapons.is_empty(), "hers alone");
+        p.ask(5, Ask::Leave);
+        p.ask(6, Ask::Play { id: ana });
+        p.until("hers again", &mut |p| p.g.weapons.get(&PISTOL) == Some(&9));
+        p.tx.send(Outgoing::Bye).unwrap();
         std::thread::sleep(Duration::from_millis(200));
     }
 

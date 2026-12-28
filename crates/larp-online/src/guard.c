@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <stdint.h>
 #include <intrin.h>
+#include <math.h>
 #include <string.h>
 
 typedef uint64_t (*larp_online_fn)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -24,6 +25,20 @@ int larp_online_call(void *fn, const uint64_t *a, uint64_t *out) {
     int code = 0;
     __try {
         *out = ((larp_online_fn)fn)(a[0], a[1], a[2], a[3], a[4], a[5]);
+    } __except (caught(GetExceptionCode(), &code)) {
+        *out = 0;
+    }
+    return code;
+}
+
+typedef uint64_t (*larp_online_fn10)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
+                                     uint64_t, uint64_t);
+
+/* `larp_online_call` for a function of at most ten. */
+int larp_online_call10(void *fn, const uint64_t *a, uint64_t *out) {
+    int code = 0;
+    __try {
+        *out = ((larp_online_fn10)fn)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9]);
     } __except (caught(GetExceptionCode(), &code)) {
         *out = 0;
     }
@@ -277,6 +292,170 @@ int larp_online_icon_spots(uintptr_t pool_at, float *xy, int max) {
             if (hidden) continue;
             xy[n * 2] = *(float *)(b + 0xD0);
             xy[n * 2 + 1] = *(float *)(b + 0xD4);
+            ++n;
+        }
+        return n;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+/* ---- the bones of a body (pose/title.rs) ----
+ *
+ * A skeleton: +0x00 its bones, each a turn, a place and a size of four floats, first each under its
+ * parent, then (one more and) each in the body's space; +0x18 -> +0x40 the parents of the bones its
+ * model shares, +0x1D0 how many those are, +0x1D8 how many in all. The pose data it is built from:
+ * per bone 12 bytes of a map, the offsets of its place, turn and size in words, the top bit where
+ * there is no room for one; all ones in the data is no value. The layouts are FasterMP's
+ * (mods/sixm/src/pose.rs, GPL-3.0). */
+
+struct larp_online_turn {
+    uint32_t bone;
+    float q[4];
+};
+struct larp_online_spot {
+    uint32_t bone;
+    float at[3];
+};
+struct larp_online_pose {
+    uint64_t skeleton;
+    uint32_t shared, turns, spots;
+    float weight;
+    struct larp_online_turn turn[192];
+    struct larp_online_spot spot[8];
+};
+
+#define NO_ROOM 0x8000u
+#define ANIMATED 60
+
+static int larp_online_bones_of(uintptr_t skeleton, uintptr_t *bones, uint32_t *shared, uint32_t *all) {
+    *bones = *(const uintptr_t *)skeleton;
+    *shared = *(const uint32_t *)(skeleton + 0x1D0);
+    *all = *(const uint32_t *)(skeleton + 0x1D8);
+    return *bones && *shared <= *all && *all < 4096;
+}
+
+/* The shared bones in the body's space (12 floats each) and their parents (-1: none). How many, 0
+ * when there are none or more than `max`, -1 when it cannot be read. */
+int larp_online_pose_read(uintptr_t skeleton, float *out, int16_t *parents, uint32_t max) {
+    __try {
+        uintptr_t bones;
+        uint32_t shared, all, i;
+        const int16_t *up;
+        if (!larp_online_bones_of(skeleton, &bones, &shared, &all) || shared > max) return 0;
+        up = *(const int16_t *const *)(*(const uintptr_t *)(skeleton + 0x18) + 0x40);
+        memcpy(out, (const void *)(bones + 48 * ((uintptr_t)all + 1)), (size_t)shared * 48);
+        for (i = 0; i < shared; ++i) parents[i] = up[i] >= 0 && up[i] < (int)i ? up[i] : -1;
+        return (int)shared;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+/* The skeleton, the pose data and the map of a job that works out the muscles. 1, 0: it has none,
+ * -1: not readable. */
+int larp_online_pose_job(uintptr_t job, uint64_t *out) {
+    __try {
+        uintptr_t frame = *(const uintptr_t *)(job + 0x28);
+        uintptr_t creature = *(const uintptr_t *)(job + 0x40);
+        uintptr_t map = *(const uintptr_t *)(job + 0x48);
+        if (!frame || !creature || !map) return 0;
+        out[0] = *(const uintptr_t *)(creature + 0x40);
+        out[1] = frame;
+        out[2] = *(const uintptr_t *)map;
+        if (!out[0] || !out[2]) return 0;
+        out[2] += 0x20;
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+/* Which of the shared bones have a turn in the pose data. 1, 0: not a skeleton of so many, -1. */
+int larp_online_pose_set(uintptr_t skeleton, uintptr_t frame, uintptr_t map, uint32_t shared, uint64_t *bits) {
+    __try {
+        uintptr_t bones;
+        uint32_t has, all, i;
+        if (!larp_online_bones_of(skeleton, &bones, &has, &all) || has != shared) return 0;
+        for (i = 0; i < shared; ++i) {
+            uint16_t at = ((const uint16_t *)(map + 12 * (uintptr_t)i))[1];
+            if (!(at & NO_ROOM) && *(const uint32_t *)(frame + 4 * (uintptr_t)at) != 0xFFFFFFFFu)
+                bits[i / 64] |= 1ull << (i % 64);
+        }
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+/* `p` into the pose data: the turns and places of the bones an animation moves here too (`known`: a
+ * byte per shared bone, ANIMATED for those). A bone the game works out itself is left alone. How
+ * many were written, or -1. */
+int larp_online_pose_write(uintptr_t skeleton, uintptr_t frame, uintptr_t map, const struct larp_online_pose *p,
+                           const volatile uint8_t *known) {
+    int n = 0;
+    __try {
+        uintptr_t bones;
+        uint32_t shared, all, i, k;
+        if (!larp_online_bones_of(skeleton, &bones, &shared, &all) || shared != p->shared) return 0;
+        for (i = 0; i < p->turns; ++i) {
+            const struct larp_online_turn *t = &p->turn[i];
+            uint8_t is;
+            uint16_t at;
+            float *to, q[4];
+            if (t->bone >= shared) continue;
+            is = known[t->bone];
+            if (is != ANIMATED && !(t->bone < 4 && is == 0xFF)) continue;
+            at = ((const uint16_t *)(map + 12 * (uintptr_t)t->bone))[1];
+            if (at & NO_ROOM) continue;
+            to = (float *)(frame + 4 * (uintptr_t)at);
+            if (p->weight < 1.0f) {
+                float dot = 0, size = 0, w = p->weight, inv;
+                for (k = 0; k < 4; ++k) {
+                    size += to[k] * to[k];
+                    dot += to[k] * t->q[k];
+                }
+                if (!(size > 0.8f && size < 1.2f)) continue;
+                if (dot < 0) w = -w;
+                size = 0;
+                for (k = 0; k < 4; ++k) {
+                    q[k] = to[k] * (1.0f - p->weight) + t->q[k] * w;
+                    size += q[k] * q[k];
+                }
+                if (!(size > 0.001f)) continue;
+                inv = 1.0f / sqrtf(size);
+                for (k = 0; k < 4; ++k) q[k] *= inv;
+                memcpy(to, q, 16);
+            } else {
+                memcpy(to, t->q, 16);
+            }
+            ++n;
+        }
+        for (i = 0; i < p->spots; ++i) {
+            const struct larp_online_spot *s = &p->spot[i];
+            uint8_t is;
+            uint16_t at;
+            float *to, off = 0, own = 0, v[4] = {0};
+            if (s->bone >= shared) continue;
+            is = known[s->bone];
+            if (is != ANIMATED && !(s->bone < 4 && is == 0xFF)) continue;
+            at = ((const uint16_t *)(map + 12 * (uintptr_t)s->bone))[0];
+            if (at & NO_ROOM) continue;
+            to = (float *)(frame + 4 * (uintptr_t)at);
+            for (k = 0; k < 3; ++k) {
+                float d = s->bone < 2 ? s->at[k] : s->at[k] - to[k];
+                off += d * d;
+                own += to[k] * to[k];
+            }
+            /* The body's own proportions stay: a part moves by little, the whole within reach. */
+            if (s->bone < 2) {
+                if (!(off <= 1.6f * 1.6f)) continue;
+            } else if (!(off <= own * 0.0225f || off <= 0.000025f)) {
+                continue;
+            }
+            if (p->weight < 1.0f && !(own < 100.0f)) continue;
+            for (k = 0; k < 3; ++k) v[k] = p->weight < 1.0f ? to[k] + (s->at[k] - to[k]) * p->weight : s->at[k];
+            memcpy(to, v, 16);
             ++n;
         }
         return n;
