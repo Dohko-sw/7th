@@ -32,6 +32,9 @@ const BY_DOOR: i32 = 0;
 const JUMP: i32 = 4_160;
 const BESIDE: i32 = 16;
 const JUMP_MPS: f32 = 4.0;
+/// Out of one that goes faster than this without the button is thrown out; back in within this.
+const THROWN_MPS: f32 = 3.0;
+const THROWN_MS: u64 = 8_000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Leave {
@@ -49,6 +52,8 @@ struct Held {
     since: u64,
     sat: bool,
     leave: Option<Leave>,
+    /// Out of a vehicle that goes on, without having asked for it.
+    thrown: Option<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -74,7 +79,7 @@ impl Ride {
         }
         tracing::info!("online: riding: into seat {seat} of vehicle {net}, {}", if walk { "by the door" } else { "at once" });
         g.no_shuffle(ped, true);
-        self.held = Some(Held { car, net, seat, since: now, sat: false, leave: None });
+        self.held = Some(Held { car, net, seat, since: now, sat: false, leave: None, thrown: None });
     }
 
     fn drop(&mut self, g: &mut impl Game, ped: Entity, why: &str) {
@@ -87,6 +92,43 @@ impl Ride {
 
     pub fn clear(&mut self) {
         *self = Ride::default();
+    }
+
+    /// The vehicle the player was thrown out of and goes back into.
+    pub fn thrown_from(&self) -> Option<Entity> {
+        self.held.filter(|h| h.thrown.is_some()).map(|h| h.car)
+    }
+
+    /// Out of the vehicle someone else drives, without the button, while it goes: what threw the
+    /// player out is not in the driver's game. Back in, once up: seating someone who falls can
+    /// fault in the game (FasterMP, `world.rs`). True: it is dealt with.
+    pub fn thrown(&mut self, g: &mut impl Game, now: u64, ped: Entity, whole: impl Fn(u16) -> bool) -> bool {
+        let Some(h) = &mut self.held else { return false };
+        let Some(since) = h.thrown else {
+            let goes = h.sat && h.leave.is_none() && speed(g, h.car) > THROWN_MPS;
+            let near = g.coords(ped).zip(g.coords(h.car)).is_some_and(|(a, b)| apart(a, b) < GONE_M);
+            if !goes || !near || g.is_dead(ped) || !whole(h.net) {
+                return false;
+            }
+            h.thrown = Some(now);
+            tracing::info!("online: riding: thrown out of vehicle {}, not by its driver's game: back in", h.net);
+            return true;
+        };
+        let up = |g: &mut _| {
+            let gait = Game::gait(g, ped);
+            !gait.ragdoll && !gait.falling
+        };
+        let lost = now.saturating_sub(since) >= THROWN_MS || g.is_dead(ped) || !whole(h.net) || !g.entity_exists(h.car);
+        if lost || g.in_seat(h.car, h.seat).is_some_and(|p| p != ped) {
+            h.thrown = None;
+            return false;
+        }
+        if up(g) {
+            let (car, seat) = (h.car, h.seat);
+            g.clear_tasks(ped);
+            g.put_in_seat(ped, car, seat);
+        }
+        true
     }
 
     /// On foot. True: still on the way in, the button is not for another.
@@ -139,11 +181,12 @@ impl Ride {
             // Seated some other way: held all the same.
             if let Some(seat) = seat.filter(|s| *s >= 0) {
                 g.no_shuffle(ped, true);
-                self.held = Some(Held { car, net, seat, since: now, sat: true, leave: None });
+                self.held = Some(Held { car, net, seat, since: now, sat: true, leave: None, thrown: None });
             }
             return;
         };
         h.sat = true;
+        h.thrown = None;
         // Another seat, by the game or by us.
         if let Some(s) = seat.filter(|s| *s >= 0) {
             h.seat = s;

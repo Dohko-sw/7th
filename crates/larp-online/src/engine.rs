@@ -199,6 +199,10 @@ impl Title {
         }
     }
 
+    pub(crate) fn base(&self) -> usize {
+        self.base
+    }
+
     fn inside(&self, p: usize) -> bool {
         (self.base..self.base + self.size).contains(&p)
     }

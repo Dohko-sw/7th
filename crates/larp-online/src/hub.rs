@@ -688,6 +688,14 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn homes_are_in_the_panel_of_an_administrator_only() {
+        let mut h = Hub { known: known(false, 0), ..Hub::default() };
+        assert!(!h.rows().contains(&Row::Open(Page::Homes)));
+        h.known.admin = true;
+        assert!(h.rows().contains(&Row::Open(Page::Homes)));
+    }
+
+    #[test]
     fn the_panel_takes_its_keys_only_while_open_and_until_they_are_let_go() {
         let mut r = Rig::new(known(false, 0));
         assert_eq!(r.poll(&[vk::DOWN]), Taken::default());

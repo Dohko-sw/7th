@@ -16,6 +16,7 @@ mod live;
 mod mem;
 mod patch;
 mod picture;
+pub(super) mod signals;
 mod solid;
 
 use std::collections::HashMap;

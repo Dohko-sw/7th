@@ -127,6 +127,7 @@ mod tests {
             for (_, to, b) in net.deliver(now) {
                 match (to, Msg::decode(&b).unwrap()) {
                     (1, Msg::Rel { seq, item }) => got.extend(rx.on_rel(seq, item)),
+                    (1, Msg::Rels(all)) => all.into_iter().for_each(|(seq, item)| got.extend(rx.on_rel(seq, item))),
                     (0, Msg::Ack { upto, mask }) => tx.on_ack(upto, mask),
                     _ => unreachable!(),
                 }

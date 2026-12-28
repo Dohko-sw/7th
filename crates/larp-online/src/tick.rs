@@ -610,11 +610,12 @@ impl Machine {
                         self.fallback_known = true;
                         self.peds.set_fallback(model);
                     }
+                    crate::house::signals(net.offset);
                     if let (Some(at), true) = (self.my_pos, net.playing.is_some() || !net.account) {
                         let view = car_view(net, now);
                         if let Some(me) = net.my_id.filter(|_| !indoors) {
                             let others = players(net, now);
-                            self.street.step(g, now, ped, (me, at), &others, self.passers.len(), &view, &mut self.cars, out);
+                            self.street.step(g, now, ped, (me, at), &others, &mut self.passers, &view, &mut self.cars, out);
                         }
                         self.cars.update(g, now, ped, at, &view, out);
                         if cars::asked_in() && g.vehicle_of(ped).is_none() && !self.cars.hop_in(g, ped, at, &view) {
@@ -975,7 +976,7 @@ impl Machine {
         if !self.homes.away() {
             self.home = Some([pos[0], pos[1], pos[2], heading]);
         }
-        Some(Pose { pos, heading, vel, flags: pose_flags(g.gait(ped)), rot: [0.0; 2] })
+        Some(Pose { pos, heading, vel, flags: pose_flags(g.gait(ped)), ..Pose::default() })
     }
 }
 
@@ -997,6 +998,7 @@ pub fn car_view(net: &Shared, now: u64) -> View {
         riders: riders.collect(),
         driven: driven.collect(),
         passers: net.remotes.values().filter(|r| r.kind == ENTITY_PED).count(),
+        owners: net.remotes.values().filter(|r| r.kind == ENTITY_VEHICLE).map(|r| (r.net, r.owner)).collect(),
     }
 }
 
@@ -1935,11 +1937,11 @@ mod tests {
     /// A full street over a real server, as `two_games_over_a_server`.
     #[test]
     #[ignore]
-    fn two_games_with_one_street() {
+    fn three_games_with_one_street() {
         use crate::crowd::{Kind, Near, Ride};
         use std::time::{Duration, Instant};
         let server = std::env::var("SEVENTH_TEST_SERVER").expect("SEVENTH_TEST_SERVER");
-        let mut p: Vec<_> = ["Ana", "Beto"]
+        let mut p: Vec<_> = ["Ana", "Beto", "Cleo"]
             .map(|name| {
                 let cfg = Config { server: server.clone(), name: name.into(), ..cfg() };
                 let (shared, tx) = crate::net::start(&cfg).unwrap();
@@ -1962,33 +1964,67 @@ mod tests {
                         g.street.push(n);
                     }
                 }
-                (g, Machine::new(&cfg), shared, tx)
+                (g, Machine::new(&cfg), shared, tx, (name, 0))
             })
             .into();
         let begin = Instant::now();
-        let mut full_at = None;
-        while begin.elapsed() < Duration::from_secs(22) {
-            for (g, m, shared, tx) in &mut p {
+        // The one whose street it is leaves in the middle: it stays, with one of the two others.
+        let mut left = None;
+        let (mut first, mut doubles) = (None, 0);
+        while begin.elapsed() < Duration::from_secs(26) {
+            let at = begin.elapsed().as_secs_f32();
+            for (g, m, shared, tx, (_, emptied)) in &mut p {
                 let net = shared.lock().unwrap().clone();
                 g.frame += 1;
                 let mut out = Vec::new();
                 m.step(g, crate::now_ms(), &net, &mut out);
+                // Those told to go are gone, and what was made real is of the street.
+                for (_, _, keep) in &g.emptied[*emptied..] {
+                    g.street.retain(|n| keep.contains(&n.handle) || n.ride.is_some_and(|r| keep.contains(&r.vehicle)));
+                }
+                *emptied = g.emptied.len();
+                let cars = net.owned.iter().filter_map(|n| m.cars.handle(*n)).map(|h| (h, Kind::Vehicle));
+                let given: Vec<_> = cars.chain(m.street.given().into_iter().map(|h| (h, Kind::Person))).collect();
+                for own in given {
+                    if g.street.iter().all(|n| n.handle != own.0) {
+                        let ride = g.seated.get(&own.0).map(|s| Ride { vehicle: s.0, seat: s.1 });
+                        let pos = g.coords[&own.0];
+                        g.street.push(Near {
+                            handle: own.0, id: own.0[0] as u32, kind: own.1, model: 5, pos, heading: 0.0, mission: false, player: false, dead: false, train: false, ride,
+                        });
+                    }
+                }
                 for n in &g.street {
-                    g.coords.get_mut(&n.handle).unwrap()[0] += 1.4 * 0.03;
+                    if let Some(c) = g.coords.get_mut(&n.handle) {
+                        c[0] += 1.4 * 0.03;
+                    }
                 }
                 out.into_iter().for_each(|o| tx.send(o).unwrap());
             }
-            if full_at.is_none() && p.iter().any(|q| q.1.passers.len() == 36 && q.1.cars.shown() == 28) {
-                full_at = Some(begin.elapsed().as_secs_f32());
+            let count = |q: &(_, Machine, _, _, _)| (q.1.passers.len(), q.1.cars.shown(), q.1.street.shared(), q.1.cars.street().count());
+            let shows: Vec<_> = p.iter().map(count).collect();
+            // Once met, nobody sees more than the one street.
+            doubles = doubles.max(if at > 12.0 { shows.iter().map(|s| s.0 + s.2).max().unwrap() } else { 0 });
+            if first.is_none() && shows.iter().filter(|s| **s == (80, 40, 0, 0)).count() == 2 {
+                first = Some(at);
+            }
+            if left.is_none() && at > 13.0 {
+                let maker = shows.iter().position(|s| *s == (0, 0, 80, 40)).unwrap_or_else(|| panic!("{shows:?}"));
+                assert_eq!(shows.iter().filter(|s| **s == (80, 40, 0, 0)).count(), 2, "{shows:?}");
+                assert!(p[maker].0.emptied.is_empty() && p[maker].0.filled.is_empty());
+                let gone = p.remove(maker);
+                gone.3.send(Outgoing::Bye).unwrap();
+                left = Some(gone.4.0);
             }
             std::thread::sleep(Duration::from_millis(30));
         }
         let shows: Vec<_> = p.iter().map(|q| (q.1.passers.len(), q.1.cars.shown(), q.1.street.shared(), q.1.cars.street().count())).collect();
-        println!("(people shown, cars shown, people shared, cars shared): {shows:?}, all there after {full_at:?} s");
+        println!("(people shown, cars shown, people shared, cars shared): {shows:?}, all there after {first:?} s, {left:?} left");
         let shower = (shows[0].0 == 0) as usize;
-        assert_eq!((shows[shower], shows[1 - shower]), ((36, 28, 0, 0), (0, 0, 36, 28)));
-        assert!(p[shower].0.filled.last() == Some(&0.0) && !p[shower].0.emptied.is_empty());
-        assert!(p[1 - shower].0.emptied.is_empty() && p[1 - shower].0.filled.is_empty());
+        assert_eq!((shows[shower], shows[1 - shower]), ((80, 40, 0, 0), (0, 0, 80, 40)));
+        assert_eq!(doubles, 80, "never two streets");
+        let heir = &p[1 - shower].0;
+        assert_eq!(heir.log.iter().filter(|l| l.starts_with("real ")).count(), 80, "each goes on by itself");
         for q in &p {
             q.3.send(Outgoing::Bye).unwrap();
         }

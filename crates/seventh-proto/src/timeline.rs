@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 use std::f32::consts::{PI, TAU};
 
-use crate::{tdiff, Pose};
+use crate::{tdiff, Drive, Pose};
 
 /// The poses of one entity by the shared-clock time they were taken. A receiver plays them a
 /// fixed delay behind the clock: between two samples it interpolates; past the last one it
@@ -82,7 +82,13 @@ impl Timeline {
             out.rot[k] = a.rot[k] + turn(a.rot[k], b.rot[k]) * f;
         }
         // A state (jumping, in a car) shows from the sample that has it.
-        out.flags = if f < 0.5 { a.flags } else { b.flags };
+        let near = if f < 0.5 { a } else { b };
+        out.flags = near.flags;
+        // The pedals too; the wheel turns between two.
+        out.drive = near.drive.map(|d| match (a.drive, b.drive) {
+            (Some(a), Some(b)) => Drive { steer: (a.steer as f32 + (b.steer as f32 - a.steer as f32) * f).round() as i8, ..d },
+            _ => d,
+        });
         Some(out)
     }
 }
@@ -126,6 +132,18 @@ mod tests {
         tl.push(100, Pose { heading: 0.2, ..Pose::default() });
         let h = tl.at(50).unwrap().heading;
         assert!(h < 0.01 || h > TAU - 0.01, "{h}");
+    }
+
+    #[test]
+    fn the_wheel_turns_between_two_poses_and_the_pedals_are_the_nearest() {
+        let with = |steer, brake| Pose { drive: Some(Drive { steer, brake, ..Drive::default() }), ..Pose::default() };
+        let mut tl = Timeline::default();
+        tl.push(0, with(0, 0));
+        tl.push(100, with(100, 50));
+        assert_eq!(tl.at(25).unwrap().drive, with(25, 0).drive);
+        assert_eq!(tl.at(75).unwrap().drive, with(75, 50).drive);
+        tl.push(200, Pose::default());
+        assert_eq!((tl.at(125).unwrap().drive, tl.at(175).unwrap().drive), (with(100, 50).drive, None));
     }
 
     #[test]

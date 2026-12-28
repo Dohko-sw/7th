@@ -2,7 +2,7 @@
 
 ## 7th: what this build is
 
-7th (0.9.8) is a fork of **Larp More Better 0.9.0 "Moonshot"** (upstream commit
+7th (0.9.8.1) is a fork of **Larp More Better 0.9.0 "Moonshot"** (upstream commit
 `033aa7c`, GPL-3.0-or-later), itself the chain of releases below. Every
 upstream credit stands; this section says only what 7th changed on top and
 what was gained, with the measurement behind each figure when there is one.
@@ -94,6 +94,13 @@ methods worked out by others, adapted here under GPL-3.0-or-later:
   how other people's peds are walked and their vehicles driven: the rules and numbers of
   `walk.rs` and `cars.rs`, after VI:MP's `follow.h`, `gait.h`, `passenger.h` and
   `driveVehicle`, and sixm's `walk.rs` and `ride.rs`; GotTwoApples by TideOPL, through them.
+- FasterMP also for how the map opens on its own tab with its input (`solo.rs`, after `money_hud.rs`).
+- FasterMP also for the wheel and pedals of the others' vehicles and what keeps those whole
+  (`pedals.rs`, `shield.rs`, `guest.rs`, `cars.rs`, after `carinput.rs`, `puppets.rs`, `race.rs`,
+  `crossings.rs` and `world.rs`; portions based on GotTwoApples by TideOPL and contributors), with
+  VI:MP (`animsync.h`, `drivetrainread.h`, `boomshield.h`) and ViceLink (`vehicles.rs`: the proofs).
+- FasterMP also for the one clock of the traffic lights (`house/shapes/signals.rs`), who makes the
+  street of a place and how a passer-by goes on in another player's game (`street.rs`).
 - VISE (MIT, `core/src/cash.cpp`): the money functions, through FasterMP.
 - ReVIved (GPL-3.0): the positions of the shops and activities
   (`crates/larp-online/src/atlas_places.rs`).

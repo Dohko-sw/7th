@@ -234,7 +234,9 @@ unsafe extern "system" fn show_widget_detour(widget: usize) -> u64 {
         if at == 0 || ORIG_ADD_TAB.load(Ordering::Acquire) != 0 && larp_online::solo::hides_tab(widget) {
             return 0;
         }
-        std::mem::transmute::<usize, unsafe extern "system" fn(usize) -> u64>(at)(widget)
+        let answer = std::mem::transmute::<usize, unsafe extern "system" fn(usize) -> u64>(at)(widget);
+        larp_online::solo::enter_map();
+        answer
     }
 }
 
@@ -272,6 +274,9 @@ unsafe extern "system" fn exit_asked_detour(ctx: *mut c_void) {
         run_original(&ORIG_EXIT_ASKED, ctx);
         if larp_online::active() && is_call(ctx) {
             larp_online::on_script_tick();
+            if larp_online::solo::follows_map() {
+                larp_online::solo::map_input(larp_hle::mapmouse::map_input());
+            }
         }
     }
 }

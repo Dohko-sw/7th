@@ -1,4 +1,4 @@
-# 7th 0.9.8
+# 7th 0.9.8.1
 
 7th permet de faire tourner sur PC (Windows 11, 64 bits) un titre Xbox Series
 que vous possédez déjà. Il apporte son propre launcher, un panneau de réglages
@@ -64,7 +64,16 @@ voit marcher et conduire les autres joueurs, et on peut monter à plusieurs dans
 un véhicule. Les joueurs proches partagent les mêmes passants et la même
 circulation ; `/pnj` dans le chat coupe ce partage s'il pose problème.
 
-**Nouveau dans la 0.9.8 :**
+**Nouveau dans la 0.9.8.1 :**
+
+- **Une seule rue pour tous :** les passants et la circulation ne sont plus en
+  double. Un seul jeu les crée pour les joueurs proches, et les feux tricolores
+  suivent la même horloge.
+- **Passager :** le véhicule d'un autre joueur roule avec ses roues, son volant
+  et ses freins, et ne subit plus d'accident que son conducteur n'a pas eu.
+- **Carte :** elle s'ouvre directement utilisable.
+
+**Depuis la 0.9.8 :**
 
 - **Combats entre joueurs :** coups, tirs, chutes et mort se voient chez les
   deux. Les explosions et les véhicules ne blessent pas encore un autre joueur.
@@ -92,7 +101,7 @@ circulation ; `/pnj` dans le chat coupe ce partage s'il pose problème.
 ## Installation
 
 1. Sur la page [Releases](https://github.com/Dohko-sw/7th/releases),
-   téléchargez `7th-0.9.8-windows-x64.zip`.
+   téléchargez `7th-0.9.8.1-windows-x64.zip`.
 2. Dézippez-le dans un dossier à lui, par exemple `C:\Jeux\7th`. Évitez
    `Program Files` : le launcher écrit à côté de lui.
 3. Ouvrez `7th-launcher.exe`. Au premier lancement, il vous demande :
@@ -109,7 +118,7 @@ Vos fichiers du jeu ne sont ni copiés ni modifiés, et la sauvegarde d'origine
 reste à sa place.
 
 Vous avez la 0.9.6 ou une version plus récente ? Le launcher vous propose la mise à jour. Depuis
-la 0.9.5, dézippez la 0.9.8 par-dessus : vos réglages et vos sauvegardes restent en place.
+la 0.9.5, dézippez la 0.9.8.1 par-dessus : vos réglages et vos sauvegardes restent en place.
 
 Windows peut afficher « Windows a protégé votre ordinateur », car les
 exécutables ne sont pas signés. Vérifiez d'abord que votre téléchargement est
@@ -117,7 +126,7 @@ intact : dans PowerShell, cette commande doit donner la même valeur que
 `SHA256SUMS.txt`, publié avec la release.
 
 ```powershell
-Get-FileHash .\7th-0.9.8-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\7th-0.9.8.1-windows-x64.zip -Algorithm SHA256
 ```
 
 **Prérequis :** Windows 11 64 bits et une carte compatible DirectX 12 Ultimate.

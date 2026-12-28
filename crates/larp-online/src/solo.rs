@@ -20,6 +20,7 @@
 //! (GPL-3.0: `client/gamehud.h`), the temperament's commands ViceLink's (GPL-3.0). See CREDITS.md.
 
 use std::ffi::c_void;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use larp_weather::game::read;
@@ -310,6 +311,54 @@ const MAP_INDEX: i32 = 1;
 /// In a tab bar: the tab it opens on, and the one shown (-1: none yet).
 const DEFAULT_TAB: usize = 0x338;
 const SHOWN_TAB: usize = 0x33C;
+/// A tab bar's class, and its list of behaviours.
+const TAB_BAR: usize = 0x631_49A0;
+const BEHAVIOURS: usize = 0x78;
+/// In a widget: enabled, really on screen.
+const ENABLED: usize = 0x153;
+const ON_SCREEN: usize = 0x155;
+
+// The adding of a tab (title+0x2A2F910) chooses it in one of two ways. The *first* tab on screen of a
+// bar that shows none is chosen in silence. The bar's *default* is chosen, then the bar's behaviours
+// are sent ENTER: one of them (title+0x2A26C80) asks the bar for the input layer of the tab shown
+// (title+0x2A2F4B7) and enters it (title+0x2A26640). A change of tab by hand ends in that same call.
+// A map chosen in silence is on screen and takes no input: it must be chosen as the default.
+/// The event sent, by its class.
+const ENTER: usize = 0x631_7820;
+/// `(behaviours, event)`: gives an event to each.
+const SEND: usize = 0x530_E210;
+const TAB_SITES: [Site; 5] = [
+    Site {
+        name: "a tab bar's first tab",
+        rva: 0x2A2_F968,
+        bytes: &[
+            0x8B, 0x96, 0x3C, 0x03, 0x00, 0x00, 0x83, 0xFA, 0xFF, 0x74, 0x24, 0x8B, 0x8E, 0x38, 0x03, 0x00, 0x00, 0x85, 0xD2, 0x41,
+            0x0F, 0x9F, 0xC0,
+        ],
+    },
+    Site {
+        name: "a tab bar's default tab",
+        rva: 0x2A2_F9B7,
+        bytes: &[
+            0x8B, 0x8E, 0x38, 0x03, 0x00, 0x00, 0x39, 0xC1, 0x75, 0x38, 0x48, 0x89, 0xF1, 0x89, 0xC2, 0x89, 0xC5, 0xE8, 0x73, 0xF6,
+            0xFF, 0xFF, 0x48, 0x8D, 0x05, 0x4C, 0x7E, 0x8E, 0x03, 0x48, 0x8D, 0x54, 0x24, 0x38, 0x48, 0x89, 0x02, 0x48, 0x8B, 0x4E,
+            0x78, 0xE8, 0x2B, 0xE8, 0x8D, 0x02,
+        ],
+    },
+    Site { name: "the input of the tab shown", rva: 0x2A2_F4B7, bytes: &[0x4C, 0x63, 0x87, 0x3C, 0x03, 0x00, 0x00] },
+    Site {
+        name: "the entering of a tab",
+        rva: 0x2A2_6CA8,
+        bytes: &[
+            0xE8, 0xB3, 0x01, 0x00, 0x00, 0x8B, 0x03, 0x41, 0x3B, 0x06, 0x75, 0x08, 0x48, 0x89, 0xF9, 0xE8, 0x84, 0xF9, 0xFF, 0xFF,
+        ],
+    },
+    Site {
+        name: "the sending of an event",
+        rva: SEND,
+        bytes: &[0x48, 0x85, 0xC9, 0x75, 0x01, 0xC3, 0x49, 0x89, 0xD0, 0x0F, 0xB7, 0x51, 0x08, 0x48, 0x8B, 0x09, 0xE9],
+    },
+];
 
 /// Whether `widget` is the map's tab named so, in the image at `base`.
 ///
@@ -342,11 +391,18 @@ pub unsafe fn hides_tab(widget: usize) -> bool {
 
 /// `(default, shown)` a tab bar is to have while the game adds `tab` to it: never the hidden page,
 /// and the map where the page would have been. `None`: as the game has it.
-fn tab_choice(tab: u32, default: i32, shown: i32) -> Option<(i32, i32)> {
+///
+/// The map is always chosen as the story has it when its map opens: the default, in a bar that shows
+/// its tab 0 already. A bar that shows none (-1) would choose it in silence, with no input.
+fn tab_choice(tab: u32, default: i32, shown: i32, on_screen: bool) -> Option<(i32, i32)> {
     match tab {
         // Neither the default nor "none yet": the game leaves it aside.
         CHARACTERS_TAB => Some((-1, -2)),
-        MAP_TAB if shown == 0 || shown == -1 && default <= 0 => Some((MAP_INDEX, shown)),
+        // The page was asked for, also in a bar already on another tab.
+        MAP_TAB if default == 0 => Some((MAP_INDEX, shown.max(0))),
+        MAP_TAB if default == MAP_INDEX && shown == -1 => Some((MAP_INDEX, 0)),
+        // No default: the first tab on screen, which the game looks for again once the bar shows.
+        MAP_TAB if default == -1 && (shown == 0 || shown == -1 && on_screen) => Some((MAP_INDEX, 0)),
         _ => None,
     }
 }
@@ -360,8 +416,14 @@ pub unsafe fn add_tab(bar: usize, item: usize, add: impl FnOnce()) {
     if bar == 0 || item == 0 || !crate::gate::is_closed() {
         return add();
     }
+    let base = BASE.load(Ordering::Relaxed);
     // SAFETY: the caller's promise.
-    unsafe { add_tab_in(BASE.load(Ordering::Relaxed), bar, item, add) };
+    unsafe {
+        add_tab_in(base, bar, item, add);
+        if is_map_tab(base, item, MAP_TAB) && shows_map(base, bar) {
+            opened(bar);
+        }
+    }
 }
 
 /// # Safety
@@ -372,7 +434,8 @@ unsafe fn add_tab_in(base: usize, bar: usize, item: usize, add: impl FnOnce()) {
         let (default, shown) = ((bar + DEFAULT_TAB) as *mut i32, (bar + SHOWN_TAB) as *mut i32);
         let had = (default.read(), shown.read());
         let tab = [CHARACTERS_TAB, MAP_TAB].into_iter().find(|&name| is_map_tab(base, item, name));
-        let Some(now) = tab.and_then(|tab| tab_choice(tab, had.0, had.1)) else { return add() };
+        let on_screen = ((item + ENABLED) as *const u8).read() == 1 && ((item + ON_SCREEN) as *const u8).read() == 1;
+        let Some(now) = tab.and_then(|tab| tab_choice(tab, had.0, had.1, on_screen)) else { return add() };
         default.write(now.0);
         shown.write(now.1);
         add();
@@ -381,6 +444,137 @@ unsafe fn add_tab_in(base: usize, bar: usize, item: usize, add: impl FnOnce()) {
         if shown.read() == now.1 {
             shown.write(had.1);
         }
+    }
+}
+
+// The map just opened is followed until it takes the player's input.
+
+/// A map opened: its tab bar, the interface's thread, since when, the times it was entered again, and
+/// what the engine saw of its input (`None`: nothing yet).
+struct Opening {
+    bar: usize,
+    thread: usize,
+    at: u64,
+    again: u32,
+    input: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Follow {
+    Wait,
+    Entered,
+    Again,
+    Lost,
+}
+
+static OPENING: Mutex<Option<Opening>> = Mutex::new(None);
+/// Whether [`OPENING`] holds one, for the calls made many times a frame.
+static FOLLOWS: AtomicBool = AtomicBool::new(false);
+static OPENED: AtomicU32 = AtomicU32::new(0);
+/// Openings told in the log.
+const TOLD: u32 = 8;
+const AGAIN_MS: u64 = 700;
+const AGAIN_MAX: u32 = 2;
+const LOST_MS: u64 = 5000;
+
+/// What to do of a map opened `age` ms ago. It is entered again only when its input was seen idle: a
+/// map still loading may have been entered already.
+fn follow(age: u64, again: u32, input: Option<bool>) -> Follow {
+    match input {
+        Some(true) => Follow::Entered,
+        _ if age >= LOST_MS => Follow::Lost,
+        Some(false) if again < AGAIN_MAX && age >= AGAIN_MS * u64::from(again + 1) => Follow::Again,
+        _ => Follow::Wait,
+    }
+}
+
+/// This thread, told from the others.
+fn thread() -> usize {
+    thread_local!(static HERE: u8 = const { 0 });
+    HERE.with(|h| std::ptr::from_ref(h) as usize)
+}
+
+/// `bar` is a tab bar of the map's, on its map.
+fn shows_map(base: usize, bar: usize) -> bool {
+    base != 0
+        && read::<usize>(bar) == Some(base + TAB_BAR)
+        && read::<u32>(bar + APP) == Some(MAP_APP)
+        && read::<i32>(bar + SHOWN_TAB) == Some(MAP_INDEX)
+}
+
+fn opened(bar: usize) {
+    let Ok(mut opening) = OPENING.lock() else { return };
+    let n = OPENED.fetch_add(1, Ordering::Relaxed) + 1;
+    if n <= TOLD {
+        tracing::info!("online: map opening {n}: its map tab is chosen as the game's default, with its input");
+    }
+    *opening = Some(Opening { bar, thread: thread(), at: crate::now_ms(), again: 0, input: None });
+    FOLLOWS.store(true, Ordering::Release);
+}
+
+/// Whether a map just opened is not known to take input yet.
+pub fn follows_map() -> bool {
+    FOLLOWS.load(Ordering::Acquire)
+}
+
+/// What the engine sees of the map's input: taken, idle, or nothing known. Any thread, while
+/// [`follows_map`].
+pub fn map_input(input: Option<bool>) {
+    let Ok(mut opening) = OPENING.lock() else { return };
+    let Some(o) = opening.as_mut() else { return };
+    let (n, age) = (OPENED.load(Ordering::Relaxed), crate::now_ms().saturating_sub(o.at));
+    o.input = input;
+    let done = match follow(age, o.again, input) {
+        // Closed, or on another tab.
+        _ if !shows_map(BASE.load(Ordering::Relaxed), o.bar) => true,
+        Follow::Entered => {
+            if n <= TOLD {
+                tracing::info!("online: map opening {n}: the map takes the input after {age} ms, entered again {} time(s)", o.again);
+            }
+            true
+        }
+        Follow::Lost => {
+            tracing::warn!(
+                "online: map opening {n}: the map was not seen to take the input after {age} ms (seen: {input:?}, entered again {} time(s))",
+                o.again
+            );
+            true
+        }
+        Follow::Wait | Follow::Again => false,
+    };
+    if done {
+        *opening = None;
+        FOLLOWS.store(false, Ordering::Release);
+    }
+}
+
+/// After the game showed a widget: a map left without input is entered by the game's own event, on the
+/// interface's thread and from where the game itself adds its tabs.
+pub fn enter_map() {
+    if !follows_map() {
+        return;
+    }
+    let base = BASE.load(Ordering::Relaxed);
+    let bar = {
+        let Ok(mut opening) = OPENING.try_lock() else { return };
+        let Some(o) = opening.as_mut() else { return };
+        let age = crate::now_ms().saturating_sub(o.at);
+        if o.thread != thread() || follow(age, o.again, o.input) != Follow::Again || !shows_map(base, o.bar) {
+            return;
+        }
+        (o.again, o.input) = (o.again + 1, None);
+        o.bar
+    };
+    // Not under the lock: the game may show widgets of its own from there.
+    let event = [base + ENTER, 0];
+    let sent = read::<usize>(bar + BEHAVIOURS).filter(|&b| b != 0).map(|b| guarded(base, SEND, &[b as u64, event.as_ptr() as u64]));
+    match sent {
+        Some(Some(_)) => tracing::info!("online: the map had no input: the game's own entering was sent again"),
+        Some(None) => {
+            BASE.store(0, Ordering::Relaxed);
+            tracing::warn!("online: the map could not be entered again: its page about the two characters is the game's again");
+        }
+        None => {}
     }
 }
 
@@ -406,7 +600,9 @@ impl Solo {
             }
             bad.is_none()
         };
-        BASE.store(base, Ordering::Relaxed);
+        if good(&TAB_SITES, "the map's page about the two characters") {
+            BASE.store(base, Ordering::Relaxed);
+        }
         Solo {
             base,
             pace: Pace {
@@ -592,15 +788,71 @@ mod tests {
         assert_eq!(read::<u32>(s.pace.flag), Some(0));
     }
 
+    /// What the game's own function does with a tab at `index` of a bar that has `(default, shown)`:
+    /// whether it is chosen, and whether its input is entered (title+0x2A2F968 to +0x2A2F9F9).
+    fn title_adds(index: i32, (default, shown): (i32, i32), on_screen: bool) -> (bool, bool) {
+        if shown == -1 && on_screen || shown > 0 && shown == index && default == -1 {
+            (true, false)
+        } else {
+            (default == index, default == index)
+        }
+    }
+
     #[test]
     fn the_map_opens_where_the_characters_page_was() {
-        assert_eq!(tab_choice(CHARACTERS_TAB, 0, -1), Some((-1, -2)));
-        assert_eq!(tab_choice(MAP_TAB, 0, -1), Some((MAP_INDEX, -1)), "the bar opens on the page");
-        assert_eq!(tab_choice(MAP_TAB, 2, 0), Some((MAP_INDEX, 0)), "the page was asked for");
-        assert_eq!(tab_choice(MAP_TAB, 1, -1), None);
-        assert_eq!(tab_choice(MAP_TAB, 0, 1), None);
-        assert_eq!(tab_choice(MAP_TAB, 0, 2), None, "another tab was asked for");
-        assert_eq!(tab_choice(0xA31A_CA91, 0, -1), None);
+        assert_eq!(tab_choice(CHARACTERS_TAB, 0, -1, true), Some((-1, -2)));
+        assert_eq!(tab_choice(MAP_TAB, 0, -1, true), Some((MAP_INDEX, 0)), "the bar opens on the page");
+        assert_eq!(tab_choice(MAP_TAB, 0, 2, true), Some((MAP_INDEX, 2)), "the page is asked for again");
+        assert_eq!(tab_choice(MAP_TAB, 1, 0, true), None, "as the story has it");
+        assert_eq!(tab_choice(MAP_TAB, 1, 1, true), None);
+        assert_eq!(tab_choice(MAP_TAB, -1, 1, true), None);
+        assert_eq!(tab_choice(MAP_TAB, -1, -1, false), None, "the game looks again once it shows");
+        assert_eq!(tab_choice(MAP_TAB, 2, -1, true), None, "another tab was asked for");
+        assert_eq!(tab_choice(0xA31A_CA91, 0, -1, true), None);
+    }
+
+    #[test]
+    fn a_map_opened_on_always_has_its_input() {
+        // What 0.9.8 wrote: chosen, without its input.
+        assert_eq!(title_adds(MAP_INDEX, (MAP_INDEX, -1), true), (true, false));
+        for on_screen in [false, true] {
+            for shown in -1..=3 {
+                let page = tab_choice(CHARACTERS_TAB, 0, shown, on_screen).unwrap();
+                assert_eq!(title_adds(0, page, on_screen), (false, false), "the page is never opened on");
+                for default in [0, MAP_INDEX] {
+                    let bar = tab_choice(MAP_TAB, default, shown, on_screen).unwrap_or((default, shown));
+                    assert_eq!(title_adds(MAP_INDEX, bar, on_screen), (true, true), "{default} {shown} {on_screen}");
+                }
+            }
+        }
+        let bar = tab_choice(MAP_TAB, -1, -1, true).unwrap();
+        assert_eq!(title_adds(MAP_INDEX, bar, true), (true, true));
+    }
+
+    #[test]
+    fn a_map_without_input_is_entered_again_twice_at_most() {
+        assert_eq!(follow(0, 0, None), Follow::Wait);
+        assert_eq!(follow(AGAIN_MS - 1, 0, Some(false)), Follow::Wait);
+        assert_eq!(follow(AGAIN_MS, 0, Some(false)), Follow::Again);
+        assert_eq!(follow(AGAIN_MS, 1, Some(false)), Follow::Wait);
+        assert_eq!(follow(2 * AGAIN_MS, 1, Some(false)), Follow::Again);
+        assert_eq!(follow(LOST_MS - 1, AGAIN_MAX, Some(false)), Follow::Wait);
+        assert_eq!(follow(LOST_MS - 1, 0, None), Follow::Wait, "still loading: it may have been entered");
+        assert_eq!(follow(LOST_MS, 0, None), Follow::Lost);
+        assert_eq!(follow(LOST_MS, 2, Some(true)), Follow::Entered);
+    }
+
+    #[test]
+    fn only_the_maps_bar_on_its_map_is_followed() {
+        let mut bar = Box::new([0u64; 0x80]);
+        let (base, at) = (0x1000, bar.as_mut_ptr() as usize);
+        bar[0] = (base + TAB_BAR) as u64;
+        assert!(write(at + APP, MAP_APP) && write(at + SHOWN_TAB, MAP_INDEX));
+        assert!(shows_map(base, at) && !shows_map(0, at) && !shows_map(base + 8, at));
+        assert!(write(at + SHOWN_TAB, 2_i32) && !shows_map(base, at), "another tab");
+        assert!(!shows_map(base, 8), "gone");
+        let other = std::thread::spawn(thread).join().unwrap();
+        assert!(thread() == thread() && other != 0);
     }
 
     #[test]
@@ -620,11 +872,13 @@ mod tests {
             add_tab_in(base, at, item, || seen.push(pair()));
             assert_eq!(pair(), (0, -1));
             ((item + NAME) as *mut u32).write(MAP_TAB);
+            add_tab_in(base, at, item, || seen.push(pair()));
+            assert_eq!(pair(), (0, -1), "the game chose nothing");
             add_tab_in(base, at, item, || {
                 seen.push(pair());
                 ((at + SHOWN_TAB) as *mut i32).write(MAP_INDEX);
             });
-            assert_eq!((pair(), seen), ((0, MAP_INDEX), vec![(-1, -2), (MAP_INDEX, -1)]), "the map is chosen");
+            assert_eq!((pair(), seen), ((0, MAP_INDEX), vec![(-1, -2), (MAP_INDEX, 0), (MAP_INDEX, 0)]), "the map is chosen");
             // Another app's tabs, and another class of widget.
             ((item + NAME) as *mut u32).write(CHARACTERS_TAB);
             assert!(is_map_tab(base, item, CHARACTERS_TAB) && !is_map_tab(base + 8, item, CHARACTERS_TAB));

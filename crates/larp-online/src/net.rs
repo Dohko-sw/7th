@@ -49,6 +49,8 @@ pub enum Outgoing {
     Release { net: u16 },
     /// Someone else's vehicle, which I drive.
     Take { net: u16 },
+    /// One of the street, mine until now, to a player it is nearer to.
+    Give { net: u16, to: u16 },
     /// A chat line.
     Say(String),
     /// Something about the account's characters; the server answers with the number.
@@ -793,6 +795,7 @@ fn run(server: &str, name: &str, token: &[u8], rx: Receiver<Outgoing>, shared: A
                 Outgoing::Claim { .. } => {}
                 Outgoing::Release { net } => session.client.release(net),
                 Outgoing::Take { net } => session.client.take(net),
+                Outgoing::Give { net, to } => session.client.give(net, to),
                 Outgoing::Say(text) => session.client.say(&text),
                 Outgoing::Call(call) => session.client.send_blob(KIND_PHONE, &call.encode()),
                 Outgoing::Home(call) => session.client.send_blob(KIND_HOME, &call.encode()),

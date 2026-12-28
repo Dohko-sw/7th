@@ -176,6 +176,8 @@ pub static MAP_CAM_AFTER: AtomicUsize = AtomicUsize::new(0);
 static LIVE_MAP_HANDLER: AtomicUsize = AtomicUsize::new(0);
 static LIVE_MAP_CAM: AtomicUsize = AtomicUsize::new(0);
 static LAST_MAP_UPDATE_US: AtomicU64 = AtomicU64::new(0);
+/// When a map handler last ran without its input.
+static LAST_IDLE_UPDATE_US: AtomicU64 = AtomicU64::new(0);
 static ZOOM_OK: AtomicBool = AtomicBool::new(false);
 static HELPERS_OK: AtomicBool = AtomicBool::new(false);
 static RAYCAST_OK: AtomicBool = AtomicBool::new(false);
@@ -441,6 +443,20 @@ pub fn is_map_active() -> bool {
     unsafe { is_map_active_at(base, handler, map_cam, recent) }
 }
 
+/// The map's input: `Some(true)` taken, `Some(false)` its handler runs without it, `None` when no
+/// handler ran just now (no map, still loading, or these hooks are off).
+pub fn map_input() -> Option<bool> {
+    let recent = |at: &AtomicU64| {
+        let last = at.load(Ordering::Acquire);
+        last != 0 && now_us().saturating_sub(last) <= MAP_UPDATE_STALE_US
+    };
+    input_seen(is_map_active(), recent(&LAST_IDLE_UPDATE_US))
+}
+
+fn input_seen(active: bool, idle: bool) -> Option<bool> {
+    if active { Some(true) } else { idle.then_some(false) }
+}
+
 /// Yields map cursor ownership back to the controller when a physical pad stick
 /// deflects on the open world map so the hidden mouse cursor stops fighting pad panning.
 pub fn on_pad_stick() {
@@ -474,8 +490,12 @@ pub unsafe extern "C" fn map_update_entered(regs: *mut Regs) {
         if is_map_handler_bound(base, handler) {
             LIVE_MAP_HANDLER.store(handler as usize, Ordering::Release);
             LAST_MAP_UPDATE_US.store(now_us(), Ordering::Release);
-        } else if LIVE_MAP_HANDLER.load(Ordering::Relaxed) == handler as usize {
-            forget_map();
+            LAST_IDLE_UPDATE_US.store(0, Ordering::Release);
+        } else {
+            LAST_IDLE_UPDATE_US.store(now_us(), Ordering::Release);
+            if LIVE_MAP_HANDLER.load(Ordering::Relaxed) == handler as usize {
+                forget_map();
+            }
         }
     }
 }
@@ -1490,6 +1510,13 @@ mod tests {
         assert!(!ui.sync(false));
         assert_eq!(ui.last_xy, None);
         assert!(!ui.note_move_xy(510, 300));
+    }
+
+    #[test]
+    fn a_map_that_runs_without_input_is_told_from_no_map() {
+        assert_eq!(input_seen(true, false), Some(true));
+        assert_eq!(input_seen(false, true), Some(false));
+        assert_eq!(input_seen(false, false), None);
     }
 
     #[test]

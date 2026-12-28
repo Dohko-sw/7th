@@ -2558,7 +2558,7 @@ dependencies = [
 
 [[package]]
 name = "seventh-launcher"
-version = "0.9.8"
+version = "0.9.8+1"
 dependencies = [
  "anyhow",
  "eframe",

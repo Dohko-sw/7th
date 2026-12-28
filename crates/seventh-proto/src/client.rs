@@ -60,6 +60,8 @@ pub struct Client {
     last_ping: Option<u64>,
     pings: u32,
     move_seq: u32,
+    /// The street's poses since the last tick, by when they were.
+    moves: Vec<(u32, (u16, u32, Pose))>,
     out: Vec<Vec<u8>>,
 }
 
@@ -94,6 +96,7 @@ impl Client {
             last_ping: None,
             pings: 0,
             move_seq: 0,
+            moves: Vec::new(),
             out: Vec::new(),
         }
     }
@@ -134,6 +137,11 @@ impl Client {
             Msg::Ack { upto, mask } => self.tx.on_ack(upto, mask),
             Msg::Rel { seq, item } => {
                 for it in self.rx.on_rel(seq, item) {
+                    self.on_item(it);
+                }
+            }
+            Msg::Rels(items) => {
+                for it in items.into_iter().flat_map(|(seq, item)| self.rx.on_rel(seq, item)).collect::<Vec<_>>() {
                     self.on_item(it);
                 }
             }
@@ -183,7 +191,7 @@ impl Client {
                     self.blobs.push(b);
                 }
             }
-            Item::Claim { .. } | Item::Report { .. } | Item::Take { .. } => {}
+            Item::Claim { .. } | Item::Report { .. } | Item::Take { .. } | Item::Give { .. } => {}
             Item::Spawn { pos, heading } => self.spawn = Some([pos[0], pos[1], pos[2], heading]),
             Item::Chat { from, text } => self.chat.push((from, text)),
         }
@@ -212,7 +220,11 @@ impl Client {
     pub fn send_move(&mut self, net: u16, pose: Pose, now: u64) {
         let (Some(_), Some(t)) = (self.id, self.server_now(now)) else { return };
         self.move_seq = self.move_seq.wrapping_add(1);
-        self.out.push(Msg::Move { net, seq: self.move_seq, t, pose }.encode());
+        if Some(net) == self.id {
+            self.out.push(Msg::Move { net, seq: self.move_seq, t, pose }.encode());
+        } else {
+            self.moves.push((t, (net, self.move_seq, pose)));
+        }
     }
 
     /// My bones, if the server passes them on.
@@ -274,6 +286,13 @@ impl Client {
         }
     }
 
+    /// One of mine to another player, who is near it.
+    pub fn give(&mut self, net: u16, to: u16) {
+        if self.owned.contains(&net) {
+            self.tx.push(Item::Give { net, to });
+        }
+    }
+
     /// Call often (every frame or tick): HELLO until welcomed, PINGs (4 quick ones, then one a
     /// second), reliable items due, the ACK. Returns the datagrams to send.
     pub fn tick(&mut self, now: u64) -> Vec<Vec<u8>> {
@@ -296,6 +315,12 @@ impl Client {
             }
             for m in self.tx.due(now, 32) {
                 self.out.push(m.encode());
+            }
+        }
+        let moves = std::mem::take(&mut self.moves);
+        for same in moves.chunk_by(|a, b| a.0 == b.0) {
+            for some in same.chunks(crate::MOVES_MOST) {
+                self.out.push(Msg::Moves { t: some[0].0, moved: some.iter().map(|m| m.1).collect() }.encode());
             }
         }
         if let Some(a) = self.rx.take_ack() {

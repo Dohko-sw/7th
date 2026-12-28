@@ -7,17 +7,22 @@
 //! angles are written only when they are off. The game does not move a copy farther than about
 //! 30 m that way: those are placed. Rules and numbers from VI:MP's `client/vimp.cpp`
 //! (`driveVehicle`) and `client/passenger.h`, and sixm's `ride.rs` (FasterMP), GPL-3.0-or-later.
+//! It is driven with its driver's wheel and pedals ([`crate::pedals`]), which come with the pose: the
+//! game leaves the handbrake pulled in a vehicle nobody of its own drives. A copy that rolls is
+//! turned by how fast it spins, not by writing where it points, which presses its tyres into the
+//! road (FasterMP's `puppets.rs`, GPL-3.0-or-later).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use seventh_proto::{ENTITY_VEHICLE, EVENT_ENTER_VEHICLE, EVENT_LEAVE_VEHICLE, Model, NODE_MODEL, NODE_VEHICLE, Pose, turn};
+use seventh_proto::{ENTITY_VEHICLE, EVENT_ENTER_VEHICLE, EVENT_LEAVE_VEHICLE, Model, NODE_MODEL, NODE_VEHICLE, Drive, Pose, turn};
 
 use crate::condition::{Change, Shown, Told};
 use crate::crowd::{Kind, Near};
 use seventh_proto::NODE_CONDITION;
-use seventh_proto::condition::Condition;
+use seventh_proto::condition::{C_ENGINE, C_WRECK, Condition};
 use crate::engine::PedTask;
+use crate::guest::Guest;
 use crate::natives::{Entity, Game};
 use crate::net::Outgoing;
 use crate::remotes::Bin;
@@ -68,6 +73,14 @@ const STATE_MS: u64 = 100;
 const STATE_STANDS_MS: u64 = 1_000;
 const STATE_STREET_MS: u64 = 100;
 
+/// The pedals of the players' copies nearer than this are pressed. Those of the street's, many, only
+/// while they roll by themselves: standing or placed, the handbrake of their idle driver does.
+const PEDALS_M: f32 = 120.0;
+/// The first word in the log on how a copy rolls, and the next ones.
+const ROLLS_MS: u64 = 5_000;
+const ROLLS_AGAIN_MS: u64 = 60_000;
+const ROLLS_MPS: f32 = 3.0;
+
 /// Someone else's vehicle, as the server has it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CarInfo {
@@ -95,6 +108,8 @@ pub struct View {
     pub driven: BTreeSet<u16>,
     /// How many people of the street the others share.
     pub passers: usize,
+    /// Whose each vehicle of the others is.
+    pub owners: BTreeMap<u16, u16>,
 }
 
 impl View {
@@ -138,6 +153,7 @@ struct Copy {
     /// Has the paint and parts it should.
     painted: bool,
     shown: Shown,
+    pressed: bool,
 }
 
 #[derive(Debug, Default)]
@@ -155,6 +171,9 @@ pub struct Cars {
     took_at: Option<u64>,
     boarded_at: Option<u64>,
     ride: Ride,
+    guest: Guest,
+    /// When the log is next to say how a copy rolls.
+    rolls_at: Option<u64>,
     /// The way in the others were told of.
     way: Option<(u16, i8)>,
     /// When one of the street's was last read.
@@ -192,6 +211,21 @@ impl Cars {
     /// Whether it is the player's or someone else's: not of the street.
     pub fn has(&self, car: Entity) -> bool {
         self.mine.iter().any(|m| m.car == car && !m.street) || self.copies.values().any(|c| c.car == Some(car))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sits_for_test(&mut self, net: u16, seat: i8) {
+        self.seat = Some((net, seat));
+    }
+
+    /// Where the player sits, as the others were told.
+    pub fn seat(&self) -> Option<(u16, i8)> {
+        self.seat
+    }
+
+    /// This street's own by its network id.
+    pub(crate) fn of_street(&self, net: u16) -> Option<Entity> {
+        self.mine.iter().find(|m| m.street && m.net == Some(net)).map(|m| m.car)
     }
 
     /// Whether the others see it as one of this street's.
@@ -242,6 +276,7 @@ impl Cars {
             }
         }
         self.seat = None;
+        self.guest.clear(g);
         self.ride.clear();
         (self.way, self.sat) = Default::default();
     }
@@ -265,8 +300,43 @@ impl Cars {
         let riding = g.vehicle_of(ped);
         self.copies(g, now, ped, at, riding, view);
         self.sit(g, now, ped, at, riding, view, out);
+        self.carry(g, now, ped, at, riding, view);
         self.send(g, now, riding, out);
         self.tell_states(g, now, ped, riding, out);
+    }
+
+    /// The player beside someone, and how it goes, for the log.
+    fn carry(&mut self, g: &mut impl Game, now: u64, ped: Entity, at: [f32; 3], riding: Option<Entity>, view: &View) {
+        let theirs: Vec<Entity> = self.copies.values().filter(|c| c.ready).filter_map(|c| c.car).collect();
+        // Thrown out all the same, and about to be put back: still kept from harm.
+        let of = riding.or_else(|| self.ride.thrown_from());
+        let of = of.filter(|&car| theirs.contains(&car) && g.in_seat(car, DRIVER as i32) != Some(ped));
+        self.guest.step(g, now, ped, at, of, &theirs);
+
+        let since = *self.rolls_at.get_or_insert(now + ROLLS_MS);
+        if now < since {
+            return;
+        }
+        let goes = |c: &Copy| c.pressed && c.wheels.speed > ROLLS_MPS;
+        let aboard = |c: &Copy| c.car.is_some() && c.car == of;
+        let Some((net, c)) = self.copies.iter().filter(|c| goes(c.1)).min_by_key(|c| (!aboard(c.1), !view.rider(*c.0, DRIVER))) else { return };
+        let Some(car) = c.car else { return };
+        self.rolls_at = Some(now + ROLLS_AGAIN_MS);
+        let info = view.cars.iter().find(|v| v.net == *net);
+        let told = info.and_then(|v| v.ahead).and_then(|p| p.drive).map(|d| d.parts());
+        let runs = g.running(car);
+        let body = (g.condition(car, 0, None).map(|h| h.body), info.and_then(|v| v.condition).map_or(seventh_proto::condition::WHOLE, |w| w.body));
+        tracing::info!(
+            "online: vehicle {net} ({}) goes at {:.1} m/s, its wheels at {:.1?} rad/s; steering, throttle, brake, handbrake {:.2?} for {:.2?} told; {} knocks of this game's refused, body {:?} of {}",
+            if aboard(c) { "the player in it" } else if view.rider(*net, DRIVER) { "a player's" } else { "the street's" },
+            c.wheels.speed,
+            runs.and_then(|r| r.wheels),
+            runs.map(|r| r.drive.parts()),
+            told,
+            c.wheels.knocks,
+            body.0,
+            body.1,
+        );
     }
 
     /// The state of mine, when it changed.
@@ -326,15 +396,24 @@ impl Cars {
             }
         }
         // Someone else drives it now: what stands here is the copy of theirs.
-        let mut given = Vec::new();
+        let (mut given, mut away) = (Vec::new(), Vec::new());
         let (copies, cars) = (&mut self.copies, &view.cars);
         self.mine.retain(|m| {
             let Some(net) = m.net.filter(|n| !view.owned.contains(n) && cars.iter().any(|c| c.net == *n)) else { return true };
+            if m.street && !view.rider(net, DRIVER) {
+                // Given to a player it is nearer to: far from here, the copy of theirs is made anew.
+                away.push(m.car);
+                return false;
+            }
             tracing::info!("online: vehicle {net} is driven by someone else now");
             copies.insert(net, Copy { car: Some(m.car), ready: true, painted: true, ..Copy::default() });
             given.push(m.car);
             false
         });
+        for car in away {
+            g.hide_vehicle(car, true);
+            self.bin.add(now, car);
+        }
         for car in given {
             g.keep_vehicle(car, true);
             // Whoever of the street sat in it leaves it to them.
@@ -353,15 +432,27 @@ impl Cars {
                 out.push(Outgoing::Release { net });
                 continue;
             };
-            tracing::info!("online: vehicle {net} is the player's now");
-            self.taken += 1;
+            // Not at its wheel: one of the street, given to this game.
+            let street = g.vehicle_of(ped) != Some(car);
+            if street && !c.ready {
+                self.bin.add(now, car);
+                out.push(Outgoing::Release { net });
+                continue;
+            }
+            if !street {
+                tracing::info!("online: vehicle {net} is the player's now");
+                self.taken += 1;
+            }
             if c.kept_at.is_some() {
                 g.only_driver(car, None);
             }
             g.keep_vehicle(car, false);
             g.free_lights(car);
+            if street {
+                g.let_go(car);
+            }
             let model = Model { model, look: 0 };
-            self.mine.push(Mine { car, local: 0, net: Some(net), asked_at: now, model, said: true, sent: None, used_at: now, street: false, told: Told::anew(), read_at: 0 });
+            self.mine.push(Mine { car, local: 0, net: Some(net), asked_at: now, model, said: true, sent: None, used_at: now, street, told: Told::anew(), read_at: 0 });
         }
         // Answered too late, or from before a loading: nobody has it.
         for &net in view.owned.iter().filter(|n| !self.people.contains(n) && !self.mine.iter().any(|m| m.net == Some(**n))) {
@@ -475,11 +566,18 @@ impl Cars {
                         tracing::debug!("online: vehicle {}: {todo:?}", v.net);
                     }
                     for what in todo {
+                        // Its owner's word: whoever is in it goes with it.
+                        if matches!(what, Change::Blow { .. }) && riding == Some(car) {
+                            g.keep_seated(ped, false);
+                        }
                         g.change(car, what);
                     }
                 }
             }
-            if driven && v.condition.is_none() && c.engine_at.is_none_or(|t| now.saturating_sub(t) >= ENGINE_EVERY_MS) {
+            let aboard = riding == Some(car);
+            // From inside the state does not start it: the game's own way in would fight that.
+            let runs = v.condition.is_none_or(|w| aboard && w.is(C_ENGINE));
+            if driven && runs && c.engine_at.is_none_or(|t| now.saturating_sub(t) >= ENGINE_EVERY_MS) {
                 c.engine_at = Some(now);
                 g.engine_on(car);
             }
@@ -496,7 +594,19 @@ impl Cars {
             }
             let (Some(pos), Some(rot)) = (g.coords(car), g.rotation(car)) else { continue };
             let body = Body { pos, rot, vel: g.velocity(car).unwrap_or_default(), on_wheels: g.on_wheels(car) };
-            let push = c.wheels.step(&body, &pose, &ahead, apart(pos, at), riding == Some(car));
+            let push = c.wheels.step(now, &body, &pose, &ahead, apart(pos, at), aboard);
+            // At the wheel of it, about to have it: the pedals are the player's.
+            let mine = aboard && g.in_seat(car, DRIVER as i32) == Some(ped);
+            let near = if aboard || view.rider(v.net, DRIVER) {
+                !mine && apart(pos, at) < PEDALS_M && (driven || c.wheels.speed > REST.1)
+            } else {
+                !c.wheels.rests && !c.wheels.carried
+            };
+            let drive = if aboard { pose.drive } else { ahead.drive }.filter(|_| near).map(|d| c.wheels.feet(d));
+            if drive.is_some() || c.pressed {
+                c.pressed = drive.is_some();
+                g.press(car, drive);
+            }
             if let Some(p) = push.place {
                 g.set_coords_no_offset(car, p);
             }
@@ -504,8 +614,17 @@ impl Cars {
             if let Some(r) = push.rot {
                 g.set_rotation(car, r);
             }
+            if let Some(w) = push.spin
+                && !g.spin(car, w)
+                && turn(rot[2], ahead.heading).abs() > ANGLE
+            {
+                g.set_rotation(car, [rot[0], rot[1], ahead.heading]);
+            }
             if let Some(s) = push.velocity {
                 g.set_velocity(car, s);
+            }
+            if let Some(s) = push.wake {
+                g.wake(car, s);
             }
         }
     }
@@ -514,6 +633,11 @@ impl Cars {
     #[allow(clippy::too_many_arguments)]
     fn sit(&mut self, g: &mut impl Game, now: u64, ped: Entity, at: [f32; 3], riding: Option<Entity>, view: &View, out: &mut Vec<Outgoing>) {
         let Some(car) = riding else {
+            let whole = |net: u16| view.cars.iter().any(|v| v.net == net && !v.condition.is_some_and(|c| c.is(C_WRECK)));
+            if self.ride.thrown(g, now, ped, whole) {
+                self.sat = false;
+                return;
+            }
             self.tell_seat(0, 0, out);
             self.sat = false;
             let pressed = g.pressed(ride::ENTER);
@@ -675,7 +799,7 @@ impl Cars {
             if !moved && since < STANDS_EVERY_MS {
                 continue;
             }
-            let pose = Pose { pos, heading: rot[2].rem_euclid(std::f32::consts::TAU), vel, flags: 0, rot: [rot[0], rot[1]] };
+            let pose = Pose { pos, heading: rot[2].rem_euclid(std::f32::consts::TAU), vel, flags: 0, rot: [rot[0], rot[1]], drive: g.pedals(m.car) };
             m.sent = Some((pose, now));
             out.push(Outgoing::MoveOf { net, pose });
         }
@@ -709,7 +833,11 @@ pub struct Body {
 pub struct Push {
     pub place: Option<[f32; 3]>,
     pub rot: Option<[f32; 3]>,
+    /// How fast it turns, in place of its angles.
+    pub spin: Option<f32>,
     pub velocity: Option<[f32; 3]>,
+    /// It sleeps: rolled forward this fast.
+    pub wake: Option<f32>,
 }
 
 /// Farther off than this: put there.
@@ -725,22 +853,58 @@ const CARRY_M: (f32, f32) = (30.0, 25.0);
 /// Angles this far off are written; a copy on its wheels keeps its own lean unless it differs more.
 const ANGLE: f32 = 2.0 * std::f32::consts::PI / 180.0;
 const LEAN: (f32, f32) = (0.07, 0.12);
+/// On its wheels and faster than this, it is turned by its spin while it points no farther off than
+/// this: for the player in it, and for the others.
+const TURNS_MPS: f32 = 1.0;
+const TURNS: (f32, f32) = (0.5, 0.2);
+/// What it points off by is made up for this fast (1/s), at most by this much, and the most in all.
+const TURN_PULL: f32 = 4.0;
+const TURN_PULL_MOST: f32 = 1.5;
+const TURN_MOST: (f32, f32) = (2.5, 4.0);
+/// Its driver's turn is measured over no less than this.
+const TURN_OVER_MS: u64 = 50;
+/// The angles as seen from inside: the part made up for in a second.
+const INSIDE: f32 = 15.0;
+/// A speed lost between two frames is a knock from here on; one upward is not let throw it.
+const KNOCK_MPS: f32 = 3.0;
+const HOP_MPS: f32 = 1.5;
+/// Told to go, it stands: rolled forward after so many frames, and again.
+const ASLEEP: u32 = 4;
+const WAKE_EVERY_MS: u64 = 250;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Wheels {
     rests: bool,
     carried: bool,
     settled: bool,
+    at: Option<u64>,
+    /// From 0, where its driver is now, to 1, where they were a moment ago: smooth, for the player
+    /// in it.
+    inside: f32,
+    /// Its driver's heading, when, and how fast it turned.
+    turned: Option<(f32, u64, f32)>,
+    wrote: Option<[f32; 3]>,
+    asleep: u32,
+    woken_at: Option<u64>,
+    /// Its driver's speed.
+    pub speed: f32,
+    pub knocks: u32,
 }
 
 impl Wheels {
     /// `pose`: a moment ago, smooth; `ahead`: now. `from_me`: metres to the player.
-    pub fn step(&mut self, own: &Body, pose: &Pose, ahead: &Pose, from_me: f32, aboard: bool) -> Push {
+    pub fn step(&mut self, now: u64, own: &Body, pose: &Pose, ahead: &Pose, from_me: f32, aboard: bool) -> Push {
+        let dt = self.at.map_or(0.016, |t| now.saturating_sub(t).clamp(1, 100) as f32 / 1000.0);
+        self.at = Some(now);
         self.carried = !aboard && from_me > if self.carried { CARRY_M.1 } else { CARRY_M.0 };
-        let to = if self.carried { pose } else { ahead };
+        self.inside = (self.inside + if aboard { dt } else { -dt }).clamp(0.0, 1.0);
+        let to = &if self.carried { *pose } else { between(ahead, pose, self.inside) };
+        let rate = self.rate(now, pose.heading);
+        let wrote = self.wrote.take();
         let d = [to.pos[0] - own.pos[0], to.pos[1] - own.pos[1], to.pos[2] - own.pos[2]];
         let flat = d[0].hypot(d[1]);
         let speed = to.vel.iter().map(|v| v * v).sum::<f32>().sqrt();
+        self.speed = speed;
         let bound = if self.rests { REST.1 } else { REST.0 };
         self.rests = self.settled && speed < bound && flat < bound && d[2].abs() < 1.2;
         let off = |a: f32, b: f32| turn(a, b).abs();
@@ -751,7 +915,7 @@ impl Wheels {
         }
         if !self.settled || flat > SNAP_M || d[2].abs() > SNAP_UP_M || self.carried {
             self.settled = true;
-            return Push { place: Some(to.pos), rot: Some(angles(to)), velocity: Some(to.vel) };
+            return Push { place: Some(to.pos), rot: Some(angles(to)), velocity: Some(to.vel), ..Push::default() };
         }
 
         let k = PULL * (PULL_MPS / (flat * PULL).max(PULL_MPS));
@@ -761,19 +925,86 @@ impl Wheels {
             v[2] = to.vel[2] + (d[2] * PULL).clamp(-6.0, 6.0);
         } else if d[2] > 0.15 {
             v[2] += d[2].min(1.0);
+        } else if d[2] < -0.06 && own.vel[2] > to.vel[2] + HOP_MPS {
+            // Something here threw it up: its driver's stays on the road.
+            v[2] = to.vel[2];
         }
+        self.wrote = Some(v);
+        // One that sleeps reads as still: that is no knock.
+        let lost = |w: [f32; 3]| (w[0] - own.vel[0]).hypot(w[1] - own.vel[1]) > KNOCK_MPS && own.vel[0].hypot(own.vel[1]) > REST.0;
+        self.knocks += wrote.is_some_and(lost) as u32;
 
         let leans = off(own.rot[0], to.rot[0]) > LEAN.0 || off(own.rot[1], to.rot[1]) > LEAN.1 || !own.on_wheels;
         let tilt = if leans { to.rot } else { [own.rot[0], own.rot[1]] };
         let wrong = off(own.rot[2], to.heading).max(off(own.rot[0], tilt[0])).max(off(own.rot[1], tilt[1]));
-        let rot = if aboard {
+        let most = if aboard { TURNS.0 } else { TURNS.1 };
+        let away = turn(own.rot[2], to.heading);
+        let rolls = own.on_wheels && !leans && to.vel[0].hypot(to.vel[1]) > TURNS_MPS && away.abs() < most;
+        let spin = rolls.then(|| {
+            let most = if aboard { TURN_MOST.0 } else { TURN_MOST.1 };
+            (rate + (away * TURN_PULL).clamp(-TURN_PULL_MOST, TURN_PULL_MOST)).clamp(-most, most)
+        });
+        let rot = if rolls {
+            None
+        } else if aboard {
             // From inside every step shows: a part of the way each frame.
-            let part = |a: f32, b: f32| a + turn(a, b) * 0.25;
+            let near = 1.0 - (-INSIDE * dt).exp();
+            let part = |a: f32, b: f32| a + turn(a, b) * near;
             (wrong > 0.15 * ANGLE).then(|| [part(own.rot[0], tilt[0]), part(own.rot[1], tilt[1]), part(own.rot[2], to.heading)])
         } else {
             (wrong > ANGLE).then_some([tilt[0], tilt[1], to.heading])
         };
-        Push { place: None, rot, velocity: Some(v) }
+        Push { place: None, rot, spin, velocity: Some(v), wake: self.wake(now, own, to, wrote) }
+    }
+
+    /// How fast its driver turns (rad/s), eased.
+    fn rate(&mut self, now: u64, heading: f32) -> f32 {
+        let (last, at, rate) = *self.turned.get_or_insert((heading, now, 0.0));
+        let ms = now.saturating_sub(at);
+        if ms < TURN_OVER_MS {
+            return rate;
+        }
+        // After a while without a look there is nothing to measure.
+        let seen = if ms > 500 { 0.0 } else { turn(last, heading) * 1000.0 / ms as f32 };
+        let rate = rate + (seen - rate) * 0.5;
+        self.turned = Some((heading, now, rate));
+        rate
+    }
+
+    /// A body that came to rest hears neither its speed nor its pedals. Only the way it points.
+    fn wake(&mut self, now: u64, own: &Body, to: &Pose, wrote: Option<[f32; 3]>) -> Option<f32> {
+        let ahead = to.vel[1] * own.rot[2].cos() - to.vel[0] * own.rot[2].sin();
+        let still = own.vel[0].hypot(own.vel[1]) < REST.0 && wrote.is_some_and(|w| w[0].hypot(w[1]) > REST.1);
+        self.asleep = if own.on_wheels && still { self.asleep + 1 } else { 0 };
+        let due = self.woken_at.is_none_or(|t| now.saturating_sub(t) >= WAKE_EVERY_MS);
+        let go = self.asleep >= ASLEEP && due && ahead > REST.1 && ahead > 0.7 * to.vel[0].hypot(to.vel[1]);
+        go.then(|| {
+            self.woken_at = Some(now);
+            ahead
+        })
+    }
+
+    /// The driver's feet, on a copy: one that stands where it should is held there, or it would roll
+    /// down a slope, or off with what is left of the throttle.
+    fn feet(&self, d: Drive) -> Drive {
+        let held = d.hand || d.brake > Drive::BRAKE / 2;
+        if self.rests { Drive { hand: true, gas: if held { d.gas } else { 0 }, ..d } } else { d }
+    }
+}
+
+/// From one pose of a vehicle to another.
+fn between(a: &Pose, b: &Pose, f: f32) -> Pose {
+    if f <= 0.0 {
+        return *a;
+    }
+    let mix = |a: f32, b: f32| a + (b - a) * f;
+    let way = |a: f32, b: f32| a + turn(a, b) * f;
+    Pose {
+        pos: [0, 1, 2].map(|k| mix(a.pos[k], b.pos[k])),
+        vel: [0, 1, 2].map(|k| mix(a.vel[k], b.vel[k])),
+        heading: way(a.heading, b.heading),
+        rot: [way(a.rot[0], b.rot[0]), way(a.rot[1], b.rot[1])],
+        ..*b
     }
 }
 
@@ -1009,7 +1240,7 @@ mod tests {
             let t = i as f32 * dt;
             let v = if t < 8.0 { 20.0 } else { 0.0 };
             let p = pose(t.min(8.0) * 20.0, v);
-            let a = w.step(&own, &p, &p, 10.0, false);
+            let a = w.step((t * 1000.0) as u64, &own, &p, &p, 10.0, false);
             places += a.place.is_some() as u32;
             own.pos = a.place.unwrap_or(own.pos);
             own.vel = a.velocity.unwrap_or(own.vel);
@@ -1025,8 +1256,8 @@ mod tests {
         assert_eq!(places, 1, "put there once, then driven");
         assert!(w.rests);
         // Far from the player it is placed; far off its pose too.
-        assert!(w.step(&own, &pose(170.0, 9.0), &pose(170.0, 9.0), 60.0, false).place.is_some());
-        assert!(w.step(&own, &pose(300.0, 9.0), &pose(300.0, 9.0), 10.0, false).place.is_some());
+        assert!(w.step(13_000, &own, &pose(170.0, 9.0), &pose(170.0, 9.0), 60.0, false).place.is_some());
+        assert!(w.step(13_016, &own, &pose(300.0, 9.0), &pose(300.0, 9.0), 10.0, false).place.is_some());
     }
 
     #[test]
@@ -1034,13 +1265,201 @@ mod tests {
         let mut w = Wheels { settled: true, ..Wheels::default() };
         let own = Body { pos: [0.0, 0.0, 10.0], rot: [0.01, 0.02, 0.0], on_wheels: true, ..Body::default() };
         let mut p = pose(0.0, 10.0);
-        assert_eq!(w.step(&own, &p, &p, 5.0, false).rot, None);
+        assert_eq!(w.step(0, &own, &p, &p, 5.0, false).rot, None);
         p.heading = 0.3;
-        assert_eq!(w.step(&own, &p, &p, 5.0, false).rot, Some([0.01, 0.02, 0.3]));
+        assert_eq!(w.step(16, &own, &p, &p, 5.0, false).rot, Some([0.01, 0.02, 0.3]));
         p.rot = [0.4, 0.0];
-        assert_eq!(w.step(&own, &p, &p, 5.0, false).rot, Some([0.4, 0.0, 0.3]));
+        assert_eq!(w.step(32, &own, &p, &p, 5.0, false).rot, Some([0.4, 0.0, 0.3]));
         // From inside, bit by bit.
-        let r = w.step(&own, &p, &p, 0.0, true).rot.unwrap();
+        let r = w.step(48, &own, &p, &p, 0.0, true).rot.unwrap();
         assert!(r[2] > 0.05 && r[2] < 0.1, "{r:?}");
+    }
+
+    #[test]
+    fn on_its_wheels_it_turns_by_its_spin_as_its_driver_does() {
+        let mut w = Wheels { settled: true, ..Wheels::default() };
+        let mut own = Body { pos: [0.0, 0.0, 10.0], on_wheels: true, ..Body::default() };
+        // A steady bend at half a radian a second.
+        for i in 0..200u64 {
+            let mut p = pose(0.0, 10.0);
+            p.heading = i as f32 * 0.016 * 0.5;
+            own.vel = [10.0, 0.0, 0.0];
+            let a = w.step(i * 16, &own, &p, &p, 0.0, true);
+            assert_eq!(a.rot, None, "never written");
+            own.rot[2] += a.spin.unwrap() * 0.016;
+            if i > 60 {
+                assert!((own.rot[2] - p.heading).abs() < 0.03, "{i}: {} for {}", own.rot[2], p.heading);
+            }
+        }
+        // In the air, or standing: its angles are written as before.
+        own.on_wheels = false;
+        let far = Pose { heading: own.rot[2] + 0.1, ..pose(0.0, 10.0) };
+        let a = w.step(3216, &own, &far, &far, 9.0, false);
+        assert!(a.spin.is_none() && a.rot.is_some());
+    }
+
+    #[test]
+    fn from_inside_it_goes_over_to_the_smooth_line_little_by_little() {
+        let mut w = Wheels { settled: true, ..Wheels::default() };
+        let (was, now) = (pose(8.0, 20.0), pose(10.0, 20.0));
+        let mut own = Body { pos: [10.0, 0.0, 10.0], vel: [20.0, 0.0, 0.0], on_wheels: true, ..Body::default() };
+        let first = w.step(0, &own, &was, &now, 0.0, true).velocity.unwrap();
+        assert!(first[0] > 19.0, "no jerk when getting in: {first:?}");
+        for i in 1..100 {
+            w.step(i * 16, &own, &was, &now, 0.0, true);
+        }
+        own.pos[0] = 8.0;
+        assert_eq!(w.step(1600, &own, &was, &now, 0.0, true).velocity, Some([20.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn a_knock_of_this_game_changes_nothing() {
+        let mut w = Wheels { settled: true, ..Wheels::default() };
+        let p = pose(0.0, 20.0);
+        let mut own = Body { pos: [0.0, 0.0, 10.0], vel: [20.0, 0.0, 0.0], on_wheels: true, ..Body::default() };
+        w.step(0, &own, &p, &p, 0.0, true);
+        w.step(16, &own, &p, &p, 0.0, true);
+        assert_eq!(w.knocks, 0);
+        // Into something, and up over it.
+        own = Body { pos: [0.0, 0.0, 10.2], vel: [6.0, 4.0, 5.0], ..own };
+        let v = w.step(32, &own, &p, &p, 0.0, true).velocity.unwrap();
+        assert_eq!((v, w.knocks), ([20.0, 0.0, 0.0], 1));
+    }
+
+    #[test]
+    fn one_that_sleeps_is_rolled_forward() {
+        let mut w = Wheels { settled: true, ..Wheels::default() };
+        // Pointing along x, as it goes.
+        let nose = -std::f32::consts::FRAC_PI_2;
+        let own = Body { pos: [0.0, 0.0, 10.0], rot: [0.0, 0.0, nose], on_wheels: true, ..Body::default() };
+        let go = Pose { heading: nose, ..pose(1.0, 8.0) };
+        let woken: Vec<f32> = (0..32).filter_map(|i| w.step(i * 16, &own, &go, &go, 9.0, false).wake).collect();
+        assert_eq!(woken.len(), 2, "again after a while: {woken:?}");
+        assert!((woken[0] - 8.0).abs() < 0.01);
+        // Backing up: not that way.
+        let back = pose(-1.0, -8.0);
+        let back = Pose { heading: nose, ..back };
+        assert!((40..80).all(|i| w.step(i * 16, &own, &back, &back, 9.0, false).wake.is_none()));
+    }
+
+    #[test]
+    fn a_copy_is_driven_with_its_drivers_pedals_until_it_is_mine() {
+        let (mut g, mut c) = world();
+        let gas = Drive { steer: 40, gas: 127, ..Drive::default() };
+        let goes = |v: f32| Some(Pose { drive: Some(gas), ..pose(5.0, v) });
+        let car = CarInfo { pose: goes(10.0), ahead: goes(10.0), ..info(9, 5.0) };
+        let mut view = View { session: 1, cars: vec![car], riders: vec![(3, 9, -1)], driven: [9].into(), ..View::default() };
+        step(&mut c, &mut g, 0, &view);
+        step(&mut c, &mut g, 16, &view);
+        assert!(g.pressed.is_empty(), "not while it is made");
+        for t in (1800..2400).step_by(16) {
+            step(&mut c, &mut g, t, &view);
+        }
+        let car = c.handle(9).unwrap();
+        assert_eq!(g.pressed[&car], gas);
+        assert!(g.whole.contains(&car), "and nothing here breaks it");
+        // It stands: held where it is, whatever is left of the throttle.
+        (view.cars[0].pose, view.cars[0].ahead) = (goes(0.0), goes(0.0));
+        for t in (2400..2500).step_by(16) {
+            step(&mut c, &mut g, t, &view);
+        }
+        assert_eq!(g.pressed[&car], Drive { gas: 0, hand: true, ..gas });
+        // The player at its wheel, before the server says it is theirs.
+        view.riders.clear();
+        g.seated.insert(ME, (car, -1));
+        step(&mut c, &mut g, 2600, &view);
+        assert!(g.pressed.is_empty());
+        view.cars.clear();
+        view.owned.insert(9);
+        g.pedals.insert(car, gas);
+        let out = step(&mut c, &mut g, 2616, &view);
+        assert!(!g.whole.contains(&car), "it breaks like any other of the player's");
+        let sent = out.iter().find_map(|o| match o {
+            Outgoing::MoveOf { net: 9, pose } => Some(pose.drive),
+            _ => None,
+        });
+        assert_eq!(sent, Some(Some(gas)), "and its pedals are told");
+        // Let go of by the others: nobody's.
+        g.seated.clear();
+        view.owned.clear();
+        view.cars.push(CarInfo { ahead: goes(10.0), pose: goes(10.0), ..info(9, 5.0) });
+        view.driven.clear();
+        step(&mut c, &mut g, 2632, &view);
+        assert!(g.whole.contains(&car));
+        view.cars.clear();
+        g.seated.insert(ME, (car, 0));
+        step(&mut c, &mut g, 2648, &view);
+        assert!(g.let_go.contains(&car) && !g.whole.contains(&car) && g.pressed.is_empty());
+    }
+
+    #[test]
+    fn one_of_the_street_costs_nothing_while_it_stands_or_is_far() {
+        let (mut g, mut c) = world();
+        let to = |x: f32, v: f32| Some(Pose { drive: Some(Drive { gas: 90, ..Drive::default() }), ..pose(x, v) });
+        let at = |x, v| View { session: 1, cars: vec![CarInfo { pose: to(x, v), ahead: to(x, v), ..info(9, x) }], driven: [9].into(), ..View::default() };
+        let mut now = 0;
+        let mut run = |c: &mut Cars, g: &mut FakeGame, view: &View| {
+            for _ in 0..120 {
+                now += 16;
+                step(c, g, now, view);
+            }
+        };
+        run(&mut c, &mut g, &at(5.0, 10.0));
+        let car = c.handle(9).unwrap();
+        assert!(g.pressed.contains_key(&car), "it rolls");
+        run(&mut c, &mut g, &at(5.0, 0.0));
+        assert!(!g.pressed.contains_key(&car), "it stands");
+        run(&mut c, &mut g, &at(5.0, 10.0));
+        assert!(g.pressed.contains_key(&car));
+        run(&mut c, &mut g, &at(80.0, 10.0));
+        assert!(!g.pressed.contains_key(&car), "it is placed");
+    }
+
+    #[test]
+    fn without_the_spin_its_heading_is_written() {
+        let (mut g, mut c) = world();
+        g.no_spin = true;
+        let to = Some(Pose { heading: 0.1, ..pose(5.0, 10.0) });
+        let view = View { session: 1, cars: vec![CarInfo { pose: to, ahead: to, ..info(9, 5.0) }], ..View::default() };
+        for t in (0..2200).step_by(16) {
+            step(&mut c, &mut g, t, &view);
+        }
+        let car = c.handle(9).unwrap();
+        g.rotations.insert(car, [0.0; 3]);
+        step(&mut c, &mut g, 2216, &view);
+        assert!(g.spins.contains_key(&car) && g.rotations[&car][2] == 0.1);
+    }
+
+    #[test]
+    fn whoever_is_thrown_out_here_only_goes_back_in() {
+        let (mut g, mut c) = world();
+        let to = Some(pose(2.0, 12.0));
+        let view = View { session: 1, cars: vec![CarInfo { pose: to, ahead: to, ..info(9, 2.0) }], riders: vec![(3, 9, -1)], driven: [9].into(), ..View::default() };
+        for t in (0..1900).step_by(16) {
+            step(&mut c, &mut g, t, &view);
+        }
+        let car = c.handle(9).unwrap();
+        g.seated.insert(ME, (car, 0));
+        step(&mut c, &mut g, 2000, &view);
+        step(&mut c, &mut g, 2016, &view);
+        assert!(g.seated_fast.contains(&ME));
+        g.seated.clear();
+        g.gait.ragdoll = true;
+        assert!(step(&mut c, &mut g, 2032, &view).is_empty(), "the others are not told");
+        step(&mut c, &mut g, 2048, &view);
+        assert!(g.seated.is_empty() && g.seated_fast.contains(&ME), "not while falling, and unhurt");
+        g.gait.ragdoll = false;
+        step(&mut c, &mut g, 2064, &view);
+        assert_eq!(g.seated[&ME], (car, 0));
+        step(&mut c, &mut g, 2080, &view);
+        // Its driver's game blew it up: whoever is in it goes with it.
+        let mut wreck = view.clone();
+        wreck.cars[0].condition = Some(Condition { flags: C_WRECK, body: 0, ..Condition::default() });
+        step(&mut c, &mut g, 2096, &wreck);
+        assert!(g.changed.iter().any(|w| matches!(w, Change::Blow { .. })) && !g.seated_fast.contains(&ME));
+        g.seated.clear();
+        step(&mut c, &mut g, 2112, &wreck);
+        step(&mut c, &mut g, 2128, &wreck);
+        assert!(g.seated.is_empty(), "not back into a wreck");
     }
 }

@@ -5,7 +5,7 @@
 //! Argument cells: a `Vector3` is two cells (`x | y << 32`, then `z`), an entity handle is 128
 //! bits (two cells), a model key is one 64-bit cell, a bool or an int one cell, a float its bits.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::atlas::Spot;
 use crate::bag::{Bag, Pockets};
@@ -18,13 +18,14 @@ use crate::engine::{OBJECT_TASK_TYPE, PED_TASK_TYPE, PedTask, Title, VEHICLE_TAS
 use crate::faces::{BASE_STATE, Cast, Faces, Tailor};
 use crate::manner::{Manners, NO_MOOD, Now};
 use crate::menu;
+use crate::pedals::{Pedals, Running};
 use crate::pose::title::Bodies;
 use crate::shape::Shapes;
 use crate::shops::PlaceFacts;
 use crate::solo::Solo;
 use crate::walk::Go;
 use crate::wallet::Wallet;
-use seventh_proto::Look;
+use seventh_proto::{Drive, Look};
 use seventh_proto::look::FIGURES;
 
 /// A 128-bit entity handle, as the script commands pass it.
@@ -289,6 +290,10 @@ pub mod id {
     /// `(v from, v to, i damage, b, h weapon, ped whose, b, f -1, b)`
     pub const SHOOT_SINGLE_BULLET_BETWEEN_COORDS: Id = id(0x389F_90D3_7989_AB34, "SHOOT_SINGLE_BULLET_BETWEEN_COORDS", 12);
     /// `(ped, i ms, b)`
+    /// `(ped, vehicle, f m/s, i how, 0)`: drives about like anyone.
+    pub const TASK_VEHICLE_DRIVE_WANDER: Id = id(0x62CC_82FF_B7FE_BD6A, "TASK_VEHICLE_DRIVE_WANDER", 7);
+    /// `(ped, f, i)`: walks about.
+    pub const TASK_WANDER_STANDARD: Id = id(0xD8B0_95E4_4463_1F88, "TASK_WANDER_STANDARD", 4);
     pub const TASK_KNOCKED_OUT: Id = id(0xF5B6_A5D7_06FB_D80F, "TASK_KNOCKED_OUT", 4);
     /// `(ped, i ms)`
     pub const TASK_KNOCKED_OUT_SET_DURATION: Id = id(0x1E90_8484_004A_DF5C, "_TASK_KNOCKED_OUT_SET_DURATION", 3);
@@ -417,6 +422,22 @@ pub mod id {
     /// `(vehicle, b on)`
     pub const SET_VEHICLE_HAZARD_LIGHTS: Id = id(0x8863_8E3B_8C68_73BA, "SET_VEHICLE_HAZARD_LIGHTS", 3);
     pub const SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE: Id = id(0xE4B8_83B7_859A_CA96, "SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE", 3);
+    /// `(entity, i which, b)`: 2 fire, 4 explosions, 8 collisions, 16 blows
+    pub const SET_ENTITY_PROOFS: Id = id(0x9076_F447_0511_F663, "SET_ENTITY_PROOFS", 4);
+    /// `(entity, entity, b)`: false holds until true, which ends once they are apart
+    pub const SET_ENTITY_NO_COLLISION_ENTITY: Id = id(0x7DDC_3C72_1FC8_40F9, "SET_ENTITY_NO_COLLISION_ENTITY", 5);
+    /// `(entity, v)`: world axes, rad/s
+    pub const SET_ENTITY_ANGULAR_VELOCITY: Id = id(0x6C02_4422_F1CA_C1EA, "SET_ENTITY_ANGULAR_VELOCITY", 4);
+    pub const GET_ENTITY_ANGULAR_VELOCITY: Id = id(0x9749_C5EA_51F1_FB46, "GET_ENTITY_ANGULAR_VELOCITY", 2);
+    /// `(vehicle, f m/s, b false)`: wakes one whose body sleeps
+    pub const SET_VEHICLE_FORWARD_SPEED: Id = id(0x60ED_0918_0606_D50B, "SET_VEHICLE_FORWARD_SPEED", 4);
+    // `(vehicle, b)`, see `crate::shield`.
+    pub const SET_VEHICLE_CAN_BREAK: Id = id(0x4B9B_99EE_3A12_62A6, "SET_VEHICLE_CAN_BREAK", 3);
+    pub const SET_VEHICLE_WHEELS_CAN_BREAK: Id = id(0xFD8A_0488_7C6E_C83B, "SET_VEHICLE_WHEELS_CAN_BREAK", 3);
+    pub const SET_VEHICLE_CAN_BE_VISIBLY_DAMAGED: Id = id(0x17EE_ABE3_B407_ECE5, "SET_VEHICLE_CAN_BE_VISIBLY_DAMAGED", 3);
+    pub const SET_VEHICLE_STRONG: Id = id(0x3607_7FC2_54CE_AAEA, "SET_VEHICLE_STRONG", 3);
+    pub const SET_DISABLE_VEHICLE_ENGINE_FIRES: Id = id(0xD4F9_46A1_2EB9_11A0, "SET_DISABLE_VEHICLE_ENGINE_FIRES", 3);
+    pub const SET_DISABLE_VEHICLE_PETROL_TANK_DAMAGE: Id = id(0x5DFF_E3EB_A86A_0418, "SET_DISABLE_VEHICLE_PETROL_TANK_DAMAGE", 3);
 }
 
 /// The weapon of someone who holds none.
@@ -440,7 +461,7 @@ pub struct Ways {
 const PHONE_ACTION: u32 = 0x4CF8_71D0;
 
 /// Every command, for the check at install.
-pub const ALL: [Id; 208] = [
+pub const ALL: [Id; 221] = [
     id::CREATE_OBJECT,
     id::DELETE_OBJECT,
     id::GET_MODEL_DIMENSIONS,
@@ -465,6 +486,17 @@ pub const ALL: [Id; 208] = [
     id::GET_VEHICLE_PED_IS_ENTERING,
     id::GET_SEAT_PED_IS_TRYING_TO_ENTER,
     id::SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE,
+    id::SET_ENTITY_PROOFS,
+    id::SET_ENTITY_NO_COLLISION_ENTITY,
+    id::SET_ENTITY_ANGULAR_VELOCITY,
+    id::GET_ENTITY_ANGULAR_VELOCITY,
+    id::SET_VEHICLE_FORWARD_SPEED,
+    id::SET_VEHICLE_CAN_BREAK,
+    id::SET_VEHICLE_WHEELS_CAN_BREAK,
+    id::SET_VEHICLE_CAN_BE_VISIBLY_DAMAGED,
+    id::SET_VEHICLE_STRONG,
+    id::SET_DISABLE_VEHICLE_ENGINE_FIRES,
+    id::SET_DISABLE_VEHICLE_PETROL_TANK_DAMAGE,
     id::IS_PED_GETTING_INTO_A_VEHICLE,
     id::IS_PED_SITTING_IN_ANY_VEHICLE,
     id::IS_PED_JACKING,
@@ -573,6 +605,8 @@ pub const ALL: [Id; 208] = [
     id::SET_PED_CAN_RAGDOLL,
     id::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT,
     id::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS,
+    id::TASK_VEHICLE_DRIVE_WANDER,
+    id::TASK_WANDER_STANDARD,
     id::SET_ENTITY_AS_MISSION_ENTITY,
     id::SET_ENTITY_VISIBLE,
     id::SET_ENTITY_ALPHA,
@@ -788,6 +822,20 @@ pub trait Game {
     /// The lights in the game's hands again, the horn and the rest let go: the player's own now.
     fn free_lights(&mut self, vehicle: Entity);
     fn on_wheels(&mut self, vehicle: Entity) -> bool;
+    /// What a vehicle is driven with ([`crate::pedals`]); `None`: it cannot be read.
+    fn pedals(&mut self, vehicle: Entity) -> Option<Drive>;
+    /// Drives a copy with these for this frame, whoever sits at its wheel; `None`: lets go of it.
+    fn press(&mut self, vehicle: Entity, drive: Option<Drive>);
+    /// What it runs with, for the log.
+    fn running(&mut self, vehicle: Entity) -> Option<Running>;
+    /// Turns it about its upright axis this fast (rad/s, left is more); false: it cannot be done.
+    fn spin(&mut self, vehicle: Entity, turn: f32) -> bool;
+    /// Rolls it forward (m/s): one that fell asleep does not hear its speed.
+    fn wake(&mut self, vehicle: Entity, speed: f32);
+    /// Two vehicles go through each other, or are solid again.
+    fn pass_through(&mut self, a: Entity, b: Entity, on: bool);
+    /// No collision hurts the ped or throws it out.
+    fn keep_seated(&mut self, ped: Entity, on: bool);
     /// The vehicle the ped sits in.
     fn vehicle_of(&mut self, ped: Entity) -> Option<Entity>;
     fn in_seat(&mut self, vehicle: Entity, seat: i32) -> Option<Entity>;
@@ -954,6 +1002,9 @@ pub trait Game {
     /// Invincible, no ragdoll, no reactions, a mission entity, visible.
     fn make_passive(&mut self, ped: Entity);
     fn delete_ped(&mut self, ped: Entity);
+    /// A copy is one of the game's own people from now on: drives on (`drives`: the vehicle, m/s),
+    /// sits on or walks on.
+    fn make_real(&mut self, ped: Entity, seated: bool, drives: Option<(Entity, f32)>);
     /// The ped's skeleton ([`crate::pose::title`]).
     fn skeleton(&mut self, _ped: Entity) -> Option<usize> {
         None
@@ -1086,6 +1137,9 @@ pub struct GameNatives {
     crowd: Crowd,
     faces: Faces,
     bodies: Bodies,
+    pedals: Pedals,
+    /// The copies nothing here breaks ([`crate::shield`]).
+    whole: HashSet<Entity>,
     /// Commands that are not bound, logged once each.
     warned: HashMap<u64, ()>,
     camera: Option<Camera>,
@@ -1107,7 +1161,8 @@ impl GameNatives {
         bodies: Bodies,
         camera: Option<Camera>,
     ) -> Self {
-        GameNatives { n, title, clothes, wallet, pockets, tailor, shapes, manners, solo, crowd, faces: Faces::default(), bodies, warned: HashMap::new(), camera }
+        let pedals = Pedals::at(title.base());
+        GameNatives { n, pedals, whole: HashSet::new(), title, clothes, wallet, pockets, tailor, shapes, manners, solo, crowd, faces: Faces::default(), bodies, warned: HashMap::new(), camera }
     }
 
     pub fn faults_spent(&self) -> bool {
@@ -1134,6 +1189,15 @@ impl GameNatives {
 
     fn bool(&mut self, i: &Id, args: &[u64]) -> Option<bool> {
         self.call(i, args).map(|r| r[0] & 0xFF != 0)
+    }
+
+    /// A copy of someone's vehicle is kept whole, or is like any other again.
+    fn keep_whole(&mut self, v: Entity, on: bool) {
+        if if on { self.whole.insert(v) } else { self.whole.remove(&v) } {
+            for (order, rest) in crate::shield::orders(on) {
+                let _ = self.call(order, &e2(v, &rest));
+            }
+        }
     }
 
     fn entity_of(r: [u64; 4]) -> Option<Entity> {
@@ -1273,6 +1337,10 @@ impl Game for GameNatives {
     fn keep_vehicle(&mut self, vehicle: Entity, copy: bool) {
         let _ = self.call(&id::SET_ENTITY_AS_MISSION_ENTITY, &e2(vehicle, &[1, 1]));
         let _ = self.call(&id::SET_ENTITY_INVINCIBLE, &e2(vehicle, &[copy as u64]));
+        self.keep_whole(vehicle, copy);
+        if !copy {
+            self.pedals.release(vehicle);
+        }
         let _ = self.call(&id::SET_ENTITY_VISIBLE, &e2(vehicle, &[1]));
     }
 
@@ -1315,6 +1383,8 @@ impl Game for GameNatives {
     }
 
     fn delete_vehicle(&mut self, vehicle: Entity) {
+        self.whole.remove(&vehicle);
+        self.pedals.forget(vehicle);
         if !self.entity_exists(vehicle) {
             return;
         }
@@ -1324,6 +1394,8 @@ impl Game for GameNatives {
     }
 
     fn let_go(&mut self, e: Entity) {
+        self.keep_whole(e, false);
+        self.pedals.release(e);
         let _ = self.call(&id::SET_ENTITY_INVINCIBLE, &e2(e, &[0]));
         let mut handle = e;
         let _ = self.call(&id::SET_ENTITY_AS_NO_LONGER_NEEDED, &[handle.as_mut_ptr() as u64]);
@@ -1397,6 +1469,11 @@ impl Game for GameNatives {
         let steps = |x: u8, of: u8| f32_cell(x as f32 / of as f32);
         // The game breaks nothing on what cannot be hurt, and a copy cannot.
         let frail = matches!(what, Change::Tyre(_) | Change::Window { glass: true, .. } | Change::Blow { .. });
+        // Nor off one that cannot break or burn.
+        let shielded = frail || matches!(what, Change::DoorOff { .. } | Change::Fire(true));
+        if shielded {
+            self.keep_whole(v, false);
+        }
         if frail {
             let _ = self.call(&id::SET_ENTITY_INVINCIBLE, &e2(v, &[0]));
         }
@@ -1441,6 +1518,13 @@ impl Game for GameNatives {
         if frail && !matches!(what, Change::Blow { .. }) {
             let _ = self.call(&id::SET_ENTITY_INVINCIBLE, &e2(v, &[1]));
         }
+        // A wreck is let burn; whole again, it is kept so.
+        if shielded && !matches!(what, Change::Blow { .. }) || what == Change::Repair {
+            self.keep_whole(v, true);
+        }
+        if what == Change::Repair {
+            let _ = self.call(&id::SET_ENTITY_INVINCIBLE, &e2(v, &[1]));
+        }
     }
 
     fn free_lights(&mut self, v: Entity) {
@@ -1452,6 +1536,41 @@ impl Game for GameNatives {
 
     fn on_wheels(&mut self, vehicle: Entity) -> bool {
         self.bool(&id::IS_VEHICLE_ON_ALL_WHEELS, &vehicle).unwrap_or(true)
+    }
+
+    fn pedals(&mut self, vehicle: Entity) -> Option<Drive> {
+        self.pedals.read(vehicle)
+    }
+
+    fn press(&mut self, vehicle: Entity, drive: Option<Drive>) {
+        self.pedals.press(vehicle, drive);
+    }
+
+    fn running(&mut self, vehicle: Entity) -> Option<Running> {
+        self.pedals.running(vehicle)
+    }
+
+    fn spin(&mut self, vehicle: Entity, turn: f32) -> bool {
+        // How it pitches and rolls is its springs', eased: read a frame old, given back whole it grows.
+        let Some(own) = self.call(&id::GET_ENTITY_ANGULAR_VELOCITY, &vehicle).map(|r| vector_from(&r)) else { return false };
+        let ease = |v: f32| if v.is_finite() { v * 0.8 } else { 0.0 };
+        let v = vector_cells([ease(own[0]), ease(own[1]), turn]);
+        self.call(&id::SET_ENTITY_ANGULAR_VELOCITY, &e2(vehicle, &v)).is_some()
+    }
+
+    fn wake(&mut self, vehicle: Entity, speed: f32) {
+        let _ = self.call(&id::SET_VEHICLE_FORWARD_SPEED, &e2(vehicle, &[f32_cell(speed), 0]));
+    }
+
+    fn pass_through(&mut self, a: Entity, b: Entity, on: bool) {
+        for (a, b) in [(a, b), (b, a)] {
+            let _ = self.call(&id::SET_ENTITY_NO_COLLISION_ENTITY, &e2(a, &[b[0], b[1], !on as u64]));
+        }
+    }
+
+    fn keep_seated(&mut self, ped: Entity, on: bool) {
+        let _ = self.call(&id::SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE, &e2(ped, &[on as u64]));
+        let _ = self.call(&id::SET_ENTITY_PROOFS, &e2(ped, &[on as u64 * crate::shield::COLLISION, 0]));
     }
 
     fn vehicle_of(&mut self, ped: Entity) -> Option<Entity> {
@@ -2044,6 +2163,19 @@ impl Game for GameNatives {
         let _ = self.call(&id::SET_ENTITY_ALPHA, &e2(ped, &[255, 0]));
     }
 
+    fn make_real(&mut self, ped: Entity, seated: bool, drives: Option<(Entity, f32)>) {
+        let _ = self.call(&id::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, &e2(ped, &[0]));
+        let _ = self.call(&id::SET_PED_CAN_RAGDOLL, &e2(ped, &[1]));
+        let _ = self.call(&id::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT, &e2(ped, &[1]));
+        if let Some((car, speed)) = drives {
+            // The driving style is the one the game's scripts use for ordinary traffic.
+            let _ = self.call(&id::TASK_VEHICLE_DRIVE_WANDER, &e2(ped, &[car[0], car[1], f32_cell(speed), 786_603, 0]));
+        } else if !seated {
+            let _ = self.call(&id::TASK_WANDER_STANDARD, &e2(ped, &[f32_cell(10.0), 10]));
+        }
+        self.let_go(ped);
+    }
+
     fn skeleton(&mut self, ped: Entity) -> Option<usize> {
         self.bodies.skeleton(ped)
     }
@@ -2318,7 +2450,7 @@ mod tests {
         assert_eq!(id::GET_IS_LOADING_SCREEN_ACTIVE.hash, larp_weather::game::id::GET_IS_LOADING_SCREEN_ACTIVE);
         assert_eq!(id::IS_SCREEN_FADED_OUT.hash, larp_weather::game::id::IS_SCREEN_FADED_OUT);
         assert_eq!(id::GET_GAME_TIMER.hash, larp_weather::game::id::GET_GAME_TIMER);
-        assert_eq!(ALL.len(), 208);
+        assert_eq!(ALL.len(), 221);
         assert_eq!(PHONE_ACTION, crate::clothes::joaat("input_", "phone"));
     }
 

@@ -622,7 +622,7 @@ pub struct Ride {
 }
 
 /// The most of each kind given, the nearest first.
-pub const MOST_NEAR: usize = 192;
+pub const MOST_NEAR: usize = 400;
 
 /// One look at both pools: what is within the radius, the nearest first.
 struct Look {
@@ -1356,17 +1356,18 @@ impl Areas {
         self.owner(place).is_none_or(|o| o == me)
     }
 
-    /// Whether the whole street around `me` is made by others: then our own game is to make none
-    /// ([`Crowd::populate`] at 0), instead of making them for [`Crowd::clear`] to take away.
-    pub fn surrounded(&self, me: u32) -> bool {
-        let Some(&(_, at)) = self.of.iter().find(|a| a.0 == me) else { return false };
+    /// How much of the street around `me` is theirs to make, from 0 (another's game makes all of it:
+    /// ours is to make none, [`Crowd::populate`]) to 1.
+    pub fn part(&self, me: u32) -> f32 {
+        let Some(&(_, at)) = self.of.iter().find(|a| a.0 == me) else { return 1.0 };
         let ring = |part: f32| {
             (0..8).map(move |i| {
                 let (s, c) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
                 [at[0] + c * part, at[1] + s * part, at[2]]
             })
         };
-        !self.keeps(me, at) && ring(0.35 * self.radius).chain(ring(0.7 * self.radius)).all(|p| !self.keeps(me, p))
+        let all = std::iter::once(at).chain(ring(0.35 * self.radius)).chain(ring(0.7 * self.radius));
+        all.filter(|&p| self.keeps(me, p)).count() as f32 / 17.0
     }
 }
 
@@ -1907,12 +1908,12 @@ mod tests {
             let n = [4, 9].iter().filter(|&&id| a.keeps(id, p)).count();
             assert_eq!(n, if a.owner(p).is_some() { 1 } else { 2 });
         }
-        assert!(!a.surrounded(9) && !a.surrounded(4) && !a.surrounded(1));
+        assert!(a.part(9) > 0.0 && a.part(4) > 0.0 && a.part(1) == 1.0);
         a.step(&[(9, [30.0, 0.0, 0.0]), (4, [0.0; 3])]);
-        assert!(a.surrounded(9) && !a.surrounded(4));
+        assert!(a.part(9) == 0.0 && a.part(4) > 0.0);
         // The other left: the street is ours again.
         a.step(&[(9, [30.0, 0.0, 0.0])]);
-        assert!(!a.surrounded(9) && a.keeps(9, at(0.0)));
+        assert!(a.part(9) > 0.0 && a.keeps(9, at(0.0)));
     }
 
     #[test]

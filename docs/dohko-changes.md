@@ -423,7 +423,7 @@ covers them.
 - **Where it starts.** Both entry points call
   `larp_gpu::vitals::init("7th", seventh_version())` before the title loads:
   the hosted `run.rs` and the native `native/run.rs`. The version label is
-  `0.9.8-7th+<commit>`, so VItals' "compare with another runtime" tells
+  `0.9.8.1-7th+<commit>`, so VItals' "compare with another runtime" tells
   builds apart. Log line at startup: `vitals: frame facts published ...`.
 - **Install side.** VItals is a ViceHook `.asi`; it goes in `mods\` with VISE
   active (VISE carries the ViceHook compatibility). The launcher library got a
@@ -570,6 +570,17 @@ What the batch changes, as a 7th-only feature set on top of 0.9.0.
   that draws or places is refused by the server to anyone else.
 - **DLSS 5 Neural Rendering.** Turned on in the launcher, it looks for the file NVIDIA signed in the
   games of the player and copies it. Nothing is downloaded, none is given.
+
+## One street for all (0.9.8.1, 2026-12-28)
+
+- **Traffic and walkers.** Two players near each other each had a street of their own and saw the
+  other's on top of it. What a second player can see is now made by one game only, shared from
+  farther away than it is seen, and handed over when its maker leaves (`docs/online.md`, "The
+  street"). The traffic lights go by the server's clock.
+- **Someone else's vehicle.** It is driven with its driver's wheel and pedals, so its wheels turn, and
+  it takes no damage and no crash that its driver's game did not have.
+- **The map** opened on a page without its input when the page about the two characters was left out.
+- Protocol 14: an older game cannot join.
 
 ## Not changed on purpose
 

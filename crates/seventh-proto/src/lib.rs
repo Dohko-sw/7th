@@ -1,4 +1,4 @@
-//! 7th online wire protocol, version 10.
+//! 7th online wire protocol, version 14.
 //!
 //! Derived from `vimp-proto` 0.1.0 (VI:MP, Copyright (c) 2026 VI:MP contributors, MIT licence:
 //! see LICENSE-VIMP.txt beside this crate). Changes for 7th: a session token in HELLO, a
@@ -41,7 +41,7 @@ pub use timeline::{Timeline, turn};
 use std::collections::BTreeMap;
 
 pub const MAGIC: [u8; 2] = *b"VM";
-pub const VERSION: u16 = 13;
+pub const VERSION: u16 = 14;
 pub const DEFAULT_PORT: u16 = 7790;
 /// Bytes of a session token (the launcher's login gives it, HELLO carries it).
 pub const TOKEN_LEN: usize = 32;
@@ -61,6 +61,14 @@ pub const REFUSE: u8 = 11;
 pub const SNAPSHOT: u8 = 12;
 pub const REL: u8 = 20;
 pub const ACK: u8 = 21;
+/// Client to server: many poses at once, those of the street.
+pub const MOVES: u8 = 8;
+/// The most in one, so that it stays whole on its way.
+pub const MOVES_MOST: usize = 25;
+/// Both ways: many reliable items in one.
+pub const RELS: u8 = 9;
+/// The most bytes of them in one, so that it stays whole on its way.
+pub const RELS_BYTES: usize = 1100;
 /// Anyone to server, no HELLO needed: what are you? (u64 asker's time). Answered with INFO_REPLY.
 pub const INFO: u8 = 6;
 pub const INFO_REPLY: u8 = 13;
@@ -81,6 +89,7 @@ pub const ITEM_CHAT: u8 = 8;
 pub const ITEM_REPORT: u8 = 9;
 /// (Client to server.) The player drives a vehicle someone else has.
 pub const ITEM_TAKE: u8 = 10;
+pub const ITEM_GIVE: u8 = 11;
 
 /// Nothing forbidden is loaded in the game. Said again and again: a game that stops saying it is
 /// not checking itself any more.
@@ -129,6 +138,48 @@ pub const F_VEHICLE: u8 = 1 << 5;
 pub const F_SWIM: u8 = 1 << 6;
 pub const F_CLIMB: u8 = 1 << 7;
 
+/// What the driver of a vehicle does with it, as the game keeps it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Drive {
+    /// -127 (full lock right) to 127 (left).
+    pub steer: i8,
+    /// -127 (backwards) to 127.
+    pub gas: i8,
+    /// 0 to [`Drive::BRAKE`].
+    pub brake: u8,
+    pub hand: bool,
+}
+
+impl Drive {
+    pub const SIZE: usize = 3;
+    pub const BRAKE: u8 = 63;
+    const HAND: u8 = 1 << 6;
+    /// Without it nothing is known of the pedals: three zeros.
+    const KNOWN: u8 = 1 << 7;
+
+    /// From the game's numbers: -1 to 1, -1 to 1, 0 to 1.
+    pub fn of(steer: f32, gas: f32, brake: f32, hand: bool) -> Drive {
+        let part = |v: f32, of: f32| (v.clamp(-1.0, 1.0) * of).round();
+        Drive { steer: part(steer, 127.0) as i8, gas: part(gas, 127.0) as i8, brake: part(brake.max(0.0), Self::BRAKE as f32) as u8, hand }
+    }
+
+    /// Steering, throttle, brake and handbrake as the game's numbers.
+    pub fn parts(&self) -> [f32; 4] {
+        let part = |v: f32, of: f32| (v / of).clamp(-1.0, 1.0);
+        [part(self.steer as f32, 127.0), part(self.gas as f32, 127.0), part(self.brake as f32, Self::BRAKE as f32), self.hand as u8 as f32]
+    }
+
+    fn encode(d: Option<Drive>) -> [u8; Self::SIZE] {
+        let Some(d) = d else { return [0; Self::SIZE] };
+        [d.steer as u8, d.gas as u8, d.brake.min(Self::BRAKE) | d.hand as u8 * Self::HAND | Self::KNOWN]
+    }
+
+    fn decode([steer, gas, rest]: [u8; Self::SIZE]) -> Option<Drive> {
+        let d = Drive { steer: steer as i8, gas: gas as i8, brake: rest & Self::BRAKE, hand: rest & Self::HAND != 0 };
+        (rest & Self::KNOWN != 0).then_some(d)
+    }
+}
+
 /// Where an entity is and how it moves.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Pose {
@@ -138,10 +189,12 @@ pub struct Pose {
     pub flags: u8,
     /// Pitch and roll, degrees (a vehicle on a slope; 0 for a ped).
     pub rot: [f32; 2],
+    /// The wheel and pedals of a vehicle, when its game can read them.
+    pub drive: Option<Drive>,
 }
 
 impl Pose {
-    pub const SIZE: usize = 4 * 7 + 1 + 4 * 2;
+    pub const SIZE: usize = 4 * 7 + 1 + 4 * 2 + Drive::SIZE;
 
     pub fn dist2(&self, o: &Pose) -> f32 {
         let d = [self.pos[0] - o.pos[0], self.pos[1] - o.pos[1], self.pos[2] - o.pos[2]];
@@ -182,6 +235,8 @@ pub enum Item {
     Report { kind: u8, text: String },
     /// Client to server: the vehicle `net` is mine from now on, I am at its wheel.
     Take { net: u16 },
+    /// Client to server: one of the street, mine until now, is far from me and near `to`.
+    Give { net: u16, to: u16 },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -189,6 +244,8 @@ pub enum Msg {
     /// `token`: `TOKEN_LEN` bytes from the launcher's login (empty: a guest, if the server allows).
     Hello { version: u16, name: String, token: Vec<u8> },
     Move { net: u16, seq: u32, t: u32, pose: Pose },
+    /// (entity, seq, pose) at `t`; at most [`MOVES_MOST`].
+    Moves { t: u32, moved: Vec<(u16, u32, Pose)> },
     Bye,
     Ping { t: u64 },
     Pong { t: u64, server_ms: u64 },
@@ -196,6 +253,8 @@ pub enum Msg {
     Refuse { reason: String },
     Snapshot { tick: u32, moved: Vec<Moved> },
     Rel { seq: u32, item: Item },
+    /// As many of those, at most 255 ([`RelSend::due`] packs them).
+    Rels(Vec<(u32, Item)>),
     /// Every reliable item up to `upto` arrived; bit i of `mask`: item `upto + 2 + i` arrived too.
     Ack { upto: u32, mask: u32 },
 }
@@ -251,6 +310,7 @@ impl W {
         self.u8(p.flags);
         self.f32(p.rot[0]);
         self.f32(p.rot[1]);
+        self.0.extend_from_slice(&Drive::encode(p.drive));
     }
     fn item(&mut self, it: &Item) {
         match it {
@@ -310,6 +370,11 @@ impl W {
             Item::Take { net } => {
                 self.u8(ITEM_TAKE);
                 self.u16(*net);
+            }
+            Item::Give { net, to } => {
+                self.u8(ITEM_GIVE);
+                self.u16(*net);
+                self.u16(*to);
             }
         }
     }
@@ -379,6 +444,7 @@ impl<'a> R<'a> {
             vel: [self.f32()?, self.f32()?, self.f32()?],
             flags: self.u8()?,
             rot: [self.f32()?, self.f32()?],
+            drive: Drive::decode([self.u8()?, self.u8()?, self.u8()?]),
         })
     }
     fn item(&mut self) -> Option<Item> {
@@ -393,6 +459,7 @@ impl<'a> R<'a> {
             ITEM_CHAT => Item::Chat { from: self.u16()?, text: String::from_utf8(self.bytes()?).ok()? },
             ITEM_REPORT => Item::Report { kind: self.u8()?, text: String::from_utf8(self.bytes()?).ok()? },
             ITEM_TAKE => Item::Take { net: self.u16()? },
+            ITEM_GIVE => Item::Give { net: self.u16()?, to: self.u16()? },
             _ => return None,
         })
     }
@@ -427,6 +494,17 @@ impl Msg {
                 w.u32(*seq);
                 w.u32(*t);
                 w.pose(pose);
+                w.0
+            }
+            Msg::Moves { t, moved } => {
+                let mut w = W::new(MOVES);
+                w.u32(*t);
+                w.u8(moved.len().min(MOVES_MOST) as u8);
+                for (net, seq, pose) in moved.iter().take(MOVES_MOST) {
+                    w.u16(*net);
+                    w.u32(*seq);
+                    w.pose(pose);
+                }
                 w.0
             }
             Msg::Bye => W::new(BYE).0,
@@ -470,6 +548,15 @@ impl Msg {
                 w.item(item);
                 w.0
             }
+            Msg::Rels(items) => {
+                let mut w = W::new(RELS);
+                w.u8(items.len().min(255) as u8);
+                for (seq, item) in items.iter().take(255) {
+                    w.u32(*seq);
+                    w.item(item);
+                }
+                w.0
+            }
             Msg::Ack { upto, mask } => {
                 let mut w = W::new(ACK);
                 w.u32(*upto);
@@ -487,6 +574,14 @@ impl Msg {
         let m = match b[2] {
             HELLO => Msg::Hello { version: r.u16()?, name: r.str()?, token: r.bytes()? },
             MOVE => Msg::Move { net: r.u16()?, seq: r.u32()?, t: r.u32()?, pose: r.pose()? },
+            MOVES => {
+                let (t, n) = (r.u32()?, r.u8()? as usize);
+                if n > MOVES_MOST {
+                    return None;
+                }
+                let moved = (0..n).map(|_| Some((r.u16()?, r.u32()?, r.pose()?))).collect::<Option<Vec<_>>>()?;
+                Msg::Moves { t, moved }
+            }
             BYE => Msg::Bye,
             PING => Msg::Ping { t: r.u64()? },
             PONG => Msg::Pong { t: r.u64()?, server_ms: r.u64()? },
@@ -502,6 +597,10 @@ impl Msg {
                 Msg::Snapshot { tick, moved }
             }
             REL => Msg::Rel { seq: r.u32()?, item: r.item()? },
+            RELS => {
+                let n = r.u8()?;
+                Msg::Rels((0..n).map(|_| Some((r.u32()?, r.item()?))).collect::<Option<Vec<_>>>()?)
+            }
             ACK => Msg::Ack { upto: r.u32()?, mask: r.u32()? },
             _ => return None,
         };
@@ -697,9 +796,9 @@ impl RelSend {
                 None => {}
             }
             *sent = Some(now_ms);
-            out.push(Msg::Rel { seq, item: item.clone() });
+            out.push((seq, item.clone()));
         }
-        out
+        pack(out)
     }
 
     pub fn on_ack(&mut self, upto: u32, mask: u32) {
@@ -714,6 +813,36 @@ impl RelSend {
     pub fn unacked(&self) -> usize {
         self.pending.len()
     }
+}
+
+/// One by one when there is one, else together.
+fn pack(items: Vec<(u32, Item)>) -> Vec<Msg> {
+    let mut out: Vec<Msg> = Vec::new();
+    let mut room = 0;
+    for (seq, item) in items {
+        let mut w = W(Vec::new());
+        w.item(&item);
+        let size = 4 + w.0.len();
+        match out.last_mut() {
+            Some(Msg::Rels(v)) if size <= room && v.len() < 255 => {
+                room -= size;
+                v.push((seq, item));
+            }
+            _ => {
+                room = RELS_BYTES.saturating_sub(size);
+                out.push(Msg::Rels(vec![(seq, item)]));
+            }
+        }
+    }
+    for m in &mut out {
+        if let Msg::Rels(v) = m {
+            if v.len() == 1 {
+                let (seq, item) = v.remove(0);
+                *m = Msg::Rel { seq, item };
+            }
+        }
+    }
+    out
 }
 
 /// The receiving half: hands items over once each, in order, and says what to ack.
@@ -803,7 +932,7 @@ mod tests {
     use super::*;
 
     fn pose(x: f32) -> Pose {
-        Pose { pos: [x, -5531.26, 7.01], heading: 90.0, vel: [1.0, 0.0, 0.0], flags: 1, rot: [2.0, -1.5] }
+        Pose { pos: [x, -5531.26, 7.01], heading: 90.0, vel: [1.0, 0.0, 0.0], flags: 1, rot: [2.0, -1.5], drive: Some(Drive { steer: -90, gas: 127, brake: 12, hand: true }) }
     }
 
     #[test]
@@ -811,6 +940,9 @@ mod tests {
         let all = vec![
             Msg::Hello { version: VERSION, name: "Zoë".into(), token: vec![7; TOKEN_LEN] },
             Msg::Move { net: 3, seq: 7, t: 123_456, pose: pose(-2349.14) },
+            Msg::Moves { t: 9, moved: vec![(3, 7, pose(1.0)), (4, 8, pose(2.0))] },
+            Msg::Rel { seq: 9, item: Item::Give { net: 300, to: 2 } },
+            Msg::Rels(vec![(9, Item::Gone { net: 3 }), (10, Item::Chat { from: 1, text: "é".into() })]),
             Msg::Bye,
             Msg::Ping { t: 123 },
             Msg::Pong { t: 456, server_ms: 789 },
@@ -833,9 +965,23 @@ mod tests {
 
     #[test]
     fn the_move_message_has_the_size_the_client_expects() {
-        // magic 2 + type 1 + net 2 + seq 4 + t 4 + pose 37
-        assert_eq!(Msg::Move { net: 0, seq: 0, t: 0, pose: Pose::default() }.encode().len(), 50);
-        assert_eq!(Pose::SIZE, 37);
+        // magic 2 + type 1 + net 2 + seq 4 + t 4 + pose 40
+        assert_eq!(Msg::Move { net: 0, seq: 0, t: 0, pose: Pose::default() }.encode().len(), 53);
+        assert_eq!(Pose::SIZE, 40);
+    }
+
+    #[test]
+    fn the_pedals_go_through_and_none_is_not_a_foot_off_them() {
+        let sent = |drive| match Msg::decode(&Msg::Move { net: 1, seq: 1, t: 0, pose: Pose { drive, ..Pose::default() } }.encode()) {
+            Some(Msg::Move { pose, .. }) => pose.drive,
+            _ => panic!("not decoded"),
+        };
+        for d in [None, Some(Drive::default()), Some(Drive::of(-1.0, 1.0, 0.0, false)), Some(Drive::of(1.0, -1.0, 1.0, true))] {
+            assert_eq!(sent(d), d);
+        }
+        let d = Drive::of(0.5, -0.25, 0.75, true).parts();
+        assert!(d.iter().zip([0.5, -0.25, 0.75, 1.0]).all(|(a, b)| (a - b).abs() < 0.01), "{d:?}");
+        assert_eq!(Drive::of(f32::NAN, 9.0, -3.0, false).parts(), [0.0, 1.0, 0.0, 0.0]);
     }
 
     #[test]
@@ -910,13 +1056,35 @@ mod tests {
         let mut s = RelSend::default();
         s.push(Item::Gone { net: 1 });
         s.push(Item::Gone { net: 2 });
-        assert_eq!(s.due(0, 64).len(), 2);
+        let both = vec![(1, Item::Gone { net: 1 }), (2, Item::Gone { net: 2 })];
+        assert_eq!(s.due(0, 64), vec![Msg::Rels(both)]);
         assert_eq!(s.due(100, 64).len(), 0);
         s.on_ack(0, 1); // the 2nd arrived
         let again = s.due(250, 64);
         assert_eq!(again, vec![Msg::Rel { seq: 1, item: Item::Gone { net: 1 } }]);
         s.on_ack(2, 0);
         assert_eq!(s.unacked(), 0);
+    }
+
+    #[test]
+    fn many_items_go_together_and_none_is_too_big_or_lost() {
+        let mut s = RelSend::default();
+        for i in 0..600u16 {
+            s.push(Item::Event { net: i, t: 0, event: 1, data: vec![7; (i % 90) as usize] });
+        }
+        let out = s.due(0, usize::MAX);
+        assert!(out.len() < 60, "{}", out.len());
+        let mut rx = RelRecv::default();
+        let mut nets = Vec::new();
+        for m in &out {
+            let b = m.encode();
+            assert!(b.len() <= RELS_BYTES + 16, "{}", b.len());
+            let Some(Msg::Rels(all)) = Msg::decode(&b) else { panic!("{m:?}") };
+            for (seq, item) in all {
+                nets.extend(rx.on_rel(seq, item).into_iter().map(|i| if let Item::Event { net, .. } = i { net } else { panic!() }));
+            }
+        }
+        assert_eq!(nets, (0..600).collect::<Vec<_>>());
     }
 
     #[test]

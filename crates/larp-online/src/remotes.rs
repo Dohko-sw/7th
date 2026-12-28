@@ -200,6 +200,23 @@ impl RemotePeds {
         }
     }
 
+    /// One of the street that is this game's own from now on: who it is, their model, and where they
+    /// sit. `None`: nobody is here yet.
+    pub(crate) fn give_up(&mut self, now: u64, net: u16) -> Option<(Entity, u64, Option<(Entity, i8)>)> {
+        let p = self.peds.remove(&net)?;
+        self.orphans.extend(p.task);
+        let sits = match p.sits {
+            Sits::In { car, seat, .. } => Some((car, seat)),
+            _ => None,
+        };
+        let ped = p.ped?;
+        if !p.stands() {
+            self.bin.add(now, ped);
+            return None;
+        }
+        Some((ped, p.model, sits))
+    }
+
     /// A creation nobody waits for any more.
     pub fn abandon(&mut self, ticket: u32) {
         self.orphans.push(ticket);
@@ -659,7 +676,8 @@ pub(crate) mod fake {
     use crate::faces::Cast;
     use crate::menu::{Feed, Wish};
     use crate::natives::{As, Entity, Gait, Game, Shot};
-    use seventh_proto::Look;
+    use crate::pedals::Running;
+    use seventh_proto::{Drive, Look};
 
     #[derive(Debug, Default)]
     pub(crate) struct FakeGame {
@@ -804,6 +822,15 @@ pub(crate) mod fake {
         /// The last feed of the menu, how often it was fed, and what it answers.
         pub(crate) fed: Option<Feed>,
         pub(crate) wish: Wish,
+        /// What each vehicle is driven with, what its copies are, and how each is moved.
+        pub(crate) pedals: BTreeMap<Entity, Drive>,
+        pub(crate) pressed: BTreeMap<Entity, Drive>,
+        pub(crate) spins: BTreeMap<Entity, f32>,
+        pub(crate) no_spin: bool,
+        pub(crate) woken: Vec<(Entity, f32)>,
+        pub(crate) through: BTreeSet<(Entity, Entity)>,
+        pub(crate) seated_fast: BTreeSet<Entity>,
+        pub(crate) whole: BTreeSet<Entity>,
     }
 
     impl FakeGame {
@@ -923,7 +950,47 @@ pub(crate) mod fake {
             self.making.push((self.next_handle as u32, self.making_takes, e));
             Some(self.next_handle as u32)
         }
-        fn keep_vehicle(&mut self, _vehicle: Entity, _copy: bool) {}
+        fn keep_vehicle(&mut self, vehicle: Entity, copy: bool) {
+            if copy {
+                self.whole.insert(vehicle);
+            } else {
+                self.whole.remove(&vehicle);
+                self.pressed.remove(&vehicle);
+            }
+        }
+        fn pedals(&mut self, vehicle: Entity) -> Option<Drive> {
+            self.pedals.get(&vehicle).copied()
+        }
+        fn press(&mut self, vehicle: Entity, drive: Option<Drive>) {
+            match drive {
+                Some(d) => self.pressed.insert(vehicle, d),
+                None => self.pressed.remove(&vehicle),
+            };
+        }
+        fn running(&mut self, vehicle: Entity) -> Option<Running> {
+            self.pressed.get(&vehicle).map(|&drive| Running { drive, wheels: Some(50.0) })
+        }
+        fn spin(&mut self, vehicle: Entity, turn: f32) -> bool {
+            self.spins.insert(vehicle, turn);
+            !self.no_spin
+        }
+        fn wake(&mut self, vehicle: Entity, speed: f32) {
+            self.woken.push((vehicle, speed));
+        }
+        fn pass_through(&mut self, a: Entity, b: Entity, on: bool) {
+            if on {
+                self.through.insert((a, b));
+            } else {
+                self.through.remove(&(a, b));
+            }
+        }
+        fn keep_seated(&mut self, ped: Entity, on: bool) {
+            if on {
+                self.seated_fast.insert(ped);
+            } else {
+                self.seated_fast.remove(&ped);
+            }
+        }
         fn hide_vehicle(&mut self, vehicle: Entity, hide: bool) {
             self.hidden.push((vehicle, hide));
         }
@@ -955,6 +1022,8 @@ pub(crate) mod fake {
         }
         fn let_go(&mut self, e: Entity) {
             self.let_go.push(e);
+            self.whole.remove(&e);
+            self.pressed.remove(&e);
         }
         fn engine_on(&mut self, vehicle: Entity) {
             self.log.push(format!("engine {vehicle:?}"));
@@ -1339,6 +1408,9 @@ pub(crate) mod fake {
         fn make_passive(&mut self, ped: Entity) {
             self.log.push(format!("passive {ped:?}"));
             self.fair.remove(&ped);
+        }
+        fn make_real(&mut self, ped: Entity, seated: bool, drives: Option<(Entity, f32)>) {
+            self.log.push(format!("real {ped:?} {seated} {:?}", drives.map(|d| d.0)));
         }
         fn delete_ped(&mut self, ped: Entity) {
             self.existing.remove(&ped);
