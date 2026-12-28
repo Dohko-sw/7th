@@ -295,6 +295,12 @@ pub fn on_keys(d: Down) -> Keys {
                 ask: seventh_proto::roster::Ask::Leave,
             }),
             "/boutique" => crate::shops::bring_circle(),
+            "/monter" => crate::cars::ask_in(),
+            "/pnj" => crate::shops::tell_player(if crate::street::switch() {
+                "Passants et circulation : les mêmes que les joueurs proches."
+            } else {
+                "Passants et circulation : ceux de ton jeu seulement."
+            }),
             _ => crate::send(crate::net::Outgoing::Say(text)),
         }
     }
@@ -508,9 +514,10 @@ pub fn paint(p: &mut Painter, behind: bool) {
         let tags: Vec<(String, Option<u16>, [f32; 3], bool)> = sh
             .remotes
             .values()
+            .filter(|r| r.kind == seventh_proto::ENTITY_PLAYER)
             .filter_map(|r| {
                 let t = server_now?;
-                let pose = r.timeline.at(t.wrapping_sub(crate::tick::PLAYBACK_DELAY_MS))?;
+                let pose = r.timeline.at(t.wrapping_sub(crate::tick::PEOPLE_DELAY_MS))?;
                 Some((r.name.clone(), r.level, pose.pos, mates.contains(&r.net)))
             })
             .collect();

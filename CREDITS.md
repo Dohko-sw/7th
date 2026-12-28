@@ -2,7 +2,7 @@
 
 ## 7th: what this build is
 
-7th (0.9.7) is a fork of **Larp More Better 0.9.0 "Moonshot"** (upstream commit
+7th (0.9.7.5) is a fork of **Larp More Better 0.9.0 "Moonshot"** (upstream commit
 `033aa7c`, GPL-3.0-or-later), itself the chain of releases below. Every
 upstream credit stands; this section says only what 7th changed on top and
 what was gained, with the measurement behind each figure when there is one.
@@ -18,7 +18,7 @@ engine research with its numbers is `docs/rd-v1.md`.
 | Native benchmark | A camera flight over ten zones (192 s) started from the launcher; one record per present, real frames joined into scenes scored the VItals way (FPS, 1 % low, p99, hitches with causes, microstutters), and per frame the CPU phase split from the flight ring (game, submit window, present wait, pipeline waits, streaming), GPU busy, draws, VRAM, RAM, pipelines waiting. `run.json`, `frames.csv`, `rapport.txt` in `benchmarks\<stamp>\`. | Numbers instead of a stopwatch: the reference 1.0 (DLSS quality + RR, FG off, 1080p, RTX 5070 Ti, i9-10900K) reads 34.2 fps, CPU 28.4 ms per frame against GPU 20.2 ms, 96 % of the CPU inside the submit window; that is what the 1.0 work aims at (60 fps native). |
 | In-game interface | The F10 panel redone in French in the VItals style (opaque panel on the left edge, tabs, toggles, steppers), a live strip and a results screen for the benchmark, a key-binding panel that takes every key and mouse button with the two mouse sensitivities, new bindable controls, a full-screen pipeline compilation screen. | Everything the fork adds is reachable in the game, in French, without the launcher. |
 | Launcher | A new store-style launcher (`7th-launcher.exe`): home with play and preset, grouped settings with French titles and help, Mods tab (VISE installed from its releases on request), Benchmark tab (runs, comparison of two runs), pipeline cache preparation, a first-launch configuration (game folder, saves, shaders), one window at a time, round icon on both executables. | One place for the whole install; nothing is sent anywhere without the user's click. |
-| Online mode | In preparation, locked in public builds (`--features online` of the launcher). | Not a shipped feature yet. |
+| Online mode | One open world for several players, its files installed by the launcher on request. The people behind the counters are told by their models, from Kerosene's list of people (MIT, by way of FasterMP). | Optional; the story mode is the same without it. |
 
 The online mode's arrival in freeroam, its map and its ped creation follow
 methods worked out by others, adapted here under GPL-3.0-or-later:
@@ -55,6 +55,10 @@ methods worked out by others, adapted here under GPL-3.0-or-later:
   player's own actions (`natives.rs`).
 - SixMP's research notes (Kane & Kai, CC BY 4.0), through FasterMP: the
   personalities of the game's own two that a player's body needs (`body.rs`).
+- [VI:MP](https://github.com/VI-MP/VI-MP) and FasterMP's sixm (GPL-3.0), which measured
+  how other people's peds are walked and their vehicles driven: the rules and numbers of
+  `walk.rs` and `cars.rs`, after VI:MP's `follow.h`, `gait.h`, `passenger.h` and
+  `driveVehicle`, and sixm's `walk.rs` and `ride.rs`; GotTwoApples by TideOPL, through them.
 - VISE (MIT, `core/src/cash.cpp`): the money functions, through FasterMP.
 - ReVIved (GPL-3.0): the positions of the shops and activities
   (`crates/larp-online/src/atlas_places.rs`).
@@ -63,6 +67,13 @@ methods worked out by others, adapted here under GPL-3.0-or-later:
 - FasterMP also for the seven speeds of time, the focus and its bar (this last after
   KeepMyHUD by neocromicon, MIT), and VI:MP for the settings of the notices
   (`crates/larp-online/src/solo.rs`).
+- The people and traffic of the streets (`crates/larp-online/src/crowd.rs`), all
+  modified: VI:MP (how the streets are emptied, whose game makes those of a place, a
+  car's preset and paint), FasterMP (the entity pools, the paint's list) and ViceLink
+  (the population types, the density caps, the records of what the game is deleting).
+  The preset: Based on ReVIvedMP (https://revive.mp). The paint's list and the
+  traffic: Based on GotTwoApples by TideOPL and contributors:
+  https://github.com/TideOPL/GotTwoApples
 - [VISE](https://github.com/letilav0/VISE) UI kit (MIT) and FasterMP: the measures of
   the game's menus and of its small map, which the online interface follows
   (`look.rs`; no code taken).

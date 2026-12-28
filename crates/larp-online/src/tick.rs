@@ -35,7 +35,7 @@
 //! - **Menu**: with an account, before all that and whenever no character is in the world: the
 //!   character menu ([`crate::menu`]) over its stage ([`crate::stage`]), also while the server
 //!   does not answer. The chosen character's SPAWN comes with the server's yes.
-//! - **Freeroam**: every 50 ms the own pose sent; every frame the remote peds ([`crate::remotes`])
+//! - **Freeroam**: every 33 ms the own pose sent; every frame the remote peds ([`crate::remotes`])
 //!   and the player's own body ([`crate::body`]), and what the player did ([`crate::deeds`]).
 //!
 //! Which script thread runs the step: the game mode's main script as soon as it calls (it never
@@ -47,7 +47,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 use seventh_proto::roster::Ask;
-use seventh_proto::{Look, Pose, tdiff};
+use seventh_proto::{ENTITY_PED, ENTITY_PLAYER, ENTITY_VEHICLE, Look, Pose, tdiff};
 
 use crate::body::Body;
 use crate::config::MAIN_SCRIPT;
@@ -58,7 +58,9 @@ use crate::keep::Saver;
 use crate::menu::{Feed, Known, Wish};
 use crate::natives::{Entity, Game, pose_flags};
 use crate::net::{Outgoing, Shared};
-use crate::remotes::{RemoteInfo, RemotePeds, STALE_MS};
+use crate::cars::{self, CarInfo, Cars, View};
+use crate::street::Street;
+use crate::remotes::{RemoteInfo, RemotePeds, STALE_MS, Seat};
 use crate::stage::Stage;
 use crate::wallet::Purse;
 use crate::Config;
@@ -85,12 +87,14 @@ pub const ARRIVE_HEIGHT_M: f32 = 30.0;
 const PLACE_WAIT_MS: u64 = 3_000;
 /// The way into the world is covered until the character is there, at most this long.
 const COVER_MS: u64 = 20_000;
-pub const POSE_EVERY_MS: u64 = 50;
+pub const POSE_EVERY_MS: u64 = 33;
 pub const SECOND_MS: u64 = 1_000;
 /// The game timer standing still this long while the world is up: the game is paused, unpause it.
 pub const PAUSE_STALL_MS: u64 = 300;
-/// The remote timelines are played this far behind the shared clock.
-pub const PLAYBACK_DELAY_MS: u32 = 120;
+/// How far behind the shared clock the others are followed: people, who are walked there, hardly;
+/// what is put in its place every frame, enough to be always between two poses.
+pub const PEOPLE_DELAY_MS: u32 = 40;
+pub const SMOOTH_DELAY_MS: u32 = 110;
 const ELECTION_WINDOW_FRAMES: u32 = 60;
 const ELECTION_SILENCE_FRAMES: u32 = 90;
 /// After an owner was told to end: the others are already calling, no need to count for long.
@@ -294,7 +298,11 @@ pub struct Machine {
     prev_pos: Option<([f32; 3], u64)>,
     peds_enabled: bool,
     fallback_known: bool,
+    cars: Cars,
+    street: Street,
     pub peds: RemotePeds,
+    /// The people of a street another game makes.
+    passers: RemotePeds,
     body: Body,
     manner: crate::manner::Keeper,
     /// The walks and moods the panel lists.
@@ -343,7 +351,10 @@ impl Machine {
             prev_pos: None,
             peds_enabled: cfg.peds,
             fallback_known: false,
+            cars: Cars::default(),
+            street: Street::default(),
             peds: RemotePeds::new(cfg.model),
+            passers: RemotePeds::default(),
             body: Body::new(if cfg.model == 0 { Look::default() } else { Look::plain(cfg.model) }),
             manner: Default::default(),
             lister: Default::default(),
@@ -429,7 +440,9 @@ impl Machine {
             self.world_gone(g);
         }
         self.world(g, now, ped, loading);
-        self.peds.sweep(g);
+        self.peds.sweep(g, now);
+        self.passers.sweep(g, now);
+        self.cars.sweep(g, now);
         g.upkeep(now);
         if net.state.is_welcomed()
             && let Some((number, ask)) = self.saver.step(now, net.saved.as_ref())
@@ -462,6 +475,9 @@ impl Machine {
             if self.phase != Phase::Connecting {
                 tracing::info!("online: not connected: waiting for the server");
                 self.peds.clear(g);
+                self.passers.clear(g);
+                self.street.clear(g);
+                self.cars.clear(g);
                 self.phase = Phase::Connecting;
                 // The next session starts from a living player.
                 self.said_dead = false;
@@ -534,8 +550,21 @@ impl Machine {
                         self.fallback_known = true;
                         self.peds.set_fallback(model);
                     }
-                    let infos = remote_infos(net, now);
+                    if let (Some(at), true) = (self.my_pos, net.playing.is_some() || !net.account) {
+                        let view = car_view(net, now);
+                        if let Some(me) = net.my_id {
+                            let others = players(net, now);
+                            self.street.step(g, now, ped, (me, at), &others, self.passers.len(), &view, &mut self.cars, out);
+                        }
+                        self.cars.update(g, now, ped, at, &view, out);
+                        if cars::asked_in() && g.vehicle_of(ped).is_none() && !self.cars.hop_in(g, ped, at, &view) {
+                            crate::shops::tell_player("Aucun véhicule avec un joueur et une place libre à côté de toi.");
+                        }
+                    }
+                    let infos = remote_infos(net, now, &self.cars, ENTITY_PLAYER);
                     self.peds.update(g, now, &infos);
+                    let infos = remote_infos(net, now, &self.cars, ENTITY_PED);
+                    self.passers.update(g, now, &infos);
                 }
                 self.body.step(g, now, ped);
                 if let (Some(look), Some(c)) = (self.body.take_new_look(), &net.playing) {
@@ -567,6 +596,9 @@ impl Machine {
         if self.phase != Phase::Menu {
             tracing::info!("online: the character menu");
             self.peds.clear(g);
+            self.passers.clear(g);
+            self.street.clear(g);
+            self.cars.clear(g);
             self.phase = Phase::Menu;
             self.menu_since = now;
             self.entering = None;
@@ -626,6 +658,9 @@ impl Machine {
         self.hashes.clear();
         self.black_since = None;
         self.peds.clear(g);
+        self.passers.clear(g);
+        self.street.clear(g);
+        self.cars.clear(g);
         self.body.world_gone();
         self.shops.world_gone();
         self.stage.world_gone(g);
@@ -822,6 +857,9 @@ impl Machine {
                 vel = [0.0; 3];
             }
         }
+        if let Some(v) = g.velocity(ped) {
+            vel = v;
+        }
         self.prev_pos = Some((pos, now));
         self.my_pos = Some(pos);
         self.home = Some([pos[0], pos[1], pos[2], heading]);
@@ -829,18 +867,49 @@ impl Machine {
     }
 }
 
+/// The vehicles as [`Cars`] takes them.
+pub fn car_view(net: &Shared, now: u64) -> View {
+    let server_now = net.server_now(now);
+    let cars = net.remotes.values().filter(|r| r.kind == ENTITY_VEHICLE).map(|r| {
+        let at = |behind: u32| server_now.and_then(|t| r.timeline.at(t.wrapping_sub(behind)));
+        CarInfo { net: r.net, model: r.model, pose: at(SMOOTH_DELAY_MS), ahead: at(0) }
+    });
+    let players = net.remotes.values().filter(|r| r.kind == ENTITY_PLAYER);
+    let riders = players.filter_map(|r| r.seat.map(|(car, seat)| (r.net, car, seat)));
+    let driven = net.remotes.values().filter_map(|r| r.seat.filter(|s| s.1 == cars::DRIVER).map(|s| s.0));
+    View {
+        session: net.session,
+        mine: net.mine.clone(),
+        owned: net.owned.clone(),
+        cars: cars.collect(),
+        riders: riders.collect(),
+        driven: driven.collect(),
+        passers: net.remotes.values().filter(|r| r.kind == ENTITY_PED).count(),
+    }
+}
+
+/// The other players and where they are now.
+fn players(net: &Shared, now: u64) -> Vec<(u16, [f32; 3])> {
+    let Some(t) = net.server_now(now) else { return Vec::new() };
+    let others = net.remotes.values().filter(|r| r.kind == ENTITY_PLAYER);
+    others.filter_map(|r| Some((r.net, r.timeline.at(t)?.pos))).collect()
+}
+
 /// The remotes as the ped bookkeeping takes them: the pose at the render time and freshness.
-pub fn remote_infos(net: &Shared, now: u64) -> Vec<RemoteInfo> {
+pub fn remote_infos(net: &Shared, now: u64, cars: &Cars, kind: u8) -> Vec<RemoteInfo> {
     let server_now = net.server_now(now);
     net.remotes
         .values()
+        // One of the street's shows once what they are is known.
+        .filter(|r| r.kind == kind && (kind == ENTITY_PLAYER || r.model.is_some()))
         .map(|r| {
-            let pose = server_now.and_then(|t| r.timeline.at(t.wrapping_sub(PLAYBACK_DELAY_MS)));
+            let pose = server_now.and_then(|t| r.timeline.at(t.wrapping_sub(PEOPLE_DELAY_MS)));
+            let seat = r.seat.map(|(car, seat)| Seat { car: cars.handle(car), seat });
             let fresh = match (server_now, r.timeline.last_t()) {
                 (Some(t), Some(last)) => tdiff(t, last) < STALE_MS as i32,
                 _ => false,
             };
-            RemoteInfo { net: r.net, look: r.look, manner: r.manner, pose, fresh }
+            RemoteInfo { net: r.net, look: r.look, manner: r.manner, pose, seat, dead: r.dead, npc: r.model.filter(|_| kind == ENTITY_PED), fresh }
         })
         .collect()
 }
@@ -1229,7 +1298,7 @@ mod tests {
         tl.push(clock(base), Pose { pos: [1.0, 0.0, 0.0], vel: [1.0, 0.0, 0.0], ..Pose::default() });
         r.net.remotes.insert(
             3,
-            RemoteView { net: 3, owner: 3, kind: 1, name: "Bob".into(), look: None, level: None, manner: Default::default(), timeline: tl, last_rx: base },
+            RemoteView { net: 3, owner: 3, kind: 1, name: "Bob".into(), look: None, level: None, manner: Default::default(), model: None, seat: None, dead: false, timeline: tl, last_rx: base },
         );
         r.now += 200;
         r.frames(1);
@@ -1245,11 +1314,177 @@ mod tests {
         r.frames(3);
         assert_eq!(r.g.created.len(), 1);
         assert_eq!(r.g.models.get(&r.g.created[0]), Some(&OWN_MODEL));
-        // 84 ms after the last sample, played 120 ms behind: between the two.
-        let infos = remote_infos(&r.net, base + 84);
+        // Just before the last sample: between the two.
+        let infos = remote_infos(&r.net, base + 4, &Cars::default(), ENTITY_PLAYER);
         assert!(infos[0].fresh);
         let at = infos[0].pose.unwrap().pos[0];
         assert!((at - 0.964).abs() < 0.01, "{at}");
-        assert!(!remote_infos(&r.net, base + 6_084)[0].fresh, "stale after 5 s");
+        assert!(!remote_infos(&r.net, base + 6_084, &Cars::default(), ENTITY_PLAYER)[0].fresh, "stale after 5 s");
+    }
+
+    /// Two games over a real server (one that takes guests), through the real network threads:
+    /// `SEVENTH_TEST_SERVER=127.0.0.1:port cargo test -p larp-online two_games -- --ignored`.
+    #[test]
+    #[ignore]
+    fn two_games_over_a_server() {
+        use std::time::{Duration, Instant};
+        let server = std::env::var("SEVENTH_TEST_SERVER").expect("SEVENTH_TEST_SERVER");
+        const MODEL: u64 = 0xF00D;
+        let bike = [77, 0];
+        struct Player {
+            g: FakeGame,
+            m: Machine,
+            shared: std::sync::Arc<std::sync::Mutex<Shared>>,
+            tx: std::sync::mpsc::Sender<Outgoing>,
+        }
+        let join = |name: &str| {
+            let cfg = Config { server: server.clone(), name: name.into(), ..cfg() };
+            let (shared, tx) = crate::net::start(&cfg).unwrap();
+            let mut g = world(&[]);
+            g.loaded_models.extend([MODEL, 5]);
+            g.models.insert(g.player.unwrap(), MODEL);
+            Player { g, m: Machine::new(&cfg), shared, tx }
+        };
+        let mut p = [join("Ana"), join("Beto")];
+        let me = p[0].g.player.unwrap();
+        let begin = Instant::now();
+        // Ana's motorcycle goes round; Beto gets on behind, then she leaves it to him.
+        let (mut behind, mut late) = (0.0f32, Vec::new());
+        let mut stage = 0;
+        while begin.elapsed() < Duration::from_secs(20) {
+            let t = begin.elapsed().as_secs_f32();
+            for i in 0..2 {
+                let net = p[i].shared.lock().unwrap().clone();
+                let q = &mut p[i];
+                q.g.frame += 1;
+                // Those seated go with their vehicle.
+                for (who, (car, _)) in q.g.seated.clone() {
+                    let at = q.g.coords[&car];
+                    q.g.coords.insert(who, at);
+                }
+                let mut out = Vec::new();
+                q.m.step(&mut q.g, crate::now_ms(), &net, &mut out);
+                for (e, v) in q.g.velocities.clone() {
+                    if let Some(at) = q.g.coords.get_mut(&e).filter(|_| e != bike || i == 1) {
+                        (at[0], at[1]) = (at[0] + v[0] * 0.03, at[1] + v[1] * 0.03);
+                    }
+                }
+                for o in out {
+                    q.tx.send(o).unwrap();
+                }
+            }
+            if stage == 0 && p.iter().all(|q| matches!(q.m.phase, Phase::Freeroam)) && t > 5.0 {
+                let at = p[0].g.coords[&me];
+                p[0].g.add_vehicle(bike, 5, at);
+                p[0].g.seated.insert(me, (bike, -1));
+                stage = 1;
+            }
+            let copy = p[1].m.cars.handle(p[0].m.cars.net_of_first().unwrap_or(0));
+            if (1..3).contains(&stage) {
+                let at = p[0].g.coords.get_mut(&bike).unwrap();
+                at[0] += 15.0 * 0.03;
+                let at = *at;
+                p[0].g.velocities.insert(bike, [15.0, 0.0, 0.0]);
+                if let Some(c) = copy {
+                    let off = (p[1].g.coords[&c][0] - at[0]).abs();
+                    behind = behind.max(if t > 9.0 { off } else { 0.0 });
+                    late.push(off);
+                    if t > 10.0 && stage == 1 {
+                        p[1].g.coords.insert(me, p[1].g.coords[&c]);
+                        p[1].g.seated.insert(me, (c, 0));
+                        stage = 2;
+                    }
+                }
+            }
+            if stage == 2 && t > 13.0 {
+                let ped = *p[1].g.created.iter().find(|e| p[1].g.seated.contains_key(*e)).expect("Ana sits on Beto's copy");
+                assert_eq!(p[1].g.seated[&ped], (copy.unwrap(), -1));
+                assert!(p[0].g.seated.values().any(|s| *s == (bike, 0)), "and Beto on hers");
+                p[0].g.velocities.insert(bike, [0.0; 3]);
+                p[0].g.seated.remove(&me);
+                stage = 3;
+            }
+            if stage == 3 && t > 15.0 {
+                p[1].g.seated.remove(&me);
+                let car = copy.unwrap();
+                p[1].g.seated.retain(|_, s| s.1 != -1);
+                p[1].g.seated.insert(me, (car, -1));
+                stage = 4;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        assert_eq!(stage, 4);
+        late.sort_by(f32::total_cmp);
+        println!("copy off by {:.2} m half of the time, {behind:.2} m at most, at 15 m/s", late[late.len() / 2]);
+        assert!(behind < 3.0, "{behind}");
+        assert_eq!((p[1].m.cars.taken, p[0].m.cars.net_of_first()), (1, None), "his now");
+        assert_eq!(p[0].m.cars.made, 0, "it is the same motorcycle on hers");
+        for q in &p {
+            q.tx.send(Outgoing::Bye).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    /// A full street over a real server, as `two_games_over_a_server`.
+    #[test]
+    #[ignore]
+    fn two_games_with_one_street() {
+        use crate::crowd::{Kind, Near, Ride};
+        use std::time::{Duration, Instant};
+        let server = std::env::var("SEVENTH_TEST_SERVER").expect("SEVENTH_TEST_SERVER");
+        let mut p: Vec<_> = ["Ana", "Beto"]
+            .map(|name| {
+                let cfg = Config { server: server.clone(), name: name.into(), ..cfg() };
+                let (shared, tx) = crate::net::start(&cfg).unwrap();
+                let mut g = world(&[]);
+                g.loaded_models.extend([0xF00D, 5, 6]);
+                let me = g.player.unwrap();
+                g.models.insert(me, 0xF00D);
+                let own = |id: u32, kind, model, x: f32, ride| {
+                    let handle = [id as u64, 0];
+                    Near { handle, id, kind, model, pos: [x, 5.0, 10.0], heading: 0.0, mission: false, player: false, dead: false, train: false, ride }
+                };
+                let base = 0x10000;
+                for i in 0..40 {
+                    let car = own(base + i, Kind::Vehicle, 5, i as f32, None);
+                    let ride = Ride { vehicle: car.handle, seat: -1 };
+                    let driver = own(base + 100 + i, Kind::Person, 6, i as f32, Some(ride));
+                    for n in [car, driver, own(base + 200 + i, Kind::Person, 6, i as f32, None)] {
+                        g.add_vehicle(n.handle, n.model, n.pos);
+                        g.velocities.insert(n.handle, [1.4, 0.0, 0.0]);
+                        g.street.push(n);
+                    }
+                }
+                (g, Machine::new(&cfg), shared, tx)
+            })
+            .into();
+        let begin = Instant::now();
+        let mut full_at = None;
+        while begin.elapsed() < Duration::from_secs(22) {
+            for (g, m, shared, tx) in &mut p {
+                let net = shared.lock().unwrap().clone();
+                g.frame += 1;
+                let mut out = Vec::new();
+                m.step(g, crate::now_ms(), &net, &mut out);
+                for n in &g.street {
+                    g.coords.get_mut(&n.handle).unwrap()[0] += 1.4 * 0.03;
+                }
+                out.into_iter().for_each(|o| tx.send(o).unwrap());
+            }
+            if full_at.is_none() && p.iter().any(|q| q.1.passers.len() == 36 && q.1.cars.shown() == 28) {
+                full_at = Some(begin.elapsed().as_secs_f32());
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        let shows: Vec<_> = p.iter().map(|q| (q.1.passers.len(), q.1.cars.shown(), q.1.street.shared(), q.1.cars.street().count())).collect();
+        println!("(people shown, cars shown, people shared, cars shared): {shows:?}, all there after {full_at:?} s");
+        let shower = (shows[0].0 == 0) as usize;
+        assert_eq!((shows[shower], shows[1 - shower]), ((36, 28, 0, 0), (0, 0, 36, 28)));
+        assert!(p[shower].0.filled.last() == Some(&0.0) && !p[shower].0.emptied.is_empty());
+        assert!(p[1 - shower].0.emptied.is_empty() && p[1 - shower].0.filled.is_empty());
+        for q in &p {
+            q.3.send(Outgoing::Bye).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(200));
     }
 }

@@ -78,8 +78,9 @@ pub fn state(root: &Path) -> State {
 /// the versions already out would take it for the program.
 fn release(version: &str) -> ReleaseInfo {
     let version = bare(version);
-    let name = format!("online-{version}-windows-x64.zip");
-    let url = |file: &str| format!("{}v{version}/{file}", update::DOWNLOADS);
+    let name = format!("online-{}-windows-x64.zip", update::shown(version));
+    let tag = version.replace('+', "%2B");
+    let url = |file: &str| format!("{}v{tag}/{file}", update::DOWNLOADS);
     ReleaseInfo {
         tag: format!("v{version}"),
         version: version.into(),
@@ -409,9 +410,9 @@ mod tests {
 
         // An update of 7th puts its story engine back: the pack is of another version.
         put(root, ENGINE, "newer story engine");
-        put(root, "bin/version.json", "{\"version\":\"0.9.8\",\"config_schema\":1}");
+        put(root, "bin/version.json", "{\"version\":\"0.9.7+5\",\"config_schema\":1}");
         assert_eq!(state(root), State::Stale);
-        install(root, &published("0.9.8", "b.js", None), None, &CancelToken::default()).unwrap();
+        install(root, &published("0.9.7+5", "b.js", None), None, &CancelToken::default()).unwrap();
         assert_eq!(state(root), State::On);
         assert!(root.join("bin/phone/assets/b.js").is_file() && !root.join("bin/phone/assets/a.js").exists());
 
@@ -438,6 +439,8 @@ mod tests {
         let name = release("v0.9.7").asset_name.unwrap();
         assert_eq!(name, "online-0.9.7-windows-x64.zip");
         assert!(release("0.9.7").asset_url.unwrap().starts_with(update::DOWNLOADS));
+        let url = release("0.9.7+5").asset_url.unwrap();
+        assert!(url.ends_with("/v0.9.7%2B5/online-0.9.7.5-windows-x64.zip"), "{url}");
     }
 
     /// The published pack, over the network: `cargo test -p seventh-launcher real_pack -- --ignored`.

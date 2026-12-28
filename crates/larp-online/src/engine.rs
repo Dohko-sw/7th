@@ -110,8 +110,10 @@ const FOG_AGAIN_MS: u64 = 5 * 60 * 1000;
 const FOG_PER_FRAME: u32 = 256;
 const ICONS_EVERY_MS: u64 = 2_000;
 
-/// The create-ped task type, as its record's hash (the token differs per script program).
-const PED_TASK_TYPE: u64 = 0x50C4_00F3_3D4A_0D55;
+/// The task types of the creations, as their records' hashes (the token differs per script program).
+pub const PED_TASK_TYPE: u64 = 0x50C4_00F3_3D4A_0D55;
+pub const VEHICLE_TASK_TYPE: u64 = 0xB160_382E_3F59_FF92;
+const TOKENS_KEPT: usize = 16;
 const TASK_FRAMES: u32 = 300;
 
 /// What a ped creation has come to.
@@ -139,7 +141,8 @@ pub struct Title {
     blips: bool,
     places: bool,
     fog: bool,
-    token: Option<(usize, u64)>,
+    /// The tokens found: (program, task type, token).
+    tokens: Vec<(usize, u64, u64)>,
     pending: HashMap<u32, Pending>,
     next_ticket: u32,
     up_since: Option<u64>,
@@ -175,7 +178,7 @@ impl Title {
             blips,
             places,
             fog: map,
-            token: None,
+            tokens: Vec::new(),
             pending: HashMap::new(),
             next_ticket: 1,
             up_since: None,
@@ -357,17 +360,15 @@ impl Title {
 
     // ---- ped creation --------------------------------------------------------------------------
 
-    /// The last cell of the creation command: the calling script program's own token of the
-    /// create-ped task type.
-    pub fn ped_token(&mut self) -> Option<u64> {
+    /// The last cell of a creation command: the calling script program's own token of that
+    /// command's task type.
+    pub fn token_of(&mut self, task: u64) -> Option<u64> {
         if !self.tasks {
             return None;
         }
         let program = self.program()?;
-        if let Some((p, token)) = self.token
-            && p == program
-        {
-            return Some(token);
+        if let Some(t) = self.tokens.iter().find(|t| t.0 == program && t.1 == task) {
+            return Some(t.2);
         }
         // The program's type ranges: {module, _, first token | end << 32}; a module's records are
         // 136 bytes each, the type's hash at +0x10.
@@ -379,9 +380,12 @@ impl Title {
             let (first, end) = (tokens as u32, (tokens >> 32) as u32);
             for k in 0..end.saturating_sub(first).min(1 << 17) {
                 match read::<u64>(records + k as usize * 136 + 0x10) {
-                    Some(PED_TASK_TYPE) => {
+                    Some(t) if t == task => {
                         let token = (first + k) as u64;
-                        self.token = Some((program, token));
+                        if self.tokens.len() >= TOKENS_KEPT {
+                            self.tokens.clear();
+                        }
+                        self.tokens.push((program, task, token));
                         return Some(token);
                     }
                     Some(_) => {}
@@ -427,7 +431,7 @@ impl Title {
                 if let Some(p) = self.pending.remove(&ticket) {
                     Box::leak(p.holder);
                 }
-                tracing::warn!("online: a ped was not made after {TASK_FRAMES} frames");
+                tracing::warn!("online: a ped or a vehicle was not made after {TASK_FRAMES} frames");
                 return PedTask::Refused;
             }
             return PedTask::Waiting;
@@ -510,7 +514,7 @@ mod tests {
         let mut t = Title::at(image.as_ptr() as usize, image.len());
         assert!(!t.map_available() && !t.tasks && !t.blips && !t.places && !t.fog);
         assert!(!t.map_open() && !t.launch_map());
-        assert_eq!(t.ped_token(), None);
+        assert_eq!(t.token_of(PED_TASK_TYPE), None);
         assert_eq!(t.poll_task(7), PedTask::Refused, "a ticket never given");
         let mut asked = 0;
         t.map_upkeep(0, &mut |_, _| {

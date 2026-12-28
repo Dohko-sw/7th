@@ -26,7 +26,8 @@ def main() -> None:
         sys.exit(f"{page} is not the phone's page")
     files = {f"bin/phone/{p.relative_to(page).as_posix()}": p for p in sorted(page.rglob("*")) if p.is_file()}
     listed = {"version": version, "engine_sha256": hashlib.sha256(data).hexdigest(), "files": list(files)}
-    target = out / f"online-{version}-windows-x64.zip"
+    # `0.9.7+5` in the files is 0.9.7.5 to people.
+    target = out / f"online-{version.replace('+', '.')}-windows-x64.zip"
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as pack:
         pack.writestr("bin/7th.exe", data)
         for name, path in files.items():

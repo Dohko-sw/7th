@@ -36,6 +36,9 @@
 mod atlas;
 mod atlas_places;
 pub mod body;
+pub mod cars;
+pub mod crowd;
+pub mod street;
 pub mod clothes;
 pub mod config;
 pub mod deeds;
@@ -58,8 +61,10 @@ pub mod phone;
 pub mod rank;
 pub mod remotes;
 pub mod photo;
+mod pictos;
 pub mod shape;
 pub mod circle;
+pub mod sellers;
 mod machines;
 pub mod shops;
 pub mod shops_paint;
@@ -67,6 +72,7 @@ pub mod solo;
 pub mod stage;
 pub mod tick;
 pub mod ui;
+pub mod walk;
 pub mod wallet;
 
 use std::collections::HashMap;
@@ -162,6 +168,7 @@ pub fn install(
         shape::Shapes::at(image.0),
         manner::Manners::at(image.0),
         solo::Solo::at(image.0),
+        crowd::Crowd::at(image.0, image.1),
         camera,
     );
     let (shared, tx) = net::start(&cfg)?;

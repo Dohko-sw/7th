@@ -32,12 +32,12 @@ pub mod sim;
 mod timeline;
 pub mod wardrobe;
 pub use look::Look;
-pub use timeline::Timeline;
+pub use timeline::{Timeline, turn};
 
 use std::collections::BTreeMap;
 
 pub const MAGIC: [u8; 2] = *b"VM";
-pub const VERSION: u16 = 12;
+pub const VERSION: u16 = 13;
 pub const DEFAULT_PORT: u16 = 7790;
 /// Bytes of a session token (the launcher's login gives it, HELLO carries it).
 pub const TOKEN_LEN: usize = 32;
@@ -75,6 +75,8 @@ pub const ITEM_SPAWN: u8 = 7;
 pub const ITEM_CHAT: u8 = 8;
 /// Client to server: what the game's own check of itself found (`REPORT_*`).
 pub const ITEM_REPORT: u8 = 9;
+/// (Client to server.) The player drives a vehicle someone else has.
+pub const ITEM_TAKE: u8 = 10;
 
 /// Nothing forbidden is loaded in the game. Said again and again: a game that stops saying it is
 /// not checking itself any more.
@@ -102,6 +104,8 @@ pub const NODE_HEALTH: u8 = 5;
 pub const NODE_LEVEL: u8 = 6;
 /// How the character walks and looks at the world ([`roster::Manner`]): the server's word too.
 pub const NODE_MANNER: u8 = 7;
+/// What a vehicle or a passer-by is made as ([`Model`]).
+pub const NODE_MODEL: u8 = 8;
 
 // Event kinds (things that happen at a moment).
 pub const EVENT_JUMP: u8 = 1;
@@ -169,6 +173,8 @@ pub enum Item {
     Chat { from: u16, text: String },
     /// Client to server: what the game's check of itself found (`REPORT_*`).
     Report { kind: u8, text: String },
+    /// Client to server: the vehicle `net` is mine from now on, I am at its wheel.
+    Take { net: u16 },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -294,6 +300,10 @@ impl W {
                 self.u8(*kind);
                 self.bytes(clip_to(text, MAX_DATA).as_bytes());
             }
+            Item::Take { net } => {
+                self.u8(ITEM_TAKE);
+                self.u16(*net);
+            }
         }
     }
 }
@@ -375,6 +385,7 @@ impl<'a> R<'a> {
             ITEM_SPAWN => Item::Spawn { pos: [self.f32()?, self.f32()?, self.f32()?], heading: self.f32()? },
             ITEM_CHAT => Item::Chat { from: self.u16()?, text: String::from_utf8(self.bytes()?).ok()? },
             ITEM_REPORT => Item::Report { kind: self.u8()?, text: String::from_utf8(self.bytes()?).ok()? },
+            ITEM_TAKE => Item::Take { net: self.u16()? },
             _ => return None,
         })
     }
@@ -387,6 +398,7 @@ pub fn node_ok(node: u8, data: &[u8]) -> bool {
         NODE_APPEARANCE => Look::decode(data).is_some(),
         NODE_WEAPON => data.len() == 9,
         NODE_VEHICLE | NODE_HEALTH => data.len() == 3,
+        NODE_MODEL => Model::decode(data).is_some(),
         _ => false,
     }
 }
@@ -607,6 +619,28 @@ pub fn read_vehicle(d: &[u8]) -> Option<(u16, i8)> {
     Some((u16::from_le_bytes(d.get(0..2)?.try_into().ok()?), *d.get(2)? as i8))
 }
 
+/// The MODEL node of a vehicle or a passer-by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Model {
+    pub model: u64,
+    /// Which of the model's looks (paint, clothes); 0: whichever.
+    pub look: u32,
+}
+
+impl Model {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut v = self.model.to_le_bytes().to_vec();
+        v.extend_from_slice(&self.look.to_le_bytes());
+        v
+    }
+
+    pub fn decode(d: &[u8]) -> Option<Model> {
+        let (model, look) = (d.get(0..8)?, d.get(8..)?);
+        let m = Model { model: u64::from_le_bytes(model.try_into().ok()?), look: u32::from_le_bytes(look.try_into().ok()?) };
+        (m.model != 0).then_some(m)
+    }
+}
+
 // ---- the reliable channel -------------------------------------------------------------------------
 
 /// The sending half of a reliable channel: items numbered from 1, sent again every `resend_ms`
@@ -773,6 +807,7 @@ mod tests {
             Msg::Rel { seq: 3, item: Item::Node { net: 3, node: NODE_APPEARANCE, version: 2, data: Look::plain(0xFBF1_DAE4_1545_B75D).encode() } },
             Msg::Rel { seq: 4, item: Item::Event { net: 3, t: 99, event: EVENT_JUMP, data: vec![] } },
             Msg::Rel { seq: 5, item: Item::Claim { local: 1, kind: ENTITY_VEHICLE } },
+            Msg::Rel { seq: 5, item: Item::Take { net: 300 } },
             Msg::Rel { seq: 6, item: Item::Blob { kind: blob::KIND_EVENT, more: true, data: vec![1, 2, 3] } },
             Msg::Ack { upto: 10, mask: 0b101 },
         ];

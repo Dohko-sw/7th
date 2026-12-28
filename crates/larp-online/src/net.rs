@@ -5,7 +5,7 @@
 //! Silence of 8 s after WELCOME is a lost connection (as VI:MP counts it): the client is made
 //! anew and HELLO goes again (the `Client` retries HELLO every second by itself).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -17,7 +17,10 @@ use seventh_proto::group::Party;
 use seventh_proto::level::{Deed, Gain, Why, level_of};
 use seventh_proto::phone::{Call, Dues, Says};
 use seventh_proto::roster::{Answer, Ask, Entry, Manner, Roster};
-use seventh_proto::{ENTITY_PLAYER, Look, Msg, NODE_APPEARANCE, NODE_IDENTITY, NODE_LEVEL, NODE_MANNER, Pose, ServerInfo, Timeline, info_request};
+use seventh_proto::{
+    ENTITY_PLAYER, Look, Model, Msg, NODE_APPEARANCE, NODE_HEALTH, NODE_IDENTITY, NODE_LEVEL, NODE_MANNER, NODE_MODEL, NODE_VEHICLE, Pose, ServerInfo,
+    Timeline, info_request, read_health, read_vehicle,
+};
 
 use crate::Config;
 
@@ -30,6 +33,16 @@ pub enum Outgoing {
     Report { kind: u8, text: String },
     /// A state node of mine.
     Node { node: u8, data: Vec<u8> },
+    /// The pose of an entity of mine other than my player.
+    MoveOf { net: u16, pose: Pose },
+    /// A state node of one.
+    NodeOf { net: u16, node: u8, data: Vec<u8> },
+    /// An entity of mine to share; the answer is in [`Shared::mine`].
+    Claim { local: u16, kind: u8 },
+    /// Shared no more.
+    Release { net: u16 },
+    /// Someone else's vehicle, which I drive.
+    Take { net: u16 },
     /// A chat line.
     Say(String),
     /// Something about the account's characters; the server answers with the number.
@@ -70,6 +83,11 @@ pub struct RemoteView {
     pub look: Option<Look>,
     pub level: Option<u16>,
     pub manner: Manner,
+    /// What a vehicle or a passer-by is made as.
+    pub model: Option<Model>,
+    /// The vehicle a player is in, and the seat.
+    pub seat: Option<(u16, i8)>,
+    pub dead: bool,
     pub timeline: Timeline,
     /// Local time of the last pose sample received for it.
     pub last_rx: u64,
@@ -103,6 +121,11 @@ pub struct Shared {
     /// The newest SPAWN (x, y, z, heading) and a count that grows with each one.
     pub spawn: Option<([f32; 4], u32)>,
     pub remotes: BTreeMap<u16, RemoteView>,
+    /// Grows with each connection.
+    pub session: u32,
+    /// My shared entities: my number for each claimed, and all the network ids.
+    pub mine: BTreeMap<u16, u16>,
+    pub owned: BTreeSet<u16>,
     /// The last chat lines (at most `CHAT_KEPT`) and a count of all received.
     pub chat: VecDeque<ChatLine>,
     pub chat_seq: u64,
@@ -182,6 +205,9 @@ impl Shared {
             my_id: None,
             spawn: None,
             remotes: BTreeMap::new(),
+            session: 0,
+            mine: BTreeMap::new(),
+            owned: BTreeSet::new(),
             chat: VecDeque::new(),
             chat_seq: 0,
             rtt_ms: None,
@@ -250,6 +276,7 @@ struct Session {
     /// Local time of each remote's last pose sample.
     last_rx: BTreeMap<u16, u64>,
     spawn_seq: u32,
+    session: u32,
     chat_seq: u64,
     welcomed_logged: bool,
     /// Asked and not answered yet.
@@ -266,6 +293,7 @@ impl Session {
             token: token.to_vec(),
             last_rx: BTreeMap::new(),
             spawn_seq: 0,
+            session: 1,
             chat_seq: 0,
             welcomed_logged: false,
             asked: Vec::new(),
@@ -281,6 +309,7 @@ impl Session {
     /// A fresh client, same name and token: HELLO goes again.
     fn reconnect(&mut self) {
         self.client = Client::with_token(&self.name, self.token.clone());
+        self.session += 1;
         self.last_rx.clear();
         self.welcomed_logged = false;
         self.asked.clear();
@@ -313,6 +342,9 @@ impl Session {
         shared.my_id = self.client.id;
         shared.rtt_ms = self.client.clock.rtt_ms;
         shared.offset = self.client.clock.offset;
+        shared.session = self.session;
+        shared.mine.clone_from(&self.client.mine);
+        shared.owned.clone_from(&self.client.owned);
         if let Some(s) = self.client.spawn.take() {
             self.spawn_seq = self.spawn_seq.wrapping_add(1);
             shared.spawn = Some((s, self.spawn_seq));
@@ -330,6 +362,9 @@ impl Session {
             let look = r.nodes.get(&NODE_APPEARANCE).and_then(|(_, d)| Look::decode(d)).filter(|l| l.model != 0);
             let level = r.nodes.get(&NODE_LEVEL).and_then(|(_, d)| Some(u16::from_le_bytes(d[..].try_into().ok()?)));
             let manner = r.nodes.get(&NODE_MANNER).and_then(|(_, d)| Manner::decode(d)).unwrap_or_default();
+            let model = r.nodes.get(&NODE_MODEL).and_then(|(_, d)| Model::decode(d));
+            let seat = r.nodes.get(&NODE_VEHICLE).and_then(|(_, d)| read_vehicle(d)).filter(|v| v.0 != 0);
+            let dead = r.nodes.get(&NODE_HEALTH).and_then(|(_, d)| read_health(d)).is_some_and(|h| h.1);
             shared.remotes.insert(
                 *net,
                 RemoteView {
@@ -340,6 +375,9 @@ impl Session {
                     look,
                     level,
                     manner,
+                    model,
+                    seat,
+                    dead,
                     timeline: r.timeline.clone(),
                     last_rx: self.last_rx.get(net).copied().unwrap_or(0),
                 },
@@ -583,6 +621,20 @@ fn run(server: &str, name: &str, token: &[u8], rx: Receiver<Outgoing>, shared: A
                         session.client.set_node(net, node, data);
                     }
                 }
+                Outgoing::MoveOf { net, pose } => {
+                    if session.client.owned.contains(&net) {
+                        session.client.send_move(net, pose, now);
+                    }
+                }
+                Outgoing::NodeOf { net, node, data } => {
+                    if session.client.owned.contains(&net) {
+                        session.client.set_node(net, node, data);
+                    }
+                }
+                Outgoing::Claim { local, kind } if session.client.id.is_some() => session.client.claim(local, kind),
+                Outgoing::Claim { .. } => {}
+                Outgoing::Release { net } => session.client.release(net),
+                Outgoing::Take { net } => session.client.take(net),
                 Outgoing::Say(text) => session.client.say(&text),
                 Outgoing::Call(call) => session.client.send_blob(KIND_PHONE, &call.encode()),
                 Outgoing::Deed(deed) => session.client.send_blob(KIND_DEED, &deed.encode()),
@@ -816,7 +868,7 @@ mod tests {
         for (net, kind) in [(1u16, ENTITY_PLAYER), (2, ENTITY_PLAYER), (3, seventh_proto::ENTITY_VEHICLE)] {
             sh.remotes.insert(
                 net,
-                RemoteView { net, owner: net, kind, name: String::new(), look: None, level: None, manner: Manner::default(), timeline: Timeline::default(), last_rx: 0 },
+                RemoteView { net, owner: net, kind, name: String::new(), look: None, level: None, manner: Manner::default(), model: None, seat: None, dead: false, timeline: Timeline::default(), last_rx: 0 },
             );
         }
         assert_eq!(sh.players_online(), 3, "two came in since the last answer; a car is nobody");

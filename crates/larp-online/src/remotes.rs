@@ -1,16 +1,19 @@
 //! The other players' peds: one creation started per frame (the model requested first, without
-//! blocking; the game takes some frames to make the ped), made passive, placed each frame from the timeline, deleted when the player is gone or has sent
-//! no pose for 5 s, created again when the game deleted the ped. Pure bookkeeping over [`Game`].
+//! blocking; the game takes some frames to make the ped), made passive, walked after its player
+//! ([`crate::walk`]) or sat in the vehicle they are in ([`crate::cars`]), deleted when the player is
+//! gone or has sent no pose for 5 s, created again when the game deleted the ped. Pure bookkeeping
+//! over [`Game`].
 
 use std::collections::BTreeMap;
 
-use seventh_proto::{Look, Pose};
+use seventh_proto::{Look, Model, Pose};
 
 use crate::dress::{Dresser, needs_new};
 use crate::engine::PedTask;
 use crate::faces::Cast;
 use crate::manner::Keeper;
 use crate::natives::{As, Entity, Game};
+use crate::walk::{Own, Walker};
 use seventh_proto::roster::Manner;
 
 /// A remote without a pose sample for this long has its ped removed.
@@ -20,6 +23,17 @@ const RETRY_MS: u64 = 3_000;
 /// A model requested for this long and still not loaded is given up as bad; a face takes longer,
 /// two people are read for it ([`crate::faces`]).
 const MODEL_WAIT_MS: u64 = 25_000;
+/// Between tries to put a ped in its seat; and the time a ped has to get out by itself.
+const SEAT_EVERY_MS: u64 = 1_000;
+const GET_OUT_MS: u64 = 2_000;
+
+/// Where a player sits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Seat {
+    /// This game's vehicle; `None`: not here yet.
+    pub car: Option<Entity>,
+    pub seat: i8,
+}
 
 /// What the tick knows of one remote this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -28,8 +42,13 @@ pub struct RemoteInfo {
     /// Its APPEARANCE, if any.
     pub look: Option<Look>,
     pub manner: Manner,
-    /// Where it is at the render time (the timeline 120 ms behind), if it has samples.
+    /// Where it is, as far as its last speed says, if it has samples.
     pub pose: Option<Pose>,
+    /// In a vehicle.
+    pub seat: Option<Seat>,
+    pub dead: bool,
+    /// Not a player but one of the street's, made as this.
+    pub npc: Option<Model>,
     /// A pose arrived within `STALE_MS`.
     pub fresh: bool,
 }
@@ -44,10 +63,43 @@ pub struct RemotePed {
     /// The look it is made in and dressed in, unless it shows as the fallback.
     dresser: Option<Dresser>,
     manner: Keeper,
+    walker: Walker,
+    sits: Sits,
+    /// Lies there dead.
+    down: bool,
     /// When the model request started.
     pub requested_at: Option<u64>,
     pub fails: u8,
     pub next_try: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Sits {
+    #[default]
+    No,
+    /// Its vehicle is not here yet.
+    Hidden,
+    In { car: Entity, seat: i8, tried: u64 },
+    Out { since: u64 },
+}
+
+/// Copies on their way out: out of sight at once, deleted a little later and few at a time. All
+/// at once stops the game for a moment, and one can still be needed by who holds on to it.
+#[derive(Debug, Default)]
+pub(crate) struct Bin(std::collections::VecDeque<(Entity, u64)>);
+
+const BIN_MS: u64 = 2_000;
+const BIN_AT_ONCE: usize = 2;
+
+impl Bin {
+    pub(crate) fn add(&mut self, now: u64, e: Entity) {
+        self.0.push_back((e, now));
+    }
+
+    pub(crate) fn due(&mut self, now: u64) -> impl Iterator<Item = Entity> {
+        let n = self.0.iter().take(BIN_AT_ONCE).take_while(|b| now.saturating_sub(b.1) >= BIN_MS).count();
+        self.0.drain(..n).map(|b| b.0)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -58,6 +110,7 @@ pub struct RemotePeds {
     fallback: u64,
     /// Creations whose player left meanwhile: the ped is deleted once it is there.
     orphans: Vec<u32>,
+    bin: Bin,
     pub created: u32,
     pub recreated: u32,
     pub deleted: u32,
@@ -75,6 +128,10 @@ impl RemotePeds {
 
     pub fn len(&self) -> usize {
         self.peds.values().filter(|p| p.ped.is_some()).count()
+    }
+
+    fn who(&self) -> &'static str {
+        if self.fallback == 0 { "passer-by" } else { "player" }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -112,7 +169,8 @@ impl RemotePeds {
 
     /// The creations nobody waits for any more: deleted as they come. Every frame, whatever the
     /// phase (a task must be asked until it is done).
-    pub fn sweep(&mut self, g: &mut impl Game) {
+    pub fn sweep(&mut self, g: &mut impl Game, now: u64) {
+        self.bin.due(now).for_each(|e| g.delete_ped(e));
         self.orphans.retain(|&t| match g.poll_ped(t) {
             PedTask::Waiting => true,
             PedTask::Refused => false,
@@ -132,7 +190,13 @@ impl RemotePeds {
             if let Some(p) = self.peds.remove(&net) {
                 self.orphans.extend(p.task);
                 if let Some(e) = p.ped {
-                    g.delete_ped(e);
+                    if self.fallback == 0 {
+                        // Of these there are many.
+                        g.hide_body(e, true);
+                        self.bin.add(now, e);
+                    } else {
+                        g.delete_ped(e);
+                    }
                     self.deleted += 1;
                 }
             }
@@ -162,8 +226,8 @@ impl RemotePeds {
             let Some(want) = self.look_for(r.look) else { continue };
             let Some(p) = self.peds.get_mut(&r.net) else { continue };
             match (&mut p.dresser, p.ped) {
-                (Some(d), Some(_)) if *d.look() == want => {}
-                (Some(d), Some(_)) if !needs_new(d.look(), &want) => d.change(want),
+                (Some(d), Some(_)) if *d.look() == want && !d.broken() => {}
+                (Some(d), Some(_)) if !d.broken() && !needs_new(d.look(), &want) => d.change(want),
                 (_, Some(e)) => {
                     g.delete_ped(e);
                     (p.ped, p.dresser) = (None, None);
@@ -172,8 +236,19 @@ impl RemotePeds {
                 _ => {}
             }
         }
+        // Alive again: a new one.
+        for r in remotes.iter().filter(|r| !r.dead) {
+            if let Some(p) = self.peds.get_mut(&r.net).filter(|p| p.down)
+                && let Some(e) = p.ped.take()
+            {
+                g.delete_ped(e);
+                (p.dresser, p.down) = (None, false);
+                self.deleted += 1;
+            }
+        }
         // The creations under way.
         let waiting: Vec<(u16, u32)> = self.peds.iter().filter_map(|(n, p)| p.task.map(|t| (*n, t))).collect();
+        let who = self.who();
         for (net, ticket) in waiting {
             match g.poll_ped(ticket) {
                 PedTask::Waiting => {}
@@ -183,7 +258,8 @@ impl RemotePeds {
                     self.created += 1;
                     if let Some(p) = self.peds.get_mut(&net) {
                         (p.ped, p.task, p.fails, p.requested_at) = (Some(e), None, 0, None);
-                        tracing::info!("online: player {net}'s ped created with model {:#018x}", p.model);
+                        (p.walker, p.sits, p.down) = Default::default();
+                        tracing::info!("online: {who} {net}'s ped created with model {:#018x}", p.model);
                     }
                 }
             }
@@ -214,17 +290,42 @@ impl RemotePeds {
         for r in remotes {
             let Some(p) = self.peds.get_mut(&r.net) else { continue };
             let (Some(e), Some(pose)) = (p.ped, r.pose) else { continue };
-            g.set_coords_no_offset(e, pose.pos);
-            g.set_heading(e, pose.heading);
-            g.set_velocity(e, pose.vel);
+            if r.dead {
+                if !std::mem::replace(&mut p.down, true) {
+                    g.kill(e);
+                }
+                continue;
+            }
+            if p.seated(g, now, e, r.seat, &pose) {
+                p.walk(g, now, e, &pose);
+            }
             if let Some(d) = &p.dresser {
                 g.shape(now, e, &d.look().figure);
             }
-            p.manner.hold(g, now, e, r.manner);
+            if r.npc.is_none() {
+                p.manner.hold(g, now, e, r.manner);
+            }
+        }
+    }
+
+    fn create_npc(&mut self, g: &mut impl Game, now: u64, net: u16, m: Model, pose: Pose) {
+        let p = self.peds.entry(net).or_default();
+        p.model = m.model;
+        let since = *p.requested_at.get_or_insert(now);
+        if g.request_model(m.model) {
+            let look = if m.look == 0 { As::Any } else { As::Look(m.look) };
+            p.task = g.start_ped(m.model, look, pose.pos, pose.heading);
+        }
+        // Refused, or it does not load: the street does without for a while.
+        if p.task.is_none() && (g.request_model(m.model) || now.saturating_sub(since) >= MODEL_WAIT_MS) {
+            (p.requested_at, p.next_try) = (None, now + RETRY_MS);
         }
     }
 
     fn create(&mut self, g: &mut impl Game, now: u64, r: &RemoteInfo) {
+        if let (Some(m), Some(pose)) = (r.npc, r.pose) {
+            return self.create_npc(g, now, r.net, m, pose);
+        }
         let look = self.look_for(r.look);
         let model = look.map_or(self.fallback, |l| l.model);
         let entry = self.peds.entry(r.net).or_default();
@@ -271,7 +372,10 @@ impl RemotePeds {
         p.requested_at = None;
         p.task = None;
         let model = p.model;
-        if model != self.fallback {
+        if self.fallback == 0 {
+            // One of the street's: again later, perhaps.
+            p.next_try = now + RETRY_MS;
+        } else if model != self.fallback {
             self.give_up_model(net, model, now);
         } else {
             p.next_try = now + RETRY_MS;
@@ -294,6 +398,84 @@ impl RemotePeds {
     }
 }
 
+impl RemotePed {
+    /// In or out of a vehicle; true: it goes on foot.
+    fn seated(&mut self, g: &mut impl Game, now: u64, ped: Entity, want: Option<Seat>, pose: &Pose) -> bool {
+        if self.sits == Sits::Hidden && want.is_none_or(|s| s.car.is_some()) {
+            g.hide_body(ped, false);
+            g.make_passive(ped);
+            self.sits = Sits::No;
+        }
+        match want {
+            Some(Seat { car: None, .. }) => {
+                if self.sits != Sits::Hidden {
+                    g.hide_body(ped, true);
+                    self.sits = Sits::Hidden;
+                }
+                g.set_coords_no_offset(ped, pose.pos);
+                false
+            }
+            Some(Seat { car: Some(car), seat }) => {
+                let due = match self.sits {
+                    Sits::In { car: c, seat: s, tried } if (c, s) == (car, seat) => now.saturating_sub(tried) >= SEAT_EVERY_MS,
+                    _ => true,
+                };
+                if due {
+                    if g.in_seat(car, seat as i32) != Some(ped) {
+                        g.put_in_seat(ped, car, seat as i32);
+                    }
+                    self.sits = Sits::In { car, seat, tried: now };
+                    self.walker = Walker::default();
+                }
+                false
+            }
+            None => match self.sits {
+                Sits::In { .. } => {
+                    g.get_out(ped);
+                    self.sits = Sits::Out { since: now };
+                    false
+                }
+                Sits::Out { since } if g.vehicle_of(ped).is_some() => {
+                    if now.saturating_sub(since) < GET_OUT_MS {
+                        return false;
+                    }
+                    g.clear_tasks(ped);
+                    g.set_coords_no_offset(ped, pose.pos);
+                    self.sits = Sits::No;
+                    true
+                }
+                _ => {
+                    self.sits = Sits::No;
+                    true
+                }
+            },
+        }
+    }
+
+    fn walk(&mut self, g: &mut impl Game, now: u64, ped: Entity, pose: &Pose) {
+        let (Some(pos), Some(heading)) = (g.coords(ped), g.heading(ped)) else { return };
+        let act = self.walker.step(now, Own { pos, heading }, pose);
+        if let Some(p) = act.place {
+            g.set_coords_no_offset(ped, p);
+        }
+        if let Some(h) = act.heading {
+            g.set_heading(ped, h);
+        }
+        if let Some(v) = act.velocity {
+            g.set_velocity(ped, v);
+        }
+        if act.jump {
+            g.jump(ped);
+        }
+        if let Some(go) = &act.go {
+            g.go_to(ped, go);
+        }
+        if let Some(b) = act.blend {
+            g.hold_pace(ped, b);
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod fake {
     //! A game that remembers what was asked of it.
@@ -310,6 +492,16 @@ pub(crate) mod fake {
     #[derive(Debug, Default)]
     pub(crate) struct FakeGame {
         pub(crate) player: Option<Entity>,
+        /// Who sits where, and what the player is getting into.
+        pub(crate) seated: BTreeMap<Entity, (Entity, i32)>,
+        pub(crate) getting_in: Option<(Entity, i32)>,
+        /// The game's own street, and what was asked of it.
+        pub(crate) street: Vec<crate::crowd::Near>,
+        pub(crate) emptied: Vec<([f32; 3], f32, Vec<Entity>)>,
+        pub(crate) filled: Vec<f32>,
+        pub(crate) let_go: Vec<Entity>,
+        pub(crate) rotations: BTreeMap<Entity, [f32; 3]>,
+        pub(crate) velocities: BTreeMap<Entity, [f32; 3]>,
         pub(crate) frame: u32,
         pub(crate) thread: u32,
         pub(crate) loading: bool,
@@ -369,6 +561,9 @@ pub(crate) mod fake {
         pub(crate) drawn: BTreeMap<Entity, Vec<Drawn>>,
         pub(crate) wearable: BTreeMap<u32, u32>,
         pub(crate) never_lands: BTreeSet<u32>,
+        /// Looks made again as a whole, and the pieces that drops.
+        pub(crate) builds: u32,
+        pub(crate) build_drops: BTreeSet<u32>,
         /// The look every ped is made in.
         pub(crate) preset: u32,
         /// What people of a model are drawn with; what each ped was made in.
@@ -390,6 +585,8 @@ pub(crate) mod fake {
         pub(crate) weapons: BTreeMap<u32, i32>,
         /// The ground everywhere, and the marks on it.
         pub(crate) ground: Option<f32>,
+        /// Something on it between two x, this high.
+        pub(crate) counter: Option<(f32, f32, f32)>,
         pub(crate) machines: Vec<[f32; 3]>,
         pub(crate) marks: BTreeMap<i32, ([f32; 3], f32)>,
         pub(crate) next_mark: i32,
@@ -402,6 +599,14 @@ pub(crate) mod fake {
     }
 
     impl FakeGame {
+        pub(crate) fn add_vehicle(&mut self, e: Entity, model: u64, at: [f32; 3]) {
+            self.existing.insert(e);
+            self.models.insert(e, model);
+            self.coords.insert(e, at);
+            self.rotations.insert(e, [0.0; 3]);
+            self.headings.insert(e, 0.0);
+        }
+
         pub(crate) fn in_world() -> FakeGame {
             let player = [0x5EED, 1];
             let mut g = FakeGame {
@@ -485,6 +690,87 @@ pub(crate) mod fake {
         }
         fn set_velocity(&mut self, e: Entity, vel: [f32; 3]) {
             self.log.push(format!("vel {e:?} {vel:?}"));
+            self.velocities.insert(e, vel);
+        }
+        fn velocity(&mut self, e: Entity) -> Option<[f32; 3]> {
+            self.velocities.get(&e).copied()
+        }
+        fn rotation(&mut self, e: Entity) -> Option<[f32; 3]> {
+            self.rotations.get(&e).copied()
+        }
+        fn set_rotation(&mut self, e: Entity, rot: [f32; 3]) {
+            self.rotations.insert(e, rot);
+        }
+        fn go_to(&mut self, ped: Entity, go: &crate::walk::Go) {
+            self.log.push(format!("go {ped:?} {:?}", go.to));
+        }
+        fn hold_pace(&mut self, _ped: Entity, _blend: f32) {}
+        fn jump(&mut self, ped: Entity) {
+            self.log.push(format!("jump {ped:?}"));
+        }
+        fn start_vehicle(&mut self, model: u64, pos: [f32; 3], _heading: f32) -> Option<u32> {
+            self.next_handle += 1;
+            let e = [self.next_handle, 0];
+            self.add_vehicle(e, model, pos);
+            self.making.push((self.next_handle as u32, self.making_takes, e));
+            Some(self.next_handle as u32)
+        }
+        fn keep_vehicle(&mut self, _vehicle: Entity, _copy: bool) {}
+        fn hide_vehicle(&mut self, vehicle: Entity, hide: bool) {
+            self.hidden.push((vehicle, hide));
+        }
+        fn streets(&mut self, _around: [f32; 3], _radius: f32) -> Option<Vec<crate::crowd::Near>> {
+            Some(self.street.clone())
+        }
+        fn empty_streets(&mut self, around: [f32; 3], radius: f32, keep: &[Entity]) {
+            self.emptied.push((around, radius, keep.to_vec()));
+        }
+        fn fill_streets(&mut self, share: f32) {
+            self.filled.push(share);
+        }
+        fn preset(&mut self, _vehicle: Entity) -> Option<u32> {
+            Some(6)
+        }
+        fn apply_preset(&mut self, vehicle: Entity, preset: u32) -> bool {
+            self.log.push(format!("preset {vehicle:?} {preset}"));
+            true
+        }
+        fn kill(&mut self, ped: Entity) {
+            self.log.push(format!("kill {ped:?}"));
+        }
+        fn delete_vehicle(&mut self, vehicle: Entity) {
+            self.existing.remove(&vehicle);
+            self.deleted.push(vehicle);
+        }
+        fn let_go(&mut self, e: Entity) {
+            self.let_go.push(e);
+        }
+        fn engine_on(&mut self, vehicle: Entity) {
+            self.log.push(format!("engine {vehicle:?}"));
+        }
+        fn on_wheels(&mut self, _vehicle: Entity) -> bool {
+            true
+        }
+        fn vehicle_of(&mut self, ped: Entity) -> Option<Entity> {
+            self.seated.get(&ped).map(|s| s.0)
+        }
+        fn in_seat(&mut self, vehicle: Entity, seat: i32) -> Option<Entity> {
+            self.seated.iter().find(|s| *s.1 == (vehicle, seat)).map(|s| *s.0)
+        }
+        fn seats(&mut self, _vehicle: Entity) -> i32 {
+            3
+        }
+        fn put_in_seat(&mut self, ped: Entity, vehicle: Entity, seat: i32) {
+            self.seated.insert(ped, (vehicle, seat));
+        }
+        fn get_in(&mut self, ped: Entity, vehicle: Entity, seat: i32) {
+            self.log.push(format!("get in {ped:?} {vehicle:?} {seat}"));
+        }
+        fn get_out(&mut self, ped: Entity) {
+            self.log.push(format!("get out {ped:?}"));
+        }
+        fn getting_in(&mut self, _ped: Entity) -> Option<(Entity, i32)> {
+            self.getting_in
         }
         fn player_teleport(&mut self, pos: [f32; 3], heading: f32) {
             self.teleports += 1;
@@ -534,8 +820,9 @@ pub(crate) mod fake {
         fn heal(&mut self, _ped: Entity, part: f32) {
             self.facts.health = self.facts.health.map(|h| (h + part).min(1.0));
         }
-        fn ground(&mut self, _from: [f32; 3]) -> Option<f32> {
-            self.ground
+        fn ground(&mut self, from: [f32; 3]) -> Option<f32> {
+            let on = self.counter.filter(|c| (c.0..=c.1).contains(&from[0])).map_or(0.0, |c| c.2);
+            self.ground.map(|z| if z + on <= from[2] { z + on } else { z })
         }
         fn mark(&mut self, at: [f32; 3], radius: f32) -> Option<i32> {
             self.next_mark += 1;
@@ -693,6 +980,12 @@ pub(crate) mod fake {
         fn take_piece_off(&mut self, ped: Entity, item: u32) {
             self.drawn.entry(ped).or_default().retain(|d| d.item != item);
         }
+        fn build_look(&mut self, ped: Entity) -> bool {
+            self.builds += 1;
+            let drops = &self.build_drops;
+            self.drawn.entry(ped).or_default().retain(|d| !drops.contains(&d.item));
+            true
+        }
         fn looks_of(&mut self, _ped: Entity) -> Vec<u32> {
             vec![self.preset, 0x88]
         }
@@ -758,7 +1051,7 @@ mod tests {
 
     fn info(net: u16, model: Option<u64>, x: f32) -> RemoteInfo {
         let look = model.map(|model| Look { model, ..Look::default() });
-        RemoteInfo { net, look, manner: Manner::default(), pose: Some(Pose { pos: [x, 0.0, 0.0], ..Pose::default() }), fresh: true }
+        RemoteInfo { net, look, manner: Manner::default(), pose: Some(Pose { pos: [x, 0.0, 0.0], ..Pose::default() }), seat: None, dead: false, npc: None, fresh: true }
     }
 
     #[test]
@@ -776,10 +1069,13 @@ mod tests {
         assert_eq!(g.created.len(), 3);
         assert_eq!(peds.get(1).unwrap().model, BOB);
         assert_eq!(peds.get(2).unwrap().model, FALLBACK, "no appearance: the fallback");
-        // Each frame every ped is placed from its pose.
+        // Where it belongs, it is left alone; far off it is put there.
         g.set_coords = 0;
         peds.update(&mut g, 1048, &remotes);
-        assert_eq!(g.set_coords, 3);
+        assert_eq!(g.set_coords, 0);
+        g.coords.insert(peds.get(1).unwrap().ped.unwrap(), [50.0, 0.0, 0.0]);
+        peds.update(&mut g, 1064, &remotes);
+        assert_eq!(g.set_coords, 1);
         assert!(g.log.iter().any(|l| l.starts_with("passive")));
     }
 
@@ -884,6 +1180,67 @@ mod tests {
     }
 
     #[test]
+    fn someone_of_the_street_is_made_as_theirs_and_lies_where_they_died() {
+        let mut g = FakeGame::in_world();
+        g.loaded_models.insert(0x55);
+        let mut peds = RemotePeds::new(0);
+        let mut r = [RemoteInfo { npc: Some(Model { model: 0x55, look: 9 }), ..info(1, None, 1.0) }];
+        for t in 0..3 {
+            peds.update(&mut g, t * 16, &r);
+        }
+        let ped = peds.get(1).unwrap().ped.unwrap();
+        assert_eq!(g.models[&ped], 0x55);
+        r[0].dead = true;
+        peds.update(&mut g, 64, &r);
+        peds.update(&mut g, 80, &r);
+        assert_eq!(g.log.iter().filter(|l| **l == format!("kill {ped:?}")).count(), 1);
+        // A player gets up again as a new ped.
+        r[0].dead = false;
+        peds.update(&mut g, 96, &r);
+        assert!(g.deleted.contains(&ped));
+    }
+
+    #[test]
+    fn a_player_walks_sits_and_gets_out() {
+        let mut g = FakeGame::in_world();
+        g.loaded_models.insert(FALLBACK);
+        let car = [77, 0];
+        g.add_vehicle(car, 5, [1.0, 0.0, 0.0]);
+        let mut peds = RemotePeds::new(FALLBACK);
+        let mut r = [info(1, None, 1.0)];
+        for t in 0..3 {
+            peds.update(&mut g, t * 16, &r);
+        }
+        let ped = peds.get(1).unwrap().ped.unwrap();
+        r[0].pose.as_mut().unwrap().vel = [1.5, 0.0, 0.0];
+        peds.update(&mut g, 64, &r);
+        assert!(g.log.last().is_some_and(|l| l.starts_with("go")), "{:?}", g.log.last());
+        // In a vehicle that is not here yet, then is.
+        r[0].seat = Some(Seat { car: None, seat: 0 });
+        peds.update(&mut g, 80, &r);
+        peds.update(&mut g, 96, &r);
+        assert_eq!(g.hidden, [(ped, true)]);
+        r[0].seat = Some(Seat { car: Some(car), seat: 0 });
+        peds.update(&mut g, 112, &r);
+        assert_eq!((g.hidden.last(), g.seated.get(&ped)), (Some(&(ped, false)), Some(&(car, 0))));
+        // Fallen off: back in the seat a moment later.
+        g.seated.clear();
+        peds.update(&mut g, 128, &r);
+        assert!(g.seated.is_empty());
+        peds.update(&mut g, 1200, &r);
+        assert_eq!(g.seated.get(&ped), Some(&(car, 0)));
+        // Out by itself, or in the end by us.
+        r[0].seat = None;
+        peds.update(&mut g, 1216, &r);
+        assert!(g.log.contains(&format!("get out {ped:?}")));
+        g.set_coords = 0;
+        peds.update(&mut g, 1232, &r);
+        assert_eq!(g.set_coords, 0);
+        peds.update(&mut g, 3300, &r);
+        assert_eq!(g.set_coords, 1);
+    }
+
+    #[test]
     fn a_player_who_leaves_while_their_ped_is_made_leaves_none_behind() {
         let mut g = FakeGame::in_world();
         g.loaded_models.insert(FALLBACK);
@@ -893,11 +1250,11 @@ mod tests {
         assert_eq!(g.created.len(), 1);
         peds.update(&mut g, 16, &[]);
         for _ in 0..3 {
-            peds.sweep(&mut g);
+            peds.sweep(&mut g, 0);
         }
         assert!(g.deleted.is_empty(), "not there yet");
         for _ in 0..4 {
-            peds.sweep(&mut g);
+            peds.sweep(&mut g, 0);
         }
         assert_eq!(g.deleted, g.created);
     }

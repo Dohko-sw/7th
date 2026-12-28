@@ -3,6 +3,7 @@
 //! (client/vimp.cpp does the same in C++), and what the tests measure.
 
 use std::collections::VecDeque;
+use std::f32::consts::{PI, TAU};
 
 use crate::{tdiff, Pose};
 
@@ -18,7 +19,7 @@ pub struct Timeline {
 
 impl Default for Timeline {
     fn default() -> Self {
-        Timeline { samples: VecDeque::new(), max_extrapolate_ms: 250, cap: 64 }
+        Timeline { samples: VecDeque::new(), max_extrapolate_ms: 250, cap: 24 }
     }
 }
 
@@ -75,15 +76,20 @@ impl Timeline {
             out.pos[k] = a.pos[k] + (b.pos[k] - a.pos[k]) * f;
             out.vel[k] = a.vel[k] + (b.vel[k] - a.vel[k]) * f;
         }
-        let d = (b.heading - a.heading + 540.0).rem_euclid(360.0) - 180.0;
-        out.heading = (a.heading + d * f).rem_euclid(360.0);
+        // Angles are radians, as the game has them.
+        out.heading = (a.heading + turn(a.heading, b.heading) * f).rem_euclid(TAU);
         for k in 0..2 {
-            out.rot[k] = a.rot[k] + (b.rot[k] - a.rot[k]) * f;
+            out.rot[k] = a.rot[k] + turn(a.rot[k], b.rot[k]) * f;
         }
         // A state (jumping, in a car) shows from the sample that has it.
         out.flags = if f < 0.5 { a.flags } else { b.flags };
         Some(out)
     }
+}
+
+/// The short way round from one angle to another.
+pub fn turn(from: f32, to: f32) -> f32 {
+    (to - from + PI).rem_euclid(TAU) - PI
 }
 
 #[cfg(test)]
@@ -116,10 +122,10 @@ mod tests {
     #[test]
     fn heading_takes_the_short_way_round() {
         let mut tl = Timeline::default();
-        tl.push(0, Pose { heading: 350.0, ..Pose::default() });
-        tl.push(100, Pose { heading: 10.0, ..Pose::default() });
+        tl.push(0, Pose { heading: TAU - 0.2, ..Pose::default() });
+        tl.push(100, Pose { heading: 0.2, ..Pose::default() });
         let h = tl.at(50).unwrap().heading;
-        assert!(h < 0.01 || h > 359.99, "{h}");
+        assert!(h < 0.01 || h > TAU - 0.01, "{h}");
     }
 
     #[test]

@@ -174,12 +174,18 @@ one in a temporary folder.
   background threads every 20 s while the tab is shown and no game runs:
   `GET /status`, a UDP INFO round trip, `GET /news`, `GET /api/characters`.
   The gear (address) is in the private build only.
-- **Nobody logged in**: identifiant, mot de passe, "Se connecter"
-  (`POST /api/login`), "Créer un compte" (`POST /api/register`). The token is
-  kept, so one stays logged in; a 401 forgets it ("Session expirée").
+- **Nobody logged in** (`src/signin.rs`): two forms on the same card.
+  "Connexion": pseudo, mot de passe, "Se connecter" (`POST /api/login`).
+  "Créer un compte": the password twice, the server's rules under each field as
+  one types, "Créer mon compte" (`POST /api/register`). Going from one to the
+  other keeps the pseudo and wipes the passwords; so do a login that worked and
+  another tab. The eye shows a password; Enter sends, or goes to the field that
+  is not right yet. The token is kept, so one stays logged in; a 401 forgets it
+  ("Session expirée"). The passwords are never kept nor logged.
 
 `SEVENTH_SHOT=<file.png>` makes a debug build save a picture of this screen and
-close (`src/shot.rs`).
+close (`src/shot.rs`); `SEVENTH_SHOT_FORM`, `_TYPED`, `_SHOWN` and `_SEND`, there,
+choose a form, fill it and send it.
 
 - **GO, LANCER**: enabled when a token is saved, the server
   answered and the engine is ready. `App::start_online` mirrors `start_game`

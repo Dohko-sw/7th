@@ -3,7 +3,8 @@
 //! come. One change every few frames; every change is asynchronous and proved by reading what the
 //! ped is drawn with.
 
-use std::sync::LazyLock;
+use std::collections::BTreeSet;
+use std::sync::{LazyLock, Mutex};
 
 use seventh_proto::look::{
     BAG, BEARD, BOTTOM, DRESS, GLASSES, GLOVES, HAIR, HAIR_COLOUR, HAT, JACKET, MASK, SHIRT, SHOES, SLOTS, TATTOO,
@@ -21,6 +22,18 @@ const EVERY: u32 = 4;
 const LANDS_WITHIN: u32 = 90;
 /// A ped whose pieces cannot be read for this many frames is left as it is.
 const READ_WITHIN: u32 = 600;
+
+/// Frames a look made again as a whole takes to land, stays still for, and has at most.
+const BUILD_LANDS: u32 = 60;
+const BUILD_STILL: u32 = 48;
+const BUILD_WITHIN: u32 = 300;
+
+/// People a whole build lost pieces of: theirs is not made again.
+static UNBUILDABLE: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
+
+fn unbuildable() -> std::sync::MutexGuard<'static, BTreeSet<u64>> {
+    UNBUILDABLE.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// The category a duffel bag is in, whose name is not known.
 const DUFFEL: u32 = 0x9EE0_C21A;
@@ -81,6 +94,16 @@ enum State {
     Refused,
 }
 
+/// The whole look being made again, for the hair to take its colour ([`Game::build_look`]).
+#[derive(Clone, Debug, PartialEq)]
+enum Build {
+    No,
+    /// What the ped had on, what it was last seen with, and since when.
+    Landing { at: u32, had: Vec<Drawn>, last: Vec<Drawn>, still: u32 },
+    /// Pieces the build dropped, being put back.
+    Back { at: u32, lost: Vec<Drawn> },
+}
+
 /// One ped being dressed.
 #[derive(Clone, Debug)]
 pub struct Dresser {
@@ -94,6 +117,10 @@ pub struct Dresser {
     again: [bool; SLOTS],
     /// Tattoos to take off, and how often that is still asked for.
     off: Vec<(u32, u8)>,
+    build: Build,
+    /// The hair, its colour and the beard the look was last made whole with.
+    built: Option<[Option<Worn>; 3]>,
+    broken: bool,
 }
 
 /// Times a tattoo still there is asked off.
@@ -101,7 +128,18 @@ const OFF_ASKS: u8 = 10;
 
 impl Dresser {
     pub fn new(look: Look) -> Dresser {
-        Dresser { look, slots: [State::Todo; SLOTS], tick: 0, unread: 0, done: false, again: [false; SLOTS], off: Vec::new() }
+        Dresser {
+            look,
+            slots: [State::Todo; SLOTS],
+            tick: 0,
+            unread: 0,
+            done: false,
+            again: [false; SLOTS],
+            off: Vec::new(),
+            build: Build::No,
+            built: None,
+            broken: false,
+        }
     }
 
     pub fn look(&self) -> &Look {
@@ -110,6 +148,11 @@ impl Dresser {
 
     pub fn done(&self) -> bool {
         self.done
+    }
+
+    /// Pieces of the person themself were lost: another ped has to take the place.
+    pub fn broken(&self) -> bool {
+        self.broken
     }
 
     /// The slots whose choice does not go on this person.
@@ -138,7 +181,7 @@ impl Dresser {
 
     /// The person already wears this: nothing to do for it.
     pub fn accept(&mut self, look: Look) {
-        *self = Dresser { slots: [State::Worn; SLOTS], done: true, ..Dresser::new(look) };
+        *self = Dresser { slots: [State::Worn; SLOTS], done: true, built: Some(hair(&look)), ..Dresser::new(look) };
     }
 
     /// Once a frame.
@@ -149,6 +192,9 @@ impl Dresser {
         self.tick = self.tick.wrapping_add(1);
         if self.tick % EVERY != 1 {
             return;
+        }
+        if self.build != Build::No {
+            return self.building(g, ped);
         }
         let look = self.look;
         self.off.retain(|o| o.1 > 0 && !look.worn.iter().flatten().any(|w| w.item == o.0));
@@ -174,7 +220,80 @@ impl Dresser {
                 return;
             }
         }
-        self.done = !(0..SLOTS).any(|s| self.look.worn[s].is_some() && !matches!(self.slots[s], State::Worn | State::Refused));
+        let settled = !(0..SLOTS).any(|s| self.look.worn[s].is_some() && !matches!(self.slots[s], State::Worn | State::Refused));
+        self.done = settled && self.off.is_empty() && !self.build(g, ped, drawn);
+    }
+
+    /// A colour is put on beside the hair, which only takes it when the look is made as a whole:
+    /// whether that was started.
+    fn build(&mut self, g: &mut impl Game, ped: Entity, drawn: Vec<Drawn>) -> bool {
+        let want = hair(&self.look);
+        let coloured = want[1].is_some_and(|w| w.item != 0) && self.slots[HAIR_COLOUR as usize] == State::Worn;
+        if !coloured || self.built == Some(want) || unbuildable().contains(&self.look.model) {
+            return false;
+        }
+        self.built = Some(want);
+        if !g.build_look(ped) {
+            tracing::info!("online: hair colour: the game would not make the look again");
+            return false;
+        }
+        self.build = Build::Landing { at: self.tick, last: drawn.clone(), had: drawn, still: self.tick };
+        true
+    }
+
+    fn building(&mut self, g: &mut impl Game, ped: Entity) {
+        let now = self.tick;
+        let Some(drawn) = g.drawn(ped) else {
+            self.unread += EVERY;
+            if self.unread >= READ_WITHIN {
+                (self.build, self.done) = (Build::No, true);
+            }
+            return;
+        };
+        self.unread = 0;
+        let on = |d: &Drawn| drawn.iter().any(|o| o.item == d.item);
+        match &mut self.build {
+            Build::No => {}
+            Build::Landing { at, had, last, still } => {
+                if *last != drawn {
+                    (*last, *still) = (drawn, now);
+                    return;
+                }
+                let (since, calm) = (now.wrapping_sub(*at), now.wrapping_sub(*still));
+                if since < BUILD_WITHIN && (since < BUILD_LANDS || calm < BUILD_STILL) {
+                    return;
+                }
+                let lost: Vec<Drawn> = had.iter().filter(|d| d.item != 0 && !on(d)).copied().collect();
+                tracing::info!(
+                    "online: hair colour: the look was made again in {since} frames: {} pieces before, {} after, {} to put back",
+                    had.len(),
+                    drawn.len(),
+                    lost.len()
+                );
+                for d in &lost {
+                    g.put_on(ped, d.item, d.state);
+                }
+                self.build = if lost.is_empty() { Build::No } else { Build::Back { at: now, lost } };
+            }
+            Build::Back { at, lost } => {
+                lost.retain(|d| !on(d));
+                if !lost.is_empty() && now.wrapping_sub(*at) < LANDS_WITHIN {
+                    return;
+                }
+                if let Some(d) = lost.first() {
+                    tracing::warn!(
+                        "online: hair colour: {} pieces did not come back ({:08x} in {:08x}): not made again for {:#018x}",
+                        lost.len(),
+                        d.item,
+                        d.category,
+                        self.look.model
+                    );
+                    unbuildable().insert(self.look.model);
+                    self.broken = true;
+                }
+                self.build = Build::No;
+            }
+        }
     }
 
     /// One slot; whether something was asked of the game.
@@ -214,6 +333,11 @@ impl Dresser {
         let i = slot as usize;
         self.slots[i] = State::Worn;
         let own = drawn.iter().find(|d| d.item == w.item).map_or(0, |d| d.category);
+        // Colours add up, and the first one shows: the others come off one by one.
+        if slot == HAIR_COLOUR && own != 0 {
+            let others = drawn.iter().filter(|d| d.category == own && d.item != w.item && d.item != 0);
+            self.off = others.map(|d| (d.item, OFF_ASKS)).chain(self.off.drain(..)).collect();
+        }
         // Something else in the very category the piece is in: emptied, then the piece again.
         let doubled = own != 0
             && !matches!(slot, UNDERWEAR | HAIR_COLOUR)
@@ -254,6 +378,11 @@ impl Dresser {
         }
         off
     }
+}
+
+/// What a whole build is for.
+fn hair(look: &Look) -> [Option<Worn>; 3] {
+    [HAIR, HAIR_COLOUR, BEARD].map(|s| look.worn[s as usize])
 }
 
 #[cfg(test)]
@@ -367,6 +496,42 @@ mod tests {
         assert!(!dr.done());
         run(&mut dr, &mut g);
         assert_eq!(g.drawn[&PED].iter().filter(|d| d.item == 20).map(|d| d.state).collect::<Vec<_>>(), vec![8]);
+    }
+
+    #[test]
+    fn a_hair_colour_takes_the_place_of_the_one_before_and_the_look_is_made_again() {
+        let mut g = someone(&[d(10, "hair"), d(11, "haircolor")]);
+        g.wearable.extend([(20, joaat("", "hair")), (30, joaat("", "haircolor")), (31, joaat("", "haircolor"))]);
+        let mut dr = Dresser::new(look(&[(HAIR, 20, 0)]));
+        run(&mut dr, &mut g);
+        assert_eq!((worn(&g), g.builds), (vec![11, 20], 0), "a cut alone needs none");
+        dr.change(look(&[(HAIR, 20, 0), (HAIR_COLOUR, 30, 0)]));
+        run(&mut dr, &mut g);
+        assert_eq!((worn(&g), g.builds), (vec![20, 30], 1), "the same cut, in the new colour only");
+        // What the build drops goes back on.
+        g.build_drops.insert(20);
+        dr.change(look(&[(HAIR, 20, 0), (HAIR_COLOUR, 31, 0)]));
+        run(&mut dr, &mut g);
+        assert_eq!((worn(&g), g.builds, dr.broken()), (vec![20, 31], 2, false));
+        dr.accept(*dr.look());
+        run(&mut dr, &mut g);
+        assert_eq!(g.builds, 2, "already so");
+    }
+
+    #[test]
+    fn someone_a_build_takes_apart_is_replaced_and_not_built_again() {
+        let mut g = someone(&[d(9, "heads"), d(10, "hair")]);
+        g.wearable.insert(30, joaat("", "haircolor"));
+        g.build_drops.insert(9);
+        let want = Look { model: 0xB0B, ..look(&[(HAIR_COLOUR, 30, 0)]) };
+        let mut dr = Dresser::new(want);
+        run(&mut dr, &mut g);
+        assert!(dr.broken() && !worn(&g).contains(&9));
+        let mut g = someone(&[d(9, "heads"), d(10, "hair")]);
+        g.wearable.insert(30, joaat("", "haircolor"));
+        let mut dr = Dresser::new(want);
+        run(&mut dr, &mut g);
+        assert_eq!((dr.broken(), g.builds, worn(&g)), (false, 0, vec![9, 10, 30]));
     }
 
     #[test]

@@ -697,7 +697,7 @@ impl App {
             None => (theme::WARN, "Vérification du moteur…".to_string()),
             // The product line: "7th 0.9.5"; it becomes "7th 1.0" when
             // that build ships, by hand.
-            Some(Ok(e)) => (theme::OK, format!("7th {}", e.version)),
+            Some(Ok(e)) => (theme::OK, format!("7th {}", crate::update::shown(&e.version))),
             Some(Err(_)) => (theme::BAD, "Moteur non vérifié".to_string()),
         };
         let by = rect.bottom() - 36.0;
@@ -898,6 +898,9 @@ impl eframe::App for App {
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
         let ui = &mut child;
+        if self.tab != Tab::Online {
+            self.online.form.leave(ctx);
+        }
         match self.tab {
             Tab::Home => self.home_tab(ui, ctx),
             Tab::Online => online::online_panel(self, ui, ctx),

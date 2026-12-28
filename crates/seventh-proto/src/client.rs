@@ -1,7 +1,7 @@
 //! The protocol side of a client, with no socket and no game: what to send, and what is known
 //! of the other entities. vimp-bot and the tests use it; client/vimp.cpp does the same in C++.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::blob;
 use crate::{newer16, ClockSync, Item, Moved, Msg, Pose, RelRecv, RelSend, Timeline, VERSION};
@@ -32,6 +32,8 @@ pub struct Client {
     pub remotes: BTreeMap<u16, Remote>,
     /// My entities other than my player: my number for it -> its network id.
     pub mine: BTreeMap<u16, u16>,
+    /// The network ids of all that is mine but my player, those I took over too.
+    pub owned: BTreeSet<u16>,
     /// Events received, for the caller to take.
     pub events: Vec<Event>,
     /// Whole blobs from the server (kind, body), for the caller to take.
@@ -65,6 +67,7 @@ impl Client {
             rx: RelRecv::default(),
             remotes: BTreeMap::new(),
             mine: BTreeMap::new(),
+            owned: BTreeSet::new(),
             events: Vec::new(),
             blobs: Vec::new(),
             spawn: None,
@@ -115,16 +118,31 @@ impl Client {
     fn on_item(&mut self, it: Item) {
         match it {
             Item::Entity { net, owner, kind, local } => {
-                if Some(owner) == self.id && local != 0 {
-                    self.mine.insert(local, net);
+                if Some(owner) == self.id {
+                    if local != 0 {
+                        self.mine.insert(local, net);
+                    }
+                    // Taken over: what is known of it goes on from there.
+                    if let Some(r) = self.remotes.remove(&net) {
+                        self.my_nodes.extend(r.nodes.into_iter().map(|(node, v)| ((net, node), v)));
+                    }
+                    self.owned.insert(net);
                     return;
                 }
                 let r = self.remotes.entry(net).or_default();
+                if self.owned.remove(&net) {
+                    self.mine.retain(|_, n| *n != net);
+                    let was: Vec<_> = self.my_nodes.keys().copied().filter(|k| k.0 == net).collect();
+                    for k in was {
+                        r.nodes.extend(self.my_nodes.remove(&k).map(|v| (k.1, v)));
+                    }
+                }
                 r.owner = owner;
                 r.kind = kind;
             }
             Item::Gone { net } => {
                 self.remotes.remove(&net);
+                self.forget(net);
             }
             Item::Node { net, node, version, data } => {
                 let r = self.remotes.entry(net).or_default();
@@ -139,7 +157,7 @@ impl Client {
                     self.blobs.push(b);
                 }
             }
-            Item::Claim { .. } | Item::Report { .. } => {}
+            Item::Claim { .. } | Item::Report { .. } | Item::Take { .. } => {}
             Item::Spawn { pos, heading } => self.spawn = Some([pos[0], pos[1], pos[2], heading]),
             Item::Chat { from, text } => self.chat.push((from, text)),
         }
@@ -201,9 +219,25 @@ impl Client {
         self.tx.push(Item::Claim { local, kind });
     }
 
-    pub fn release(&mut self, local: u16) {
-        if let Some(net) = self.mine.remove(&local) {
+    /// An entity of mine is no more.
+    pub fn release(&mut self, net: u16) {
+        if self.owned.contains(&net) {
+            self.forget(net);
             self.tx.push(Item::Gone { net });
+        }
+    }
+
+    fn forget(&mut self, net: u16) {
+        if self.owned.remove(&net) {
+            self.mine.retain(|_, n| *n != net);
+            self.my_nodes.retain(|k, _| k.0 != net);
+        }
+    }
+
+    /// Asks for someone else's vehicle, to drive it.
+    pub fn take(&mut self, net: u16) {
+        if self.id.is_some() {
+            self.tx.push(Item::Take { net });
         }
     }
 

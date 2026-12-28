@@ -6,6 +6,9 @@
 //! is called, its models and its limits: FasterMP (GPL-3.0, `mods/sixm/src/script_markers.rs`,
 //! `world_markers.rs`).
 //!
+//! A shop's circle is inside, in front of its seller ([`crate::sellers`]); at the point itself, its
+//! door, only where none is seen.
+//!
 //! `/boutique` moves the nearest shop's circle to the player's feet, for one that cannot be
 //! reached; where they were moved to is kept in a file of the player's.
 
@@ -41,6 +44,15 @@ const RING: usize = 40;
 pub(crate) struct Point {
     pub kind: Kind,
     pub at: [f32; 3],
+    /// Where one is served, once it is known.
+    pub stand: Option<[f32; 3]>,
+}
+
+impl Point {
+    /// Where its circle is, unless the player moved it.
+    pub(crate) fn spot(&self) -> [f32; 3] {
+        self.stand.unwrap_or(self.at)
+    }
 }
 
 pub(crate) fn radius(kind: Kind) -> f32 {
@@ -66,14 +78,14 @@ pub(crate) fn points(spots: &[Spot], machines: &[[f32; 3]], sells: impl Fn(Kind)
     let near = |out: &[Point], p: &Point, m: f32| {
         out.iter().any(|o| o.kind == p.kind && flat(o.at, p.at) < m && (o.at[2] - p.at[2]).abs() < HIGH_M)
     };
-    let seen = machines.iter().map(|&at| Point { kind: Kind::Machine, at });
-    for p in spots.iter().map(|s| Point { kind: s.kind, at: s.at }).chain(seen).filter(|p| sells(p.kind)) {
+    let seen = machines.iter().map(|&at| Point { kind: Kind::Machine, at, stand: None });
+    for p in spots.iter().map(|s| Point { kind: s.kind, at: s.at, stand: None }).chain(seen).filter(|p| sells(p.kind)) {
         if !near(&out, &p, 2.0 * radius(p.kind)) {
             out.push(p);
         }
     }
     let theirs = out.len();
-    for p in PLACES.iter().filter(|p| sells(p.0)).flat_map(|&(kind, at)| at.iter().map(move |&at| Point { kind, at })) {
+    for p in PLACES.iter().filter(|p| sells(p.0)).flat_map(|&(kind, at)| at.iter().map(move |&at| Point { kind, at, stand: None })) {
         if !near(&out[..theirs], &p, same(p.kind)) {
             out.push(p);
         }
@@ -138,13 +150,15 @@ impl Circles {
 
     /// Where a point's circle is.
     fn place(&mut self, p: &Point) -> [f32; 3] {
-        self.moved().iter().find(|m| m.0 == p.at).map_or(p.at, |m| m.1)
+        self.moved().iter().find(|m| m.0 == p.at).map_or_else(|| p.spot(), |m| m.1)
     }
 
     /// The circle of the nearest of `points` within `reach` comes to the player's feet.
     pub(crate) fn bring(&mut self, points: &[Point], pos: [f32; 3], reach: f32) -> Option<Kind> {
-        let near = |p: &&Point| flat(p.at, pos) <= reach && (p.at[2] - pos[2]).abs() <= HIGH_M;
-        let p = *points.iter().filter(near).min_by(|a, b| flat(a.at, pos).total_cmp(&flat(b.at, pos)))?;
+        // By its door or by its circle.
+        let far = |p: &Point| flat(p.at, pos).min(flat(p.spot(), pos));
+        let near = |p: &&Point| far(p) <= reach && (p.at[2] - pos[2]).abs() <= HIGH_M;
+        let p = *points.iter().filter(near).min_by(|a, b| far(a).total_cmp(&far(b)))?;
         let to = [pos[0], pos[1], pos[2] - FEET_M];
         tracing::info!("online: the circle of the {:?} at {:?} is moved to {to:?}", p.kind, p.at);
         let moved = self.moved();
@@ -191,7 +205,7 @@ impl Circles {
             stays
         });
         let mut near: Vec<(f32, Point, [f32; 3])> = Vec::new();
-        for p in points.iter().filter(|p| flat(p.at, pos) <= KEEP_M) {
+        for p in points.iter().filter(|p| flat(p.at, pos).min(flat(p.spot(), pos)) <= KEEP_M) {
             let at = self.place(p);
             let far = flat(at, pos);
             if far <= SHOW_M && (at[2] - pos[2]).abs() <= HIGH_M && !self.live.iter().any(|l| l.point == *p) {
@@ -277,7 +291,7 @@ mod tests {
     use crate::remotes::fake::FakeGame;
 
     const AT: [f32; 3] = [15_000.0, 15_000.0, 10.0];
-    const SHOP: Point = Point { kind: Kind::Guns, at: AT };
+    const SHOP: Point = Point { kind: Kind::Guns, at: AT, stand: None };
 
     fn by(x: f32) -> [f32; 3] {
         [AT[0] + x, AT[1], AT[2] + 1.0]

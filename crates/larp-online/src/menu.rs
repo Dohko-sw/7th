@@ -3,7 +3,7 @@
 //! the tick feeds it what it knows and takes what it wants ([`tick`]), the keys, the pad and the
 //! pointer move it ([`input`]), [`crate::menu_paint`] draws it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -89,11 +89,16 @@ pub enum Row {
     New,
     /// A woman, or (true) a man.
     Sex(bool),
-    /// Who of the game's people, and in which of their looks.
+    /// Who of the game's people.
     Person,
-    Look,
     /// One of the body's sliders.
     Figure(u8),
+    /// The switch between the tiles and the numbers.
+    Tiles,
+    /// The slots of the tab, whose tiles are shown one slot at a time.
+    Slots,
+    /// The tiles of a slot.
+    Grid(u8),
     Slot(u8),
     Colour(u8),
     Name,
@@ -113,10 +118,26 @@ const TAB_SLOTS: [&[u8]; 5] = [
     &[HAT, GLASSES, MASK, GLOVES, WATCH, BAG],
 ];
 
+/// The tiles of a page.
+pub const COLUMNS: usize = 4;
+pub const LINES: usize = 4;
+pub const PAGE: usize = COLUMNS * LINES;
+
+/// Whether the states of a slot's pieces are its colours: another state of a cut or a beard is
+/// another shape of it.
+fn has_colours(slot: u8) -> bool {
+    !matches!(slot, HAIR | HAIR_COLOUR | BEARD)
+}
+
+/// What comes before the pieces of a slot: how they came and, where that can be, nothing at all.
+pub(crate) fn before(slot: u8) -> usize {
+    1 + can_be_bare(slot) as usize
+}
+
 pub fn slot_name(slot: u8) -> &'static str {
     match slot {
         HAIR => "Coiffure",
-        HAIR_COLOUR => "Couleur des cheveux",
+        HAIR_COLOUR => "Couleur",
         BEARD => "Barbe et moustache",
         HAT => "Chapeau",
         GLASSES => "Lunettes",
@@ -190,6 +211,11 @@ pub enum Hit {
     Tab(usize),
     /// The bar of a slider: held, it follows the pointer.
     Bar(usize),
+    /// A slot of the tab, a tile, the page before or (true) after, a colour of the piece chosen.
+    Chip(usize),
+    Tile(usize),
+    Page(bool),
+    Shade(usize),
 }
 
 /// The keys held, the pad already turned into keys, and the pointer.
@@ -225,6 +251,12 @@ pub mod vk {
     pub const A: u8 = 0x41;
     pub const D: u8 = 0x44;
     pub const Q: u8 = 0x51;
+    pub const S: u8 = 0x53;
+    pub const W: u8 = 0x57;
+    pub const Z: u8 = 0x5A;
+    /// The number pad's + and -.
+    pub const ADD: u8 = 0x6B;
+    pub const SUBTRACT: u8 = 0x6D;
 }
 
 const REPEAT_AFTER_MS: u64 = 350;
@@ -234,6 +266,9 @@ const FASTER_AFTER_MS: u64 = 1_500;
 const FASTEST_AFTER_MS: u64 = 4_000;
 const TURN_PER_MS: f32 = 0.0025;
 const DRAG_TURN: f32 = 6.0;
+/// A notch of the wheel, of the way from the usual distance to the nearest or the furthest. A
+/// power of two: as many notches back are exactly where it started, where the photo is taken.
+const ZOOM_NOTCH: f32 = 0.125;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Press {
@@ -276,6 +311,16 @@ pub struct Menu {
     pub(crate) draft: Draft,
     /// The body's parts are listed one by one.
     pub(crate) parts: bool,
+    /// The pieces are gone through by their number, not shown as tiles.
+    pub(crate) numbers: bool,
+    /// Which slot of each tab has its tiles shown.
+    chips: [usize; TABS.len()],
+    /// The tile pointed at.
+    pub(crate) tile: usize,
+    /// What the pointer is over.
+    pub(crate) hover: Option<Hit>,
+    /// What was tried and does not go on someone: the person, the slot, the piece.
+    wrong: HashSet<(u64, u8, u32)>,
     colours: HashMap<u32, Vec<u32>>,
     turn: f32,
     zoom: f32,
@@ -345,6 +390,11 @@ fn wrap(i: usize, by: i32, n: usize) -> usize {
     (i as i64 + by as i64).rem_euclid(n.max(1) as i64) as usize
 }
 
+/// How many pages at once, by how fast a list is run through.
+fn pages(fast: i32) -> i32 {
+    (fast / 5).max(1)
+}
+
 /// The server's no, for the player.
 fn refusal(why: &str) -> &'static str {
     match why {
@@ -396,7 +446,7 @@ impl Menu {
                 v
             }
             Screen::Sex => vec![Row::Sex(false), Row::Sex(true)],
-            Screen::Person => vec![Row::Person, Row::Look, Row::Button(Do::Random), Row::Button(Do::Next)],
+            Screen::Person => vec![Row::Person, Row::Button(Do::Random), Row::Button(Do::Next)],
             Screen::Edit => {
                 let mut v = Vec::new();
                 if self.tab == BODY_TAB {
@@ -410,12 +460,17 @@ impl Menu {
                     }
                     v.push(Row::Button(Do::Base));
                 }
-                for &slot in TAB_SLOTS[self.tab] {
-                    if wardrobe::pieces(slot, self.draft.look.man).next().is_none() {
-                        continue;
+                let shown = if self.numbers { self.slots() } else { self.slot().into_iter().collect() };
+                if !shown.is_empty() {
+                    v.push(Row::Tiles);
+                }
+                for slot in shown {
+                    if self.numbers {
+                        v.push(Row::Slot(slot));
+                    } else {
+                        v.extend([Row::Slots, Row::Grid(slot)]);
                     }
-                    v.push(Row::Slot(slot));
-                    if self.colours_on(slot).len() > 1 {
+                    if has_colours(slot) && self.colours_on(slot).len() > 1 {
                         v.push(Row::Colour(slot));
                     }
                 }
@@ -431,8 +486,63 @@ impl Menu {
         self.draft.look.worn[slot as usize]
     }
 
+    /// The slots of the tab that have something for this person.
+    pub(crate) fn slots(&self) -> Vec<u8> {
+        let man = self.draft.look.man;
+        TAB_SLOTS[self.tab].iter().copied().filter(|&s| wardrobe::pieces(s, man).next().is_some()).collect()
+    }
+
+    /// The one whose tiles are shown.
+    pub(crate) fn slot(&self) -> Option<u8> {
+        let all = self.slots();
+        all.get(self.chips[self.tab]).or(all.last()).copied()
+    }
+
+    /// The hair takes a colour only when its cut is one of the list.
+    pub(crate) fn off(&self, slot: u8) -> bool {
+        slot == HAIR_COLOUR && !self.is_chosen(HAIR)
+    }
+
+    /// Whether a piece was chosen for a slot.
+    pub(crate) fn is_chosen(&self, slot: u8) -> bool {
+        self.worn(slot).is_some_and(|w| w.item != 0)
+    }
+
+    /// How many tiles a slot has.
+    pub(crate) fn tiles(&self, slot: u8) -> usize {
+        before(slot) + wardrobe::pieces(slot, self.draft.look.man).count()
+    }
+
+    /// The tile of what is chosen on a slot.
+    pub(crate) fn chosen_tile(&self, slot: u8) -> usize {
+        match self.worn(slot) {
+            None => 0,
+            Some(Worn { item: 0, .. }) => before(slot) - 1,
+            Some(w) => wardrobe::pieces(slot, self.draft.look.man).position(|p| p.item == w.item).map_or(0, |n| n + before(slot)),
+        }
+    }
+
+    /// Puts on what a tile stands for.
+    fn put(&mut self, slot: u8, tile: usize) {
+        if self.off(slot) || tile >= self.tiles(slot) {
+            return;
+        }
+        let what = match tile.checked_sub(before(slot)) {
+            None => (tile > 0).then(Worn::default),
+            Some(n) => wardrobe::pieces(slot, self.draft.look.man).nth(n).map(|p| Worn { item: p.item, variant: 0 }),
+        };
+        // The same again keeps its colour.
+        if what.map(|w| w.item) != self.worn(slot).map(|w| w.item) {
+            self.draft.look.wear(slot, what);
+        }
+        if slot == HAIR {
+            // A colour is refused by a cut, not by the person.
+            self.wrong.retain(|w| w.1 != HAIR_COLOUR);
+        }
+    }
+
     /// The colours of the piece on a slot, once known.
-    fn colours_on(&self, slot: u8) -> &[u32] {
+    pub(crate) fn colours_on(&self, slot: u8) -> &[u32] {
         self.worn(slot).filter(|w| w.item != 0).and_then(|w| self.colours.get(&w.item)).map_or(&[], |v| v)
     }
 
@@ -441,13 +551,6 @@ impl Menu {
         let look = &self.draft.look;
         let (at, of) = match row {
             Row::Person => (wardrobe::people(look.man).position(|p| p.model == look.model)?, wardrobe::people(look.man).count()),
-            Row::Look => {
-                let seen = &self.known.seen;
-                if seen.model != look.model {
-                    return None;
-                }
-                (seen.looks.iter().position(|&l| l == look.preset)?, seen.looks.len())
-            }
             Row::Slot(slot) => {
                 let item = self.worn(slot).filter(|w| w.item != 0)?.item;
                 (wardrobe::pieces(slot, look.man).position(|p| p.item == item)?, wardrobe::pieces(slot, look.man).count())
@@ -466,12 +569,11 @@ impl Menu {
         let look = &self.draft.look;
         match row {
             Row::Person => wardrobe::person(look.model).map_or("?", |p| p.name).into(),
-            Row::Look => self.position(row).map_or("…".into(), |(at, _)| format!("Style {at}")),
             Row::Figure(i) => match look.figure[i as usize] {
                 0 => "Normal".into(),
                 v => format!("{v:+}"),
             },
-            Row::Slot(slot) => match self.worn(slot) {
+            Row::Slot(slot) | Row::Grid(slot) => match self.worn(slot) {
                 None if is_tattoo(slot) => "Aucun".into(),
                 None => "D'origine".into(),
                 Some(Worn { item: 0, .. }) => "Rien".into(),
@@ -483,11 +585,14 @@ impl Menu {
         }
     }
 
-    /// Whether what a line chose does not go on this person.
-    pub(crate) fn refused(&self, row: Row) -> bool {
-        matches!(row, Row::Slot(slot) if self.known.seen.model == self.draft.look.model
-            && !self.known.seen.busy
-            && self.known.seen.refused & 1 << slot != 0)
+    /// Whether a piece was tried on this person and does not go on them.
+    pub(crate) fn is_wrong(&self, slot: u8, item: u32) -> bool {
+        self.wrong.contains(&(self.draft.look.model, slot, item))
+    }
+
+    /// The same of what is chosen on a slot.
+    pub(crate) fn refused(&self, slot: u8) -> bool {
+        self.worn(slot).is_some_and(|w| self.is_wrong(slot, w.item))
     }
 
     // ---- the tick ------------------------------------------------------------------------------
@@ -526,6 +631,16 @@ impl Menu {
         if self.draft.look.preset == 0 && seen.look != 0 && seen.model == self.draft.look.model {
             self.draft.look.preset = seen.look;
         }
+        if seen.ready && !seen.busy {
+            for (slot, w) in seen.on.worn.iter().enumerate().filter_map(|(s, w)| Some((s as u8, (*w)?))) {
+                let what = (seen.on.model, slot, w.item);
+                if seen.refused & 1 << slot != 0 {
+                    self.wrong.insert(what);
+                } else {
+                    self.wrong.remove(&what);
+                }
+            }
+        }
         self.focus = self.focus.min(self.rows().len().saturating_sub(1));
         self.wish()
     }
@@ -535,8 +650,6 @@ impl Menu {
             (_, Err(why)) => self.note = Some(refusal(&why)),
             (Ask::Create { .. } | Ask::Change { .. }, Ok(id)) => {
                 self.show(Screen::List);
-                // Facing the camera again, for their photo.
-                (self.turn, self.zoom) = (0.0, 0.0);
                 self.focus = roster.characters.iter().position(|c| c.id == id).unwrap_or(0);
             }
             (Ask::Delete { .. }, Ok(_)) => self.show(Screen::List),
@@ -553,13 +666,15 @@ impl Menu {
             }
         };
         let part = match (self.screen, self.rows().get(self.focus)) {
-            (Screen::Edit, Some(Row::Slot(s) | Row::Colour(s))) => part_of(*s),
+            (Screen::Edit, Some(Row::Slot(s) | Row::Grid(s) | Row::Colour(s))) => part_of(*s),
+            (Screen::Edit, Some(Row::Slots | Row::Tiles)) if !self.numbers => self.slot().map_or(Part::Whole, part_of),
             (Screen::Edit, Some(Row::Figure(i))) => part_of_figure(*i),
             _ => Part::Whole,
         };
         let colours_of = match self.screen {
             Screen::Person | Screen::Edit => {
-                self.draft.look.worn.iter().flatten().map(|w| w.item).find(|i| *i != 0 && !self.colours.contains_key(i))
+                let worn = self.draft.look.worn.iter().enumerate().filter(|(s, _)| has_colours(*s as u8));
+                worn.filter_map(|(_, w)| Some((*w)?.item)).find(|i| *i != 0 && !self.colours.contains_key(i))
             }
             _ => None,
         };
@@ -570,8 +685,32 @@ impl Menu {
     // ---- what the player does ------------------------------------------------------------------
 
     fn show(&mut self, screen: Screen) {
-        (self.screen, self.focus, self.button, self.scroll, self.note) = (screen, 0, 0, 0.0, None);
+        (self.screen, self.button, self.scroll, self.note) = (screen, 0, 0.0, None);
         self.zones.clear();
+        self.home();
+        if screen == Screen::List {
+            // Facing the camera again, for their photo.
+            (self.turn, self.zoom) = (0.0, 0.0);
+        }
+    }
+
+    /// The first line that sets something of the person, and the tile of what is chosen.
+    fn home(&mut self) {
+        self.focus = self.rows().iter().position(|r| *r != Row::Tiles).unwrap_or(0);
+        self.land();
+    }
+
+    fn land(&mut self) {
+        self.tile = self.slot().map_or(0, |s| self.chosen_tile(s));
+    }
+
+    fn choose_slot(&mut self, i: usize) {
+        self.chips[self.tab] = i;
+        self.land();
+    }
+
+    fn closer(&mut self, notches: i8) {
+        self.zoom = (self.zoom - notches as f32 * ZOOM_NOTCH).clamp(-1.0, 1.0);
     }
 
     fn ask(&mut self, ask: Ask) {
@@ -615,28 +754,21 @@ impl Menu {
                 let to = at.map_or(0, |at| wrap(at, by, all.len()));
                 (self.draft.look.model, self.draft.look.preset) = (all[to], 0);
             }
-            Row::Look => {
-                let seen = &self.known.seen;
-                if seen.model == self.draft.look.model && !seen.looks.is_empty() {
-                    let at = seen.looks.iter().position(|&l| l == self.draft.look.preset).unwrap_or(0);
-                    self.draft.look.preset = seen.looks[wrap(at, by, seen.looks.len())];
-                }
-            }
             Row::Figure(i) => {
                 let v = &mut self.draft.look.figure[i as usize];
                 *v = (*v + by.signum() as i8).clamp(-FIGURE_MOST, FIGURE_MOST);
             }
-            Row::Slot(slot) => {
-                // How they came, bare where that can be, then every piece.
-                let mut all: Vec<Option<Worn>> = vec![None];
-                if can_be_bare(slot) {
-                    all.push(Some(Worn::default()));
-                }
-                all.extend(wardrobe::pieces(slot, man).map(|p| Some(Worn { item: p.item, variant: 0 })));
-                let item = self.worn(slot).map(|w| w.item);
-                let at = all.iter().position(|w| w.map(|w| w.item) == item).unwrap_or(0);
-                self.draft.look.wear(slot, all[wrap(at, by, all.len())]);
+            Row::Tiles => {
+                self.numbers = by < 0;
+                self.land();
             }
+            Row::Slots => {
+                let all = self.slots();
+                let at = all.iter().position(|&s| Some(s) == self.slot()).unwrap_or(0);
+                self.choose_slot(wrap(at, by.signum(), all.len()));
+            }
+            // How they came, bare where that can be, then every piece.
+            Row::Slot(slot) => self.put(slot, wrap(self.chosen_tile(slot), by, self.tiles(slot))),
             Row::Colour(slot) => {
                 let all = self.colours_on(slot);
                 if let Some(w) = self.worn(slot)
@@ -647,20 +779,55 @@ impl Menu {
                     self.draft.look.wear(slot, Some(Worn { variant, ..w }));
                 }
             }
-            Row::New | Row::Sex(_) | Row::Name | Row::Button(_) => {}
+            Row::New | Row::Sex(_) | Row::Name | Row::Grid(_) | Row::Button(_) => {}
         }
+    }
+
+    /// Turns the pages of the tiles, round and round but for a held key; whether one was turned.
+    fn turn_page(&mut self, slot: u8, by: i32, held: bool) -> bool {
+        let of = self.tiles(slot);
+        let (page, pages) = (self.tile / PAGE, of.div_ceil(PAGE));
+        let to = if held { (page as i64 + by as i64).clamp(0, pages as i64 - 1) as usize } else { wrap(page, by, pages) };
+        self.tile = (to * PAGE + self.tile % PAGE).min(of - 1);
+        !held || to != page
+    }
+
+    /// The arrows on the tiles: up and down within the page, sideways also to the next one, a page
+    /// or more at a time when held for long. False: the key leaves the tiles.
+    fn walk(&mut self, slot: u8, key: u8, held: bool, fast: i32) -> bool {
+        let last = self.tiles(slot) - 1;
+        let (column, line) = (self.tile % COLUMNS, self.tile % PAGE / COLUMNS);
+        match key {
+            vk::UP if line > 0 => self.tile -= COLUMNS,
+            vk::DOWN if line + 1 < LINES && self.tile / COLUMNS < last / COLUMNS => self.tile = (self.tile + COLUMNS).min(last),
+            vk::UP | vk::DOWN => return held,
+            vk::LEFT if fast == 1 && column > 0 => self.tile -= 1,
+            vk::RIGHT if fast == 1 && column + 1 < COLUMNS && self.tile < last => self.tile += 1,
+            vk::LEFT | vk::RIGHT => {
+                let left = key == vk::LEFT;
+                if self.turn_page(slot, if left { -pages(fast) } else { pages(fast) }, held) && fast == 1 {
+                    let edge = if left { COLUMNS - 1 } else { 0 };
+                    self.tile = (self.tile - self.tile % COLUMNS + edge).min(last);
+                }
+            }
+            _ => return false,
+        }
+        true
     }
 
     fn enter(&mut self, row: Row) {
         self.note = None;
         match row {
+            Row::Tiles => self.change(row, if self.numbers { 1 } else { -1 }),
+            Row::Slots => self.focus += 1,
+            Row::Grid(slot) => self.put(slot, self.tile),
             Row::Character(i) => {
                 let Some(c) = self.characters().get(i).cloned() else { return };
                 match self.button {
                     0 => self.ask(Ask::Play { id: c.id }),
                     1 => {
                         self.draft = Draft { id: Some(c.id), look: c.look, name: c.name, named: true };
-                        self.tab = 0;
+                        (self.tab, self.chips) = Default::default();
                         self.show(Screen::Edit);
                     }
                     _ => {
@@ -671,7 +838,7 @@ impl Menu {
             }
             Row::New => {
                 self.draft = Draft::default();
-                self.tab = 0;
+                (self.tab, self.chips) = Default::default();
                 self.show(Screen::Sex);
             }
             Row::Sex(man) => {
@@ -741,7 +908,8 @@ impl Menu {
 
     fn go_tab(&mut self, tab: usize) {
         if self.screen == Screen::Edit {
-            (self.tab, self.focus, self.scroll) = (tab, 0, 0.0);
+            (self.tab, self.scroll) = (tab, 0.0);
+            self.home();
         }
     }
 
@@ -756,6 +924,13 @@ impl Menu {
             1
         };
         let row = rows.get(self.focus).copied();
+        let line_of = |f: fn(&Row) -> bool| rows.iter().position(f).unwrap_or(0);
+        if let (Press::Key(key), Some(Row::Grid(slot))) = (press, row)
+            && !self.off(slot)
+            && self.walk(slot, key, held > 0, fast)
+        {
+            return;
+        }
         match press {
             Press::Key(vk::UP) if held == 0 || self.focus > 0 => self.focus = wrap(self.focus, -1, rows.len()),
             Press::Key(vk::DOWN) if held == 0 || self.focus + 1 < rows.len() => self.focus = wrap(self.focus, 1, rows.len()),
@@ -774,6 +949,14 @@ impl Menu {
                     self.change(row, if matches!(hit, Hit::Before(_)) { -fast } else { fast });
                 }
             }
+            Press::Click(Hit::Page(after)) => {
+                self.focus = line_of(|r| matches!(r, Row::Grid(_)));
+                if let Some(slot) = self.slot() {
+                    self.turn_page(slot, if after { pages(fast) } else { -pages(fast) }, held > 0);
+                }
+            }
+            Press::Key(vk::W | vk::Z | vk::ADD) if self.screen != Screen::Name => self.closer(1),
+            Press::Key(vk::S | vk::SUBTRACT) if self.screen != Screen::Name => self.closer(-1),
             // The rest counts once however long it is held.
             _ if held > 0 => {}
             Press::Key(vk::ENTER) => {
@@ -786,10 +969,30 @@ impl Menu {
             Press::Key(vk::PAGE_DOWN | vk::TAB) => self.go_tab(wrap(self.tab, 1, TABS.len())),
             Press::Click(Hit::Tab(t)) => self.go_tab(t),
             Press::Click(Hit::Bar(i)) => self.focus = i,
+            Press::Click(Hit::Chip(i)) => {
+                self.focus = line_of(|r| *r == Row::Slots);
+                self.choose_slot(i);
+            }
+            Press::Click(Hit::Tile(i)) => {
+                self.focus = line_of(|r| matches!(r, Row::Grid(_)));
+                self.tile = i;
+                if let Some(slot) = self.slot() {
+                    self.note = None;
+                    self.put(slot, i);
+                }
+            }
+            Press::Click(Hit::Shade(i)) => {
+                self.focus = line_of(|r| matches!(r, Row::Colour(_)));
+                if let Some(Row::Colour(slot)) = rows.get(self.focus)
+                    && let (Some(w), Some(&variant)) = (self.worn(*slot), self.colours_on(*slot).get(i))
+                {
+                    self.draft.look.wear(*slot, Some(Worn { variant, ..w }));
+                }
+            }
             Press::Click(Hit::Row(i)) => {
                 self.focus = i;
                 match rows.get(i) {
-                    Some(&row @ (Row::New | Row::Sex(_) | Row::Button(_))) => self.enter(row),
+                    Some(&row @ (Row::New | Row::Sex(_) | Row::Tiles | Row::Button(_))) => self.enter(row),
                     Some(Row::Character(_)) => self.button = 0,
                     _ => {}
                 }
@@ -815,11 +1018,14 @@ impl Menu {
         let was_left = std::mem::replace(&mut self.held.left, left);
         if !std::mem::replace(&mut self.held.known, true) || self.entering || self.waits() || self.known.roster.is_none() {
             self.held.press = None;
+            self.hover = None;
             return;
         }
-        // The person: turned with the pointer beside the panel, the stick or two keys.
+        // The person: turned with the pointer beside the panel, the stick or two keys, and nearer
+        // or further with the wheel wherever the pointer is.
         let at = i.pointer.map(|p| (p.x * self.size.0, p.y * self.size.1));
         let hit = at.and_then(|(x, y)| self.zones.iter().rev().find(|z| z.0.contains(x, y)).map(|z| z.1));
+        self.hover = hit;
         if let Some(p) = i.pointer.filter(|p| p.left) {
             if let Some(x) = &mut self.held.drag {
                 self.turn += (p.x - *x) * DRAG_TURN;
@@ -850,14 +1056,7 @@ impl Menu {
             self.turn += (sideways + stick) * TURN_PER_MS * since as f32;
         }
         self.turn = self.turn.rem_euclid(std::f32::consts::TAU);
-        if i.wheel != 0 {
-            if hit.is_some() {
-                let last = self.rows().len().saturating_sub(1) as i64;
-                self.focus = (self.focus as i64 - i.wheel as i64).clamp(0, last) as usize;
-            } else {
-                self.zoom = (self.zoom - i.wheel as f32 * 0.2).clamp(-1.0, 1.0);
-            }
-        }
+        self.closer(i.wheel);
         // Presses, then the one held on to.
         let pressed: Vec<Press> = i
             .keys
@@ -971,6 +1170,30 @@ mod tests {
             panic!("{row:?} is not in {:?}", self.m.rows());
         }
 
+        /// The editor by numbers, on the first line of the tab.
+        fn numbers(&mut self) {
+            assert!(!self.m.numbers, "tiles first");
+            self.tap(vk::UP);
+            self.tap(vk::LEFT);
+            self.tap(vk::DOWN);
+        }
+
+        /// The pointer pressed and let go on what is painted as `hit`.
+        fn click(&mut self, hit: Hit) {
+            self.m.size = (100.0, 100.0);
+            self.m.zones = vec![(Rect::new(0.0, 0.0, 50.0, 100.0), Hit::Panel), (Rect::new(10.0, 10.0, 10.0, 10.0), hit)];
+            for left in [false, true, false] {
+                self.now += 8;
+                let pointer = Some(Pointer { x: 0.15, y: 0.15, left });
+                self.m.input(Input { pointer, ..Input::default() }, self.now);
+            }
+            self.frame();
+        }
+
+        fn item(&self, slot: u8) -> Option<u32> {
+            self.m.worn(slot).map(|w| w.item)
+        }
+
         fn say(&mut self, result: Result<i64, &str>) {
             let ask = self.asked.take().unwrap().0;
             self.answer = Some(Answer { ask, result: result.map_err(Into::into) });
@@ -994,16 +1217,17 @@ mod tests {
         let person = wardrobe::people(true).nth(1).unwrap();
         let model = person.model;
         assert_eq!((r.m.value(Row::Person), r.look.unwrap().body()), (person.name.into(), model));
-        // The look the game gave, then the next one of that person's.
-        r.seen = Seen { ready: true, model, looks: vec![7, 8, 9], look: 8, ..Seen::default() };
+        // Nothing else to choose there; the look the game gave him is his.
+        assert_eq!(r.m.rows(), vec![Row::Person, Row::Button(Do::Random), Row::Button(Do::Next)]);
+        r.seen = Seen { ready: true, model, look: 8, ..Seen::default() };
         r.frame();
-        assert_eq!(r.m.position(Row::Look), Some((2, 3)));
-        r.go(Row::Look);
-        r.tap(vk::RIGHT);
-        assert_eq!(r.look.unwrap().preset, 9);
-        // Then what is changed on him. Back and forth loses nothing.
+        assert_eq!(r.m.draft.look.preset, 8);
+        r.frame();
+        assert_eq!(r.look.unwrap().preset, 8);
+        // Then what is changed on him, here by numbers. Back and forth loses nothing.
         r.go(Row::Button(Do::Next));
         r.tap(vk::ENTER);
+        r.numbers();
         assert!(r.m.screen == Screen::Edit && r.m.rows().contains(&Row::Slot(BEARD)));
         let him = r.look;
         r.tap(vk::ESCAPE);
@@ -1201,6 +1425,225 @@ mod tests {
         r.go(Row::Button(Do::Reset));
         r.tap(vk::ENTER);
         assert_eq!(r.look.unwrap().figure, [0; FIGURES]);
+    }
+
+    /// The editor of a character there is, on a tab.
+    fn editing(man: bool, tab: usize) -> Run {
+        let mut r = Run::new(&[(1, "Ana", if man { JASON } else { LUCIA })]);
+        r.tap(vk::RIGHT);
+        r.tap(vk::ENTER);
+        for _ in 0..tab {
+            r.tap(vk::TAB);
+        }
+        assert_eq!((r.m.screen, r.m.tab), (Screen::Edit, tab));
+        r
+    }
+
+    #[test]
+    fn a_hair_colour_never_changes_the_cut_and_waits_for_one() {
+        for numbers in [true, false] {
+            let mut r = editing(true, 0);
+            if numbers {
+                r.numbers();
+                assert_eq!(r.m.rows()[..4], [Row::Tiles, Row::Slot(HAIR), Row::Slot(HAIR_COLOUR), Row::Slot(BEARD)]);
+            } else {
+                assert_eq!(r.m.slots(), [HAIR, HAIR_COLOUR, BEARD]);
+            }
+            let colour = |r: &mut Run| {
+                if numbers {
+                    r.go(Row::Slot(HAIR_COLOUR));
+                    r.tap(vk::RIGHT);
+                } else {
+                    r.click(Hit::Chip(1));
+                    r.click(Hit::Tile(3));
+                }
+            };
+            // The cut they came with, then a shaved head: no colour.
+            colour(&mut r);
+            assert!(r.m.off(HAIR_COLOUR) && r.look.unwrap() == Look::plain(JASON));
+            r.m.draft.look.wear(HAIR, Some(Worn::default()));
+            colour(&mut r);
+            assert!(r.m.off(HAIR_COLOUR) && r.item(HAIR_COLOUR).is_none());
+            // A cut of the list: the colour changes, and only it.
+            let cut = Worn { item: wardrobe::pieces(HAIR, true).nth(4).unwrap().item, variant: 0 };
+            r.m.draft.look.wear(HAIR, Some(cut));
+            for _ in 0..3 {
+                r.frame();
+            }
+            colour(&mut r);
+            let first = r.item(HAIR_COLOUR);
+            assert!(first.is_some() && r.m.worn(HAIR) == Some(cut));
+            // The states of a cut or a beard are offered as no colours.
+            r.m.draft.look.wear(BEARD, wardrobe::pieces(BEARD, true).next().map(|p| Worn { item: p.item, variant: 0 }));
+            for _ in 0..3 {
+                r.frame();
+            }
+            assert!(!r.m.rows().iter().any(|row| matches!(row, Row::Colour(_))), "{:?}", r.m.rows());
+            // The colour stays through another cut, and through none.
+            r.m.put(HAIR, 0);
+            colour(&mut r);
+            assert_eq!((r.item(HAIR), r.item(HAIR_COLOUR)), (None, first));
+        }
+    }
+
+    #[test]
+    fn the_switch_goes_from_tiles_to_numbers_and_stays() {
+        let mut r = editing(false, 3);
+        assert_eq!(r.m.rows(), [Row::Tiles, Row::Slots, Row::Grid(TOP), Row::Button(Do::Save)]);
+        assert_eq!(r.m.focus, 1, "on what is changed, not on the switch");
+        r.go(Row::Tiles);
+        r.tap(vk::ENTER);
+        assert!(r.m.numbers && r.m.rows().contains(&Row::Slot(SHOES)));
+        r.tap(vk::RIGHT);
+        assert!(!r.m.numbers);
+        r.tap(vk::RIGHT);
+        assert!(!r.m.numbers, "right is on");
+        r.click(Hit::Row(0));
+        assert!(r.m.numbers);
+        r.tap(vk::TAB);
+        assert!(r.m.rows().contains(&Row::Slot(HAT)));
+        r.tap(vk::ESCAPE);
+        r.tap(vk::RIGHT);
+        r.tap(vk::ENTER);
+        assert!(r.m.numbers && r.m.rows()[1] == Row::Slot(HAIR), "also for another character");
+        // The body has no pieces.
+        r.tap(vk::TAB);
+        r.tap(vk::TAB);
+        assert!(!r.m.rows().contains(&Row::Tiles));
+    }
+
+    #[test]
+    fn a_tile_is_pointed_at_with_the_arrows_and_put_on_with_enter() {
+        let mut r = editing(false, 4);
+        let hats: Vec<u32> = wardrobe::pieces(HAT, false).map(|p| p.item).collect();
+        let of = hats.len() + 2;
+        assert_eq!((r.m.slot(), r.m.tiles(HAT)), (Some(HAT), of));
+        r.tap(vk::DOWN);
+        assert_eq!((r.m.rows()[r.m.focus], r.m.tile), (Row::Grid(HAT), 0));
+        // As they came, nothing, then the pieces: pointed at, nothing is put on yet.
+        r.tap(vk::RIGHT);
+        r.tap(vk::DOWN);
+        assert_eq!((r.m.tile, r.item(HAT)), (COLUMNS + 1, None));
+        r.tap(vk::ENTER);
+        assert_eq!((r.item(HAT), r.look.unwrap().allowed()), (Some(hats[COLUMNS - 1]), true));
+        // Sideways to the next page, on the same line, and back.
+        for _ in 0..3 {
+            r.tap(vk::RIGHT);
+        }
+        assert_eq!(r.m.tile, PAGE + COLUMNS);
+        r.tap(vk::LEFT);
+        assert_eq!(r.m.tile, 2 * COLUMNS - 1);
+        // Up leaves the page for the slots, and down for what is under it.
+        r.tap(vk::UP);
+        r.tap(vk::UP);
+        assert_eq!(r.m.rows()[r.m.focus], Row::Slots);
+        for _ in 0..LINES {
+            r.tap(vk::DOWN);
+        }
+        assert_eq!((r.m.rows()[r.m.focus], r.m.tile), (Row::Grid(HAT), PAGE - 1));
+        r.tap(vk::DOWN);
+        assert_eq!(r.m.rows()[r.m.focus], Row::Colour(HAT));
+        // Its colours, and the same piece again keeps the one it has.
+        r.tap(vk::RIGHT);
+        assert_eq!(r.m.worn(HAT).unwrap().variant, 11);
+        r.click(Hit::Shade(2));
+        r.click(Hit::Tile(COLUMNS + 1));
+        assert_eq!(r.m.worn(HAT), Some(Worn { item: hats[COLUMNS - 1], variant: 12 }));
+        // Another slot starts on what it has, and so does this one when it is back.
+        r.click(Hit::Chip(1));
+        assert_eq!((r.m.rows()[r.m.focus], r.m.slot(), r.m.tile), (Row::Slots, Some(GLASSES), 0));
+        r.tap(vk::LEFT);
+        assert_eq!((r.m.slot(), r.m.tile), (Some(HAT), COLUMNS + 1));
+        // The first page and the last one follow each other; a tile past the end is none.
+        r.tap(vk::ENTER);
+        r.click(Hit::Page(false));
+        assert_eq!(r.m.tile / PAGE, (of - 1) / PAGE);
+        r.click(Hit::Page(true));
+        assert_eq!(r.m.tile / PAGE, 0);
+        let look = r.look;
+        r.click(Hit::Tile(of));
+        assert_eq!(r.look, look);
+        r.click(Hit::Tile(1));
+        assert_eq!(r.item(HAT), Some(0), "nothing on the head");
+        r.click(Hit::Tile(0));
+        assert_eq!(r.item(HAT), None);
+    }
+
+    #[test]
+    fn a_held_arrow_runs_through_the_pages_and_stops_at_the_end() {
+        let mut r = editing(true, 3);
+        r.tap(vk::DOWN);
+        let of = r.m.tiles(TOP);
+        assert!(of > 800);
+        let hold = |r: &mut Run, key: u8, ms: u64| {
+            for _ in 0..ms / 8 {
+                r.keys(&[key]);
+            }
+            r.keys(&[]);
+        };
+        hold(&mut r, vk::RIGHT, 300);
+        assert_eq!(r.m.tile, 1);
+        hold(&mut r, vk::RIGHT, 12_000);
+        assert_eq!(r.m.tile / PAGE, (of - 1) / PAGE, "the last page, and not round again");
+        hold(&mut r, vk::LEFT, 12_000);
+        assert_eq!(r.m.tile / PAGE, 0);
+        // Held down, the tiles are not left.
+        hold(&mut r, vk::DOWN, 2_000);
+        assert_eq!((r.m.rows()[r.m.focus], r.m.tile / COLUMNS), (Row::Grid(TOP), LINES - 1));
+        assert_eq!(r.item(TOP), None);
+    }
+
+    #[test]
+    fn a_piece_that_does_not_go_on_is_remembered_for_that_person() {
+        let mut r = editing(false, 4);
+        r.click(Hit::Tile(2));
+        let on = r.look.unwrap();
+        r.seen = Seen { ready: true, model: LUCIA, look: 3, on, refused: 1 << HAT, ..Seen::default() };
+        r.frame();
+        assert!(r.m.refused(HAT));
+        // The next one is not marked by the answer to the one before.
+        r.click(Hit::Tile(3));
+        let (first, second) = (on.worn[HAT as usize].unwrap().item, r.item(HAT).unwrap());
+        assert!(!r.m.refused(HAT) && r.m.is_wrong(HAT, first) && !r.m.is_wrong(HAT, second));
+        r.seen = Seen { on: r.look.unwrap(), refused: 0, ..r.seen.clone() };
+        r.frame();
+        assert!(!r.m.refused(HAT) && r.m.is_wrong(HAT, first));
+    }
+
+    #[test]
+    fn the_wheel_zooms_wherever_the_pointer_is() {
+        let mut r = editing(false, 3);
+        r.m.size = (100.0, 100.0);
+        r.m.zones = vec![(Rect::new(0.0, 0.0, 50.0, 100.0), Hit::Panel), (Rect::new(10.0, 10.0, 10.0, 10.0), Hit::Row(3))];
+        let wheel = |r: &mut Run, x: f32, wheel: i8| {
+            r.now += 8;
+            r.m.input(Input { pointer: Some(Pointer { x, y: 0.15, left: false }), wheel, ..Input::default() }, r.now);
+        };
+        let focus = r.m.focus;
+        wheel(&mut r, 0.15, 2);
+        wheel(&mut r, 0.9, 1);
+        assert_eq!((r.m.zoom, r.m.focus), (-0.375, focus), "over the panel as beside it");
+        // The keys do the same, and another tab or slot keeps it.
+        r.tap(vk::W);
+        r.tap(vk::S);
+        r.tap(vk::Z);
+        assert_eq!(r.m.zoom, -0.5);
+        r.tap(vk::TAB);
+        r.tap(vk::RIGHT);
+        assert_eq!((r.m.zoom, r.m.slot()), (-0.5, Some(GLASSES)));
+        wheel(&mut r, 0.15, 100);
+        assert_eq!(r.m.zoom, -1.0);
+        wheel(&mut r, 0.15, -100);
+        assert_eq!(r.m.zoom, 1.0);
+        // Back in the list they stand as for the photo.
+        r.tap(vk::ESCAPE);
+        assert_eq!((r.m.screen, r.m.wish().view), (Screen::List, View::default()));
+        // The letters are the name's while it is typed.
+        r.m.screen = Screen::Name;
+        r.tap(vk::W);
+        assert_eq!(r.m.zoom, 0.0);
+        wheel(&mut r, 0.15, 1);
+        assert_eq!(r.m.zoom, -0.125);
     }
 
     #[test]

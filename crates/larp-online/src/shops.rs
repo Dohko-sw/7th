@@ -29,6 +29,7 @@ use crate::atlas::{Kind, joaat};
 use crate::atlas_places::PLACES;
 use crate::body::Body;
 use crate::circle::{Circles, Point, points};
+use crate::sellers::{Sellers, has_seller};
 use crate::deeds::Facts;
 use crate::menu::vk;
 use crate::natives::{Entity, Game};
@@ -48,6 +49,13 @@ const OUTSIDE_M: f32 = 10.0;
 const MACHINE_M: f32 = 2.5;
 const LEFT_M: f32 = 3.0;
 const HEIGHT_M: f32 = 6.0;
+/// The people around are looked at for a seller this often, and this far.
+const SELLERS_EVERY_MS: u64 = 1_000;
+const SELLERS_M: f32 = 45.0;
+/// Someone this near a shop for so long, and no seller seen: its circle is at the door.
+const DOOR_M: f32 = 25.0;
+const DOOR_MS: u64 = 8_000;
+const DOOR_LEFT_M: f32 = 60.0;
 /// The game's table and ours put one shop at two points this near.
 const SAME_M: f32 = 40.0;
 /// What was asked of the game shows within this long; clothes take longer.
@@ -376,7 +384,7 @@ pub(crate) fn bring_circle() {
     BRING.store(true, Ordering::Relaxed);
 }
 
-fn tell_player(text: &str) {
+pub(crate) fn tell_player(text: &str) {
     if let Some(shared) = crate::shared() {
         let mut sh = shared.lock().unwrap_or_else(|e| e.into_inner());
         sh.chat.push_back(crate::net::ChatLine { from: "7th".into(), text: text.into(), at: crate::now_ms() });
@@ -597,6 +605,11 @@ pub struct Shops {
     /// The cash machines seen on the way, and when to look again.
     machines: Vec<[f32; 3]>,
     machines_at: u64,
+    /// Who stands behind the counters, and when to look at them again.
+    sellers: Sellers,
+    sellers_at: u64,
+    /// The shops near by whose seller is not known, since when.
+    doors: Vec<([f32; 3], u64)>,
     circles: Circles,
     teller: Teller,
     /// For the server.
@@ -647,6 +660,7 @@ impl Shops {
         *self = Shops {
             spots: std::mem::take(&mut self.spots),
             machines: std::mem::take(&mut self.machines),
+            sellers: std::mem::take(&mut self.sellers),
             said: self.said,
             circles,
             // An answer to an old call is not one to a new one.
@@ -699,8 +713,8 @@ impl Shops {
             self.spots_at = now + SPOTS_EVERY_MS;
             let spots = g.spots();
             if self.points.is_empty() || spots != self.spots {
-                self.points = points(&spots, &self.machines, |k| !sold(k, true).is_empty());
                 self.spots = spots;
+                self.set_points();
             }
         }
         let (Some(pos), false) = (g.coords(ped), g.is_dead(ped)) else {
@@ -718,7 +732,15 @@ impl Shops {
             }
             if self.machines.len() > known {
                 tracing::info!("online: {} cash machines seen in the streets, the last at {:?}", self.machines.len(), self.machines.last());
-                self.points = points(&self.spots, &self.machines, |k| !sold(k, true).is_empty());
+                self.set_points();
+            }
+        }
+        if now >= self.sellers_at {
+            self.sellers_at = now + SELLERS_EVERY_MS;
+            if let Some(people) = g.streets(pos, SELLERS_M)
+                && self.sellers.look(g, now, &people)
+            {
+                self.set_points();
             }
         }
         let f = g.facts(ped);
@@ -731,7 +753,8 @@ impl Shops {
                 None => tell_player("aucun commerce ni distributeur près de toi : approche-toi encore"),
             }
         }
-        let circle = self.circles.step(g, now, pos, &self.points, !crate::ui::map_shows());
+        let open = self.open(now, pos);
+        let circle = self.circles.step(g, now, pos, &open, !crate::ui::map_shows());
         let Some(circle) = circle else {
             d.offer(None, *body.look());
             return self.stay(g, now, ped, pos, &f);
@@ -764,6 +787,30 @@ impl Shops {
             }
         }
         self.stay(g, now, ped, pos, &f);
+    }
+
+    fn set_points(&mut self) {
+        self.points = points(&self.spots, &self.machines, |k| !sold(k, true).is_empty());
+        self.sellers.place(&mut self.points);
+    }
+
+    /// The points that have their circle now. One whose seller may still be seen waits: a circle at
+    /// the door that goes to the counter as one comes in is no good.
+    fn open(&mut self, now: u64, pos: [f32; 3]) -> Vec<Point> {
+        self.doors.retain(|d| flat(d.0, pos) <= DOOR_LEFT_M);
+        let mut open = Vec::new();
+        for p in &self.points {
+            if p.stand.is_some() || !has_seller(p.kind) {
+                open.push(*p);
+                continue;
+            }
+            match self.doors.iter().find(|d| d.0 == p.at) {
+                Some(d) if now.saturating_sub(d.1) >= DOOR_MS => open.push(*p),
+                None if flat(p.at, pos) <= DOOR_M => self.doors.push((p.at, now)),
+                _ => {}
+            }
+        }
+        open
     }
 
     /// What the log says of the place the player stays at.
@@ -1074,7 +1121,9 @@ pub(crate) mod tests {
             g.coords.insert(g.player.unwrap(), [SHOP[0] + 1.0, SHOP[1], SHOP[2] + 1.0]);
             g.ground = Some(SHOP[2]);
             let (d, b) = (Desk::default(), Body::new(Look::plain(JASON)));
-            Run { g, s: Shops::default(), d, b, now: 0, bank: Some(300), calls: Vec::new(), said: VecDeque::new() }
+            // No seller there, for long enough.
+            let s = Shops { doors: vec![(SHOP, 0)], ..Shops::default() };
+            Run { g, s, d, b, now: DOOR_MS, bank: Some(300), calls: Vec::new(), said: VecDeque::new() }
         }
 
         fn pass(&mut self, ms: u64) {
@@ -1147,6 +1196,38 @@ pub(crate) mod tests {
         fn note(&self) -> &str {
             self.d.note(self.now).map_or("", |n| &n.text)
         }
+    }
+
+    #[test]
+    fn the_circle_of_a_shop_is_in_front_of_its_seller() {
+        let mut r = Run::at(Kind::Grocery);
+        r.s.doors.clear();
+        r.stand(1.0);
+        r.pass(2_000);
+        assert_eq!((r.d.kind(), r.g.marks.len()), (None, 0), "none at the door while a seller may be seen");
+        let model = 0xDA82_F898_AF0D_7473;
+        r.g.street.push(crate::crowd::Near {
+            handle: [9, 9],
+            id: 9,
+            kind: crate::crowd::Kind::Person,
+            model,
+            pos: [SHOP[0] + 12.0, SHOP[1], SHOP[2] + 1.0],
+            heading: 90.0,
+            mission: false,
+            player: false,
+            dead: false,
+            train: false,
+            ride: None,
+        });
+        r.pass(5_000);
+        assert_eq!((r.d.kind(), r.g.marks.len()), (None, 1), "at the counter, not at the door");
+        r.stand(10.0);
+        r.pass(500);
+        assert_eq!(r.d.kind(), Some(Kind::Grocery));
+        // The seller gone, the circle stays.
+        r.g.street.clear();
+        r.pass(20_000);
+        assert_eq!((r.d.kind(), r.g.marks.len()), (Some(Kind::Grocery), 1));
     }
 
     #[test]

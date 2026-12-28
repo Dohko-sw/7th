@@ -208,6 +208,11 @@ impl Body {
                         self.keep(g, now, me, first);
                         self.keep_ways(g, now, me);
                         g.shape(now, me, &self.look.figure);
+                        if self.dresser.as_ref().is_some_and(Dresser::broken) && !g.gait(me).in_vehicle && !g.is_dead(me) {
+                            (self.before, self.ours, self.dresser) = (self.ours.take(), None, None);
+                            (self.next, self.tries) = (0, 0);
+                            return;
+                        }
                         if let Some(d) = &mut self.dresser
                             && !d.done()
                         {

@@ -52,7 +52,7 @@ impl App {
         );
         let engine = match &self.engine {
             None => "Vérification du moteur…".to_string(),
-            Some(Ok(e)) => format!("7th.exe {} · {}", e.version, e.cpu_variant),
+            Some(Ok(e)) => format!("7th.exe {} · {}", crate::update::shown(&e.version), e.cpu_variant),
             Some(Err(_)) => "Moteur non vérifié".to_string(),
         };
         let console = self

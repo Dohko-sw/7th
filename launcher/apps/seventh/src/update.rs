@@ -24,6 +24,12 @@ pub const DOWNLOADS: &str = "https://github.com/Dohko-sw/7th/releases/download/"
 /// An open launcher asks again this often.
 const EVERY: Duration = Duration::from_secs(2 * 3600);
 
+/// A version as people read it. The fourth number is written `0.9.7+5` in the files and in the
+/// tag: the launchers already out read three numbers, and take this for a newer 0.9.7.
+pub fn shown(version: &str) -> String {
+    version.trim().trim_start_matches('v').replace('+', ".")
+}
+
 type Applied = Result<Option<PathBuf>>;
 
 struct Job {
@@ -64,7 +70,7 @@ fn check(current: &str, channel: &str, skipped: Option<&str>, client: &dyn HttpC
     };
     let status = updater::check_for_updates_with_options(current, RELEASES, None, &options, client)?;
     if let UpdateStatus::UpdateAvailable(info) = &status {
-        ensure!(from_this_project(info), "la version {} n'a pas de fichier d'installation vérifiable", info.version);
+        ensure!(from_this_project(info), "la version {} n'a pas de fichier d'installation vérifiable", shown(&info.version));
     }
     Ok(status)
 }
@@ -115,7 +121,7 @@ impl View {
                 let asked = std::mem::take(&mut self.asked);
                 match result {
                     Ok(UpdateStatus::UpdateAvailable(info)) => {
-                        self.said = Some((format!("La version {} est disponible.", info.version), false));
+                        self.said = Some((format!("La version {} est disponible.", shown(&info.version)), false));
                         self.found = Some(info);
                         self.open = true;
                     }
@@ -174,7 +180,7 @@ impl View {
                 theme::section(ui, "Mises à jour");
             });
             ui.horizontal_wrapped(|ui| {
-                ui.label(format!("Version installée : {}", updater::installed_version(root)));
+                ui.label(format!("Version installée : {}", shown(&updater::installed_version(root))));
                 let busy = self.check.is_some() || self.job.is_some();
                 if ui.add_enabled(!busy, egui::Button::new("Vérifier maintenant")).clicked() {
                     self.asked = true;
@@ -224,7 +230,7 @@ impl View {
             .backdrop_color(Color32::from_black_alpha(170))
             .show(ctx, |ui| {
                 ui.set_width(560.0);
-                theme::header(ui, ph::DOWNLOAD_SIMPLE, &format!("7th {} est disponible", info.version), "");
+                theme::header(ui, ph::DOWNLOAD_SIMPLE, &format!("7th {} est disponible", shown(&info.version)), "");
                 egui::ScrollArea::vertical().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| notes(ui, &info.notes));
                 ui.add_space(10.0);
                 if let Some(job) = &self.job {
@@ -379,6 +385,18 @@ mod tests {
         assert_eq!(updater::installed_version(dir.path()), "0.9.6");
         assert!(matches!(check("0.9.6", "auto", None, &client).unwrap(), UpdateStatus::UpToDate(_)));
         assert!(matches!(check("0.9.5", "auto", Some("0.9.6"), &client).unwrap(), UpdateStatus::Skipped(_)));
+    }
+
+    #[test]
+    fn a_fourth_number_is_newer_and_older_than_the_next_version() {
+        let zip = archive(&[("7th-launcher.exe", "new launcher")]);
+        let client = github("0.9.7+5", DOWNLOADS, &zip, &zip);
+        let info = found(check("0.9.7", "auto", None, &client).unwrap());
+        assert_eq!((shown(&info.version).as_str(), shown("v0.9.7").as_str()), ("0.9.7.5", "0.9.7"));
+        assert!(matches!(check("0.9.7+5", "auto", None, &client).unwrap(), UpdateStatus::UpToDate(_)));
+        assert!(matches!(check("0.9.7", "auto", Some("0.9.7+5"), &client).unwrap(), UpdateStatus::Skipped(_)));
+        let next = github("0.9.8", DOWNLOADS, &zip, &zip);
+        assert_eq!(found(check("0.9.7+5", "auto", None, &next).unwrap()).version, "0.9.8");
     }
 
     #[test]

@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 use seventh_proto::Look;
 
 /// How long the person must have been there, dressed and still.
-const STILL_MS: u64 = 900;
+const STILL_MS: u64 = 400;
 
 /// Where the person is in the picture ([`crate::stage`]'s whole view), clear of the panel and of
 /// the line under them: in heights of the picture, across from its middle and down from its top.
@@ -80,6 +80,7 @@ impl Booth {
         if path.exists() {
             self.done = Some(what);
         } else if take(&path) {
+            tracing::info!("online: photo of character {id} taken");
             self.done = Some(what);
             forget(dir, id, &path);
         }

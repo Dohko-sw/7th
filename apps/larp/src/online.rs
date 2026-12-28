@@ -429,6 +429,7 @@ fn phone_setup() {
     match (bin, larp_core::config::Config::load()) {
         (Some(bin), Ok(c)) => {
             larp_online::circle::keep_in(c.data_dir.join("online-circles.txt"));
+            larp_online::sellers::keep_in(c.data_dir.join("online-sellers.txt"));
             larp_online::phone::set_up(larp_online::phone::Setup {
                 page: bin.join("phone"),
                 profile: c.data_dir.join("phone-web"),

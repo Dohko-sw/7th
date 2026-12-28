@@ -40,6 +40,20 @@ const VALID: usize = 0x3E4_7940;
 /// `(ped, categories, 0, flags)`
 const REMOVE: usize = 0x27A_B720;
 const REMOVE_FLAGS: u64 = 0x1D;
+/// `(ped, collection)` -> bool: a collection of pieces becomes the ped's own
+const ATTACH: usize = 0x1AD_8A60;
+/// `(collection, 1, built, failed)` -> bool: the look made whole, then given to `built`
+const BUILD_LOOK: usize = 0x279_93D0;
+/// What the title itself does with a look it built, or could not, and how it copies what each is
+/// told (20 and 4 bytes); nothing to undo.
+const BUILT: usize = 0x384_FD20;
+const COPY_20: usize = 0x2FA_9450;
+const FAILED: usize = 0x279_9220;
+const COPY_4: usize = 0x13B_41F0;
+const NOTHING: usize = 0x4380;
+/// The title's list of peds, and an instruction that reads it.
+const PEDS: usize = 0xABB_6918;
+const PEDS_USE: usize = 0x7_7C55;
 /// The looks of every model: an open-addressing table.
 const LOOKS: usize = 0x78A_9640;
 
@@ -65,6 +79,32 @@ const SITES: [Site; 13] = [
         ],
     },
 ];
+
+/// What making a look again as a whole takes (Kerosene, MIT: `metaped.cpp`). Not found: only that
+/// is off.
+const WHOLE_SITES: [Site; 8] = [
+    Site { name: "ATTACH", rva: ATTACH, bytes: &[0x41, 0xB0, 0x02, 0xE9, 0xA8, 0x03, 0, 0] },
+    Site { name: "BUILD_LOOK", rva: BUILD_LOOK, bytes: &[0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0x98, 0, 0, 0, 0x89, 0xCE] },
+    Site { name: "BUILT", rva: BUILT, bytes: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x78, 0x44, 0x8B, 0x01, 0x49, 0x81, 0xF8, 0xFF, 0xFF, 0x01, 0] },
+    Site { name: "COPY_20", rva: COPY_20, bytes: &[0x48, 0x85, 0xC9, 0x74, 0x0E, 0x8B, 0x02, 0x89, 0x01] },
+    Site { name: "FAILED", rva: FAILED, bytes: &[0x8B, 0x09, 0xE9, 0x99, 0x92, 0xFD, 0xFF] },
+    Site { name: "COPY_4", rva: COPY_4, bytes: &[0x48, 0x85, 0xC9, 0x74, 0x04, 0x8B, 0x02, 0x89, 0x01, 0xC3] },
+    Site { name: "NOTHING", rva: NOTHING, bytes: &[0xC3, 0xCC, 0xCC, 0xCC] },
+    Site {
+        name: "PEDS_USE",
+        rva: PEDS_USE,
+        bytes: &[0x4C, 0x8B, 0x05, 0xBC, 0xEC, 0xB3, 0x0A, 0x44, 0x89, 0xCA, 0x81, 0xE2, 0xFF, 0xFF, 0x01, 0, 0x4D, 0x8B, 0x50, 0x28],
+    },
+];
+
+/// Something the title calls when a look is built: it copies what `told` points at.
+#[repr(C)]
+struct Told {
+    told: *const u32,
+    call: usize,
+    copy: usize,
+    drop: usize,
+}
 
 /// A piece's first state.
 const BASE_STATE: u32 = 0x44E2_1C90;
@@ -114,6 +154,8 @@ pub fn has_body(drawn: &[Drawn]) -> bool {
 pub struct Clothes {
     base: usize,
     on: AtomicBool,
+    /// [`WHOLE_SITES`] are all there.
+    whole: bool,
 }
 
 /// The title's lock, let go when dropped.
@@ -151,7 +193,11 @@ impl Clothes {
         if let Some(s) = bad {
             tracing::warn!("online: {} is not what build 1.0.2.1 has there: clothes off", s.name);
         }
-        Clothes { base, on: AtomicBool::new(bad.is_none()) }
+        let gone = WHOLE_SITES.iter().find(|s| !has_site(base, s));
+        if let (None, Some(s)) = (bad, gone) {
+            tracing::warn!("online: {} is not what build 1.0.2.1 has there: hair keeps its colour", s.name);
+        }
+        Clothes { base, on: AtomicBool::new(bad.is_none()), whole: gone.is_none() }
     }
 
     pub fn available(&self) -> bool {
@@ -337,6 +383,39 @@ impl Clothes {
             self.call(PUT_ON, &[out.as_mut_ptr() as u64, object as u64, 1, d.as_ptr() as u64, 0, list.as_ptr() as u64])
         })
         .is_some()
+    }
+
+    pub fn may_build(&self) -> bool {
+        self.whole && self.available()
+    }
+
+    /// Makes the ped's look again as a whole from `collection`, which holds what it wears: the
+    /// title's own steps (Kerosene, MIT). Putting a piece on changes that piece alone; what one
+    /// says of another (the hair's colour, the body under clothes) only shows after this. It lands
+    /// some frames later, and the title keeps the collection. `None`: it would not.
+    pub fn build(&self, ped: Entity, collection: u32) -> Option<()> {
+        if !self.may_build() {
+            return None;
+        }
+        self.ped(ped, |object, _| {
+            let peds = read::<usize>(self.base + PEDS).filter(|&p| p != 0)?;
+            let (first, size) = (read::<usize>(peds)?, read::<u32>(peds + 8)? as usize);
+            let marks = read::<usize>(peds + 0x28).filter(|&m| m != 0)?;
+            if size == 0 || first == 0 || object < first {
+                return None;
+            }
+            let at = (object - first) / size & 0x1_FFFF;
+            let handle = read::<u32>(marks + at * 4)? & 0xFFFE_0000 | at as u32;
+            if self.call(ATTACH, &[object as u64, collection as u64])? & 0xFF == 0 {
+                return None;
+            }
+            let to = |rva: usize| self.base + rva;
+            let (whom, which) = ([handle, collection, 0, 0, 0], [collection]);
+            let built = Told { told: whom.as_ptr(), call: to(BUILT), copy: to(COPY_20), drop: to(NOTHING) };
+            let failed = Told { told: which.as_ptr(), call: to(FAILED), copy: to(COPY_4), drop: to(NOTHING) };
+            let args = [collection as u64, 1, (&raw const built) as u64, (&raw const failed) as u64];
+            (self.call(BUILD_LOOK, &args)? & 0xFF != 0).then_some(())
+        })
     }
 
     /// Takes off everything the ped wears of these categories. `clothes`: only from someone with a

@@ -3,7 +3,7 @@
 //! through `seventh_proto`, every call on a thread so the window never waits,
 //! and the `[online]` keys of `lmb.toml`. A build may carry its
 //! server ([`BuiltIn`]): its certificate is then the only one trusted there.
-use crate::{app::App, pack, theme, world};
+use crate::{app::App, pack, signin, theme, world};
 use eframe::egui::{self, Color32, CornerRadius, Stroke};
 use egui_phosphor::regular as ph;
 use larp_settings::lmb_config::LmbConfig;
@@ -201,6 +201,8 @@ pub struct Status {
 pub struct Session {
     pub token: String,
     pub account_id: i64,
+    /// As it was written when the account was made; empty from an older server.
+    pub login: String,
 }
 
 /// What the UDP INFO round trip says.
@@ -321,6 +323,7 @@ fn session_of(v: &Value) -> Result<Session, ApiError> {
     Ok(Session {
         token,
         account_id: int(&v["account_id"]).unwrap_or_default(),
+        login: text(&v["login"]),
     })
 }
 
@@ -413,15 +416,24 @@ pub fn login(api: &str, login: &str, password: &str) -> Result<Session, ApiError
 }
 
 /// Why a login or a new account was refused, for the player.
-fn refused(e: ApiError) -> String {
-    match e.status {
-        Some(401) => "Identifiant ou mot de passe refusé.".into(),
-        Some(403) => "Code d'invitation refusé.".into(),
-        Some(409) => "Cet identifiant est déjà pris.".into(),
-        Some(429) => "Trop d'essais : réessaie dans un quart d'heure, ou demain pour créer un compte.".into(),
-        Some(503) => "Le serveur est occupé : réessaie dans un instant.".into(),
-        _ => e.message,
-    }
+fn refused(e: &ApiError, new: bool) -> String {
+    let said = match e.status {
+        None => return format!("Connexion impossible : {}.", e.message),
+        Some(400) if e.message.starts_with("login:") => "Ce pseudo n'est pas accepté : 3 à 24 lettres sans accent, chiffres ou _.",
+        Some(400) if e.message.starts_with("password: at most") => "Ce mot de passe est trop long.",
+        Some(400) if e.message.starts_with("password: no control") => "Ce mot de passe contient un caractère invisible : tape-le à la main.",
+        Some(400) if e.message.starts_with("password:") => "Le mot de passe fait 8 caractères au moins.",
+        Some(401) => "Pseudo ou mot de passe incorrect.",
+        Some(403) => "Code d'invitation refusé.",
+        Some(409) => "Ce pseudo est déjà pris.",
+        Some(413) => "Ce mot de passe est trop long.",
+        Some(429) if new => "Trop d'essais : réessaie dans un quart d'heure, ou demain si tu viens de créer des comptes.",
+        Some(429) => "Trop d'essais : réessaie dans un quart d'heure.",
+        Some(503) => "Le serveur est occupé : réessaie dans un instant.",
+        Some(500..) => "Le serveur a un problème : réessaie plus tard.",
+        Some(n) => return format!("Le serveur a refusé (HTTP {n})."),
+    };
+    said.into()
 }
 
 /// The server's `banned` or `banned 2026-12-28 14:05` (UTC), for the player.
@@ -505,6 +517,8 @@ pub enum Reply {
     Info(Result<Info, String>),
     Session {
         login: String,
+        /// The account was to be made.
+        new: bool,
         result: Result<Session, ApiError>,
     },
     /// For the session it was asked with.
@@ -552,8 +566,7 @@ impl Jobs {
 #[derive(Default)]
 pub struct View {
     jobs: Jobs,
-    pub login: String,
-    pub password: String,
+    pub form: signin::Form,
     pub status: Option<Result<Status, ApiError>>,
     pub info: Option<Result<Info, String>>,
     pub error: Option<String>,
@@ -605,7 +618,8 @@ impl View {
 pub enum Action {
     Probe,
     EditAddress,
-    Auth { register: bool },
+    /// What the form holds.
+    Auth,
     Logout,
     SaveAddress,
     Join,
@@ -650,11 +664,13 @@ fn handle(app: &mut App, ctx: &egui::Context, reply: Reply) {
         Reply::News(Ok(news)) => app.online.news = news,
         Reply::News(Err(_)) => {}
         Reply::Info(r) => app.online.info = Some(r),
-        Reply::Session { login, result } => {
+        Reply::Session { login, new, result } => {
             app.online.auth_pending = false;
             match result {
                 Ok(s) => {
-                    app.online.password.clear();
+                    let login = if s.login.is_empty() { login } else { s.login };
+                    app.online.form.leave(ctx);
+                    (app.online.form.register, app.online.form.login) = (false, login.clone());
                     app.online.error = None;
                     (app.online.roster, app.online.picked, app.online.last_probe) = (None, None, None);
                     // The last three are an earlier version's: the character is chosen in the game now.
@@ -664,7 +680,12 @@ fn handle(app: &mut App, ctx: &egui::Context, reply: Reply) {
                     );
                 }
                 Err(e) => {
-                    app.online.error = Some(refused(e));
+                    app.online.error = Some(refused(&e, new));
+                    match e.status {
+                        Some(401) => app.online.form.correct(signin::Field::Password),
+                        Some(409) => app.online.form.correct(signin::Field::Login),
+                        _ => {}
+                    }
                 }
             }
         }
@@ -689,29 +710,22 @@ fn act(app: &mut App, action: Action) {
                 });
             }
         }
-        Action::Auth { register: wants_account } => {
-            let login_name = app.online.login.trim().to_string();
-            let password = app.online.password.clone();
-            if login_name.len() < 3 || !login_name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
-                app.online.error = Some("L'identifiant fait 3 à 24 caractères : a-z, 0-9, _".into());
-                return;
-            }
-            if password.chars().count() < 8 {
-                app.online.error = Some("Le mot de passe fait au moins 8 caractères.".into());
-                return;
-            }
+        Action::Auth => {
+            let new = app.online.form.register;
+            let Some((login_name, password)) = app.online.form.filled() else { return };
             app.online.error = None;
             app.online.auth_pending = true;
             let api = settings.api.clone();
             let invite = settings.invite.clone();
             app.online.jobs.spawn(move || {
-                let result = if wants_account {
+                let result = if new {
                     register(&api, &login_name, &password, &invite)
                 } else {
                     login(&api, &login_name, &password)
                 };
                 Reply::Session {
                     login: login_name,
+                    new,
                     result,
                 }
             });
@@ -836,8 +850,8 @@ pub fn online_panel(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
     if app.online.last_probe.is_none_or(|t| t.elapsed() > PROBE_EVERY) && app.online.jobs.pending == 0 && app.launch.is_none() {
         actions.push(Action::Probe);
     }
-    if !settings.logged_in() && app.online.login.is_empty() {
-        app.online.login = settings.login.clone();
+    if !settings.logged_in() && !app.online.form.is_open() && app.online.form.login.is_empty() {
+        app.online.form.login = settings.login.clone();
     }
     world::screen(app, ui, ctx, &settings, &mut actions);
     for action in actions {
@@ -1062,13 +1076,29 @@ mod tests {
     #[test]
     fn an_online_refusal_says_what_to_do() {
         let e = |status| ApiError { status: Some(status), message: "bad invite".into() };
-        assert_eq!(refused(e(403)), "Code d'invitation refusé.");
+        assert_eq!(refused(&e(403), true), "Code d'invitation refusé.");
         let ban = |message: &str| banned(&ApiError { status: Some(403), message: message.into() });
         assert_eq!(ban("banned").unwrap(), "Tu es banni de ce serveur.");
         assert!(ban("banned 2026-12-28 14:05").unwrap().contains("2026-12-28 14:05"));
         assert_eq!(ban("bad invite"), None);
-        assert!(refused(e(429)).starts_with("Trop d'essais"));
-        assert_eq!(refused(e(500)), "bad invite");
+        assert!(refused(&e(429), true).contains("demain") && !refused(&e(429), false).contains("demain"));
+        assert_eq!(refused(&e(409), true), "Ce pseudo est déjà pris.");
+        // Nothing of the server's own words gets to the player.
+        for status in [400, 401, 404, 413, 500, 503] {
+            assert!(!refused(&e(status), false).contains("invite"), "{status}");
+        }
+        let bad = |message: &str| refused(&ApiError { status: Some(400), message: message.into() }, true);
+        assert!(bad("login: 3 to 24 chars of a-z, A-Z, 0-9 or _").starts_with("Ce pseudo"));
+        assert!(bad("password: at least 8 chars").contains("8 caractères"));
+        assert!(bad("password: at most 256 bytes").contains("trop long") && bad("password: no control characters").contains("invisible"));
+        assert_eq!(refused(&ApiError::offline("serveur injoignable"), false), "Connexion impossible : serveur injoignable.");
+    }
+
+    #[test]
+    fn the_session_gives_the_login_as_the_server_keeps_it() {
+        let s = |v| session_of(&v).unwrap().login;
+        assert_eq!(s(serde_json::json!({ "token": "a", "account_id": 1, "login": "Dohko" })), "Dohko");
+        assert_eq!(s(serde_json::json!({ "token": "a", "account_id": 1 })), "", "a server from before");
     }
 
     /// `cargo test -p seventh-launcher --features online built_in_online_server -- --ignored`, with

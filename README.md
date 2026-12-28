@@ -1,12 +1,13 @@
-# 7th 0.9.7
+# 7th 0.9.7.5
 
 7th permet de faire tourner sur PC (Windows 11, 64 bits) un titre Xbox Series
 que vous possédez déjà. Il apporte son propre launcher, un panneau de réglages
 en jeu, un benchmark intégré et un mode en ligne facultatif, le tout en français.
 
 7th est basé sur [Larp More Better 0.9.0](docs/upstream-README-0.9.0.md) et
-publié sous la même licence GPL-3.0. Les auteurs d'origine sont cités dans
-[CREDITS.md](CREDITS.md).
+publié sous la même licence GPL-3.0. Le mode en ligne reprend aussi des parties de
+VI:MP, de FasterMP et de ReVIvedMP (Based on ReVIvedMP, https://revive.mp). Les
+auteurs d'origine sont cités dans [CREDITS.md](CREDITS.md).
 
 *7th is a fork of the Larp More Better 0.9.0 compatibility runtime for an Xbox
 Series (GDK) title, with its own launcher, in-game panel and benchmark. The
@@ -57,10 +58,15 @@ ligne :
 
 Vous y trouvez un monde ouvert sans les missions de l'histoire, jusqu'à cinq
 personnages gardés sur le serveur, des niveaux, des groupes, des boutiques, un
-compte en banque et un téléphone (**F2**). Le menu en ligne est sur **F5**.
+compte en banque et un téléphone (**F2**). Le menu en ligne est sur **F5**. On y
+voit marcher et conduire les autres joueurs, et on peut monter à plusieurs dans
+un véhicule. Les joueurs proches partagent les mêmes passants et la même
+circulation ; `/pnj` dans le chat coupe ce partage s'il pose problème.
 
 - **C'est une première version.** Tout n'est pas encore jouable, et le serveur
   peut s'arrêter pour une mise à jour.
+- **Tout le monde doit avoir la dernière version.** Le serveur refuse les
+  anciennes.
 - **Il faut la version 1.0.2.1 du jeu.**
 - **Les mods sont coupés en ligne.** Un contrôle anti-triche surveille les
   parties.
@@ -72,7 +78,7 @@ compte en banque et un téléphone (**F2**). Le menu en ligne est sur **F5**.
 ## Installation
 
 1. Sur la page [Releases](https://github.com/Dohko-sw/7th/releases),
-   téléchargez `7th-0.9.7-windows-x64.zip`.
+   téléchargez `7th-0.9.7.5-windows-x64.zip`.
 2. Dézippez-le dans un dossier à lui, par exemple `C:\Jeux\7th`. Évitez
    `Program Files` : le launcher écrit à côté de lui.
 3. Ouvrez `7th-launcher.exe`. Au premier lancement, il vous demande :
@@ -88,8 +94,8 @@ compte en banque et un téléphone (**F2**). Le menu en ligne est sur **F5**.
 Vos fichiers du jeu ne sont ni copiés ni modifiés, et la sauvegarde d'origine
 reste à sa place.
 
-Vous avez la 0.9.6 ? Le launcher vous propose la mise à jour. Depuis la 0.9.5,
-dézippez la 0.9.7 par-dessus : vos réglages et vos sauvegardes restent en place.
+Vous avez la 0.9.6 ou la 0.9.7 ? Le launcher vous propose la mise à jour. Depuis la 0.9.5,
+dézippez la 0.9.7.5 par-dessus : vos réglages et vos sauvegardes restent en place.
 
 Windows peut afficher « Windows a protégé votre ordinateur », car les
 exécutables ne sont pas signés. Vérifiez d'abord que votre téléchargement est
@@ -97,7 +103,7 @@ intact : dans PowerShell, cette commande doit donner la même valeur que
 `SHA256SUMS.txt`, publié avec la release.
 
 ```powershell
-Get-FileHash .\7th-0.9.7-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\7th-0.9.7.5-windows-x64.zip -Algorithm SHA256
 ```
 
 **Prérequis :** Windows 11 64 bits et une carte compatible DirectX 12 Ultimate.

@@ -19,6 +19,10 @@ use std::{
 const GAP: f32 = 16.0;
 const SLOTS_H: f32 = 132.0;
 const BUTTON_H: f32 = 60.0;
+/// Above and under the form of [`welcome`].
+const EDGE: f32 = 20.0;
+/// A card lower than this has the form without what it can do without.
+const LOW: f32 = 540.0;
 /// The photos folder is looked at again after this.
 const LOOK_EVERY: Duration = Duration::from_secs(3);
 
@@ -125,7 +129,8 @@ pub fn screen(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, settings: &
             crate::online::address_card(&mut app.online, ui, actions);
             ui.add_space(GAP);
         }
-        let h = (room - 4.0).clamp(520.0, 760.0);
+        let least = if settings.logged_in() { 520.0 } else { app.online.form.height + 2.0 * EDGE };
+        let h = (room - 4.0).clamp(least.min(760.0), 760.0);
         let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
         let side = (all.width() * 0.34).clamp(250.0, 340.0);
         let right = Rect::from_min_max(pos2(all.right() - side, all.top()), all.max);
@@ -200,7 +205,7 @@ fn ground(ui: &egui::Ui, rect: Rect, tex: Option<&Tex>) -> Rect {
 }
 
 /// The big button; false while it cannot be used, with why under the pointer.
-fn big_button(ui: &mut egui::Ui, icon: &str, text: &str, no: Option<&str>) -> bool {
+pub fn big_button(ui: &mut egui::Ui, icon: &str, text: &str, no: Option<&str>) -> bool {
     let ready = no.is_none();
     let button = egui::Button::new(RichText::new(format!("{icon}   {text}")).size(18.0).family(theme::bold()).color(Color32::WHITE))
         .fill(if ready { theme::ACCENT } else { theme::ACCENT_DIM })
@@ -355,48 +360,20 @@ fn slots(view: &mut View, ui: &mut egui::Ui, rect: Rect) {
     }
 }
 
-/// Nobody logged in: who one is, or becomes.
+/// Nobody logged in: who one is, or becomes (`signin.rs`).
 fn welcome(view: &mut View, ui: &mut egui::Ui, rect: Rect, actions: &mut Vec<Action>) {
-    let photo = ground(ui, rect, None);
-    let c = photo.center();
-    ui.painter().text(c, Align2::CENTER_CENTER, ph::USERS_THREE, FontId::proportional(130.0), theme::ACCENT.gamma_multiply(0.5));
-    let width = (photo.left() - rect.left() - 8.0).clamp(300.0, 420.0);
-    let area = Rect::from_min_max(rect.min + vec2(28.0, 26.0), pos2(rect.left() + 28.0 + width, rect.bottom() - 24.0));
+    ground(ui, rect, None);
+    let width = if rect.width() < 560.0 { rect.width() - 56.0 } else { (rect.width() * 0.55).clamp(300.0, 420.0) };
+    let area = Rect::from_min_max(rect.min + vec2(28.0, EDGE), pos2(rect.left() + 28.0 + width, rect.bottom() - EDGE));
+    let free = rect.right() - area.right();
+    if free > 180.0 {
+        let c = pos2(area.right() + free / 2.0, rect.center().y);
+        ui.painter().text(c, Align2::CENTER_CENTER, ph::USERS_THREE, FontId::proportional(130.0), theme::ACCENT.gamma_multiply(0.5));
+    }
     ui.scope_builder(UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
-        ui.label(RichText::new("Rejoins le monde").size(30.0).family(theme::bold()).color(Color32::WHITE));
-        ui.label(RichText::new("Un compte garde tes personnages, leur argent et leur niveau.").color(theme::MUTED));
-        ui.add_space(20.0);
-        let mut submit = false;
-        let mut field = |ui: &mut egui::Ui, title: &str, text: &mut String, hint: &str, secret: bool| {
-            ui.label(RichText::new(title).family(theme::semibold()));
-            let edit = egui::TextEdit::singleline(text)
-                .password(secret)
-                .hint_text(RichText::new(hint).color(theme::MUTED))
-                .margin(egui::Margin::symmetric(14, 11))
-                .desired_width(f32::INFINITY);
-            let r = ui.add(edit);
-            submit |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            ui.add_space(8.0);
-        };
-        field(ui, "Identifiant", &mut view.login, "a-z, 0-9 et _", false);
-        field(ui, "Mot de passe", &mut view.password, "8 caractères au moins", true);
-        ui.add_space(6.0);
         let busy = view.auth_pending();
-        if big_button(ui, ph::SIGN_IN, "SE CONNECTER", busy.then_some("Un instant…")) || (submit && !busy) {
-            actions.push(Action::Auth { register: false });
-        }
-        ui.add_space(4.0);
-        let new = egui::Button::new(RichText::new(format!("{}   Créer un compte", ph::USER_PLUS)).family(theme::semibold()).color(theme::ACCENT))
-            .fill(theme::FIELD)
-            .stroke(Stroke::new(1.0, theme::ACCENT))
-            .corner_radius(CornerRadius::same(12))
-            .min_size(vec2(ui.available_width(), 46.0));
-        if ui.vertical_centered(|ui| ui.add_enabled(!busy, new)).inner.clicked() {
-            actions.push(Action::Auth { register: true });
-        }
-        if let Some(e) = &view.error {
-            ui.add_space(4.0);
-            ui.label(RichText::new(format!("{} {e}", ph::WARNING)).color(theme::BAD));
+        if view.form.draw(ui, rect.height() < LOW, busy, &mut view.error) {
+            actions.push(Action::Auth);
         }
     });
 }

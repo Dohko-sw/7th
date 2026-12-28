@@ -19,6 +19,7 @@ mod settings_text;
 mod setup;
 #[cfg(debug_assertions)]
 mod shot;
+mod signin;
 mod single;
 mod theme;
 mod tools;

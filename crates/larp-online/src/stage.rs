@@ -43,7 +43,21 @@ impl Part {
             Part::Feet => (1.2, -0.80),
         }
     }
+
+    /// The nearest the camera comes, in front of what sticks out most there.
+    fn nearest(self) -> f32 {
+        match self {
+            Part::Whole | Part::Face => 0.5,
+            Part::Torso | Part::Legs => 0.85,
+            Part::Feet => 0.75,
+        }
+    }
 }
+
+/// The furthest the camera goes, whatever it frames: all of them, with room around.
+const FURTHEST: f32 = 3.6;
+/// The top of a tall person's head, from the middle of the body.
+const HEAD: f32 = 1.0;
 
 /// How the person is looked at.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -51,8 +65,29 @@ pub struct View {
     pub part: Part,
     /// The person turned, in radians.
     pub turn: f32,
-    /// Closer (below 0) or further, -1 to 1.
+    /// Closer (below 0) or further, -1 to 1: from the nearest to the part, to all of them.
     pub zoom: f32,
+}
+
+impl View {
+    /// How far the camera is and how high it looks, from the middle of the body.
+    fn frame(self) -> (f32, f32) {
+        let (far, high) = self.part.frame();
+        let zoom = self.zoom.clamp(-1.0, 1.0);
+        // Each notch is the same share of the distance.
+        if zoom > 0.0 {
+            let to = far * (FURTHEST / far).powf(zoom);
+            let middle = Part::Whole.frame().1;
+            return (to, high + (middle - high) * (to - far) / (FURTHEST - far));
+        }
+        let to = far * (self.part.nearest() / far).powf(-zoom);
+        if self.part != Part::Whole {
+            return (to, high);
+        }
+        // Closer to all of them is closer to their face, the top of the head always in the picture.
+        let half = to * (FOV.to_radians() * 0.5).tan();
+        (to, (HEAD - half).clamp(high, Part::Face.frame().1))
+    }
 }
 
 /// What the stage shows, for the menu.
@@ -62,10 +97,10 @@ pub struct Seen {
     pub ready: bool,
     /// The look being shown is on the way.
     pub busy: bool,
-    /// The person shown, the looks their model has and the one they were made in.
+    /// The person shown, the look they were made in and what they were told to wear.
     pub model: u64,
-    pub looks: Vec<u32>,
     pub look: u32,
+    pub on: Look,
     /// The slots, a bit each, whose piece does not go on them.
     pub refused: u32,
     /// A person who could not be shown.
@@ -193,8 +228,7 @@ impl Stage {
                         s.looks = g.looks_of(s.ped);
                         s.look = g.look_of(s.ped).unwrap_or(look.preset);
                     }
-                    let (far, high) = view.part.frame();
-                    let far = far * (1.0 + 0.45 * view.zoom.clamp(-1.0, 1.0));
+                    let (far, high) = view.frame();
                     let c = self.camera.get_or_insert((far, high));
                     *c = (c.0 + (far - c.0) * 0.15, c.1 + (high - c.1) * 0.15);
                     self.posed = view == View::default() && (c.0 - far).abs() < 0.02 && (c.1 - high).abs() < 0.02;
@@ -210,8 +244,8 @@ impl Stage {
         if let Some(s) = &self.shown {
             seen.ready = true;
             seen.busy |= !s.dresser.done();
-            seen.model = s.dresser.look().model;
-            seen.looks = s.looks.clone();
+            seen.on = *s.dresser.look();
+            seen.model = seen.on.model;
             seen.look = s.look;
             seen.refused = s.dresser.refused().fold(0, |m, slot| m | 1 << slot);
         }
@@ -266,7 +300,9 @@ impl Stage {
         if self.making != Making::No || self.failed == Some(want.model) {
             return;
         }
-        if let Some(s) = &mut self.shown {
+        if let Some(s) = &mut self.shown
+            && !s.dresser.broken()
+        {
             let now_on = Look { preset: if s.dresser.look().preset == 0 { s.look } else { s.dresser.look().preset }, ..*s.dresser.look() };
             if now_on == want || *s.dresser.look() == want {
                 return;
@@ -361,6 +397,26 @@ mod tests {
         assert_eq!(r.s.close(&mut r.g), None);
         assert_eq!(r.g.hidden.last(), Some(&(r.me, false)));
         assert!(r.g.shot.is_none() && r.g.deleted == vec![ped] && !r.s.is_open());
+    }
+
+    #[test]
+    fn the_camera_goes_from_the_face_to_all_of_them_and_never_into_them() {
+        let half = |far: f32| far * (FOV.to_radians() * 0.5).tan();
+        for part in [Part::Whole, Part::Face, Part::Torso, Part::Legs, Part::Feet] {
+            let at = |zoom: f32| View { part, turn: 0.0, zoom }.frame();
+            assert_eq!(at(0.0), part.frame());
+            let steps: Vec<_> = (-8..=8).map(|n| at(n as f32 * 0.125)).collect();
+            assert!(steps.windows(2).all(|w| w[0].0 < w[1].0 && (w[0].1 - w[1].1).abs() < 0.2), "{part:?} {steps:?}");
+            assert!(steps[0].0 >= 0.5);
+            // Furthest: head and feet, from any part.
+            let (far, high) = steps[16];
+            assert!(high + half(far) > HEAD && high - half(far) < -1.0, "{part:?}");
+        }
+        // Closer to all of them ends at the face, and the head is never cut.
+        for n in 0..=8 {
+            let (far, high) = View { zoom: n as f32 * -0.125, ..View::default() }.frame();
+            assert!(high + half(far) > 0.8 && high <= Part::Face.frame().1, "{n}: {far} {high}");
+        }
     }
 
     #[test]
