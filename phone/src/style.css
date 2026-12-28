@@ -1,0 +1,550 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+html,
+body,
+#app {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  user-select: none;
+  cursor: default;
+}
+button,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: none;
+  outline: none;
+}
+button {
+  cursor: pointer;
+}
+ul,
+ol {
+  list-style: none;
+}
+
+/* The device, after Sky Phone's. */
+.stage {
+  position: absolute;
+  right: calc(26px * var(--zoom));
+  bottom: calc(14px * var(--zoom));
+  width: calc(390px * var(--zoom));
+  height: calc(844px * var(--zoom));
+  transform: translateY(106%);
+  transition: transform 380ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.stage.up {
+  transform: none;
+}
+.stage.peek {
+  transform: translateY(80%);
+}
+.device {
+  position: absolute;
+  inset: 0;
+  width: 390px;
+  height: 844px;
+  padding: 10px;
+  border-radius: 52px;
+  zoom: var(--zoom);
+}
+.device > img {
+  position: absolute;
+  z-index: 100;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.screen {
+  position: relative;
+  width: 94.5%;
+  height: 98%;
+  margin: 8px auto auto;
+  overflow: hidden;
+  border-radius: 40px;
+  background: #06080d;
+  color: #fff;
+  font-family: 'Inter', Arial, sans-serif;
+}
+.status {
+  position: absolute;
+  z-index: 97;
+  inset: 0 0 auto;
+  height: 48px;
+  padding: 17px 30px 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 16px;
+  font-weight: 600;
+  pointer-events: none;
+}
+.status svg {
+  width: 18px;
+  height: 18px;
+}
+.bar {
+  position: absolute;
+  z-index: 90;
+  left: 50%;
+  bottom: 0;
+  width: 170px;
+  height: 26px;
+  transform: translateX(-50%);
+  display: grid;
+  place-items: center;
+}
+.bar::after {
+  content: '';
+  width: 128px;
+  height: 5px;
+  border-radius: 5px;
+  background: #ffffffd9;
+}
+
+/* Home. */
+.home {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 92px 18px 40px;
+  background:
+    radial-gradient(120% 55% at 100% 0, #2a63bd99, transparent 70%),
+    radial-gradient(110% 60% at 0 100%, #12386f, transparent 72%),
+    #06080d;
+}
+.home time {
+  font-size: 84px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -3px;
+}
+.home .day {
+  font-size: 18px;
+  font-weight: 500;
+  color: #cfdcf2;
+}
+.home .day::first-letter {
+  text-transform: uppercase;
+}
+.home .logo {
+  margin: auto;
+  width: 210px;
+  opacity: 0.95;
+}
+.home nav {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+}
+.icon {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  transition: transform 120ms;
+}
+.icon:active {
+  transform: scale(0.92);
+}
+.icon > span:first-child {
+  width: 62px;
+  height: 62px;
+  display: grid;
+  place-items: center;
+  border-radius: 17px;
+}
+.icon svg {
+  width: 31px;
+  height: 31px;
+  stroke-width: 1.8;
+}
+.icon i {
+  position: absolute;
+  top: -5px;
+  right: 3px;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 11px;
+  background: #fff;
+  color: #0a1220;
+  font: 700 13px/22px 'Inter';
+  text-align: center;
+}
+.tile-contacts {
+  background: linear-gradient(160deg, #f4f7fc, #c3d0e6);
+  color: #0d1a30;
+}
+.tile-messages {
+  background: linear-gradient(160deg, #69a7ff, #2467d6);
+}
+.tile-bank {
+  background: linear-gradient(160deg, #29405f, #0c1626);
+}
+.tile-group {
+  background: linear-gradient(160deg, #1d4f9e, #0a2652);
+}
+
+/* The applications. */
+.apps {
+  position: absolute;
+  inset: 0;
+}
+.app-in-enter-active,
+.app-in-leave-active {
+  transition:
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms;
+}
+.app-in-enter-from,
+.app-in-leave-to {
+  transform: scale(0.86) translateY(60px);
+  opacity: 0;
+}
+.stage .sky-app,
+.stage .sky-app-page {
+  --sky-bg: #070b13;
+  --sky-surface: #131b29;
+  --sky-app-accent: #3d8bff;
+  --sky-navbar-glass: #1a2436cc;
+  --sky-glass: #1a2436cc;
+  --sky-glass-solid: #131b29;
+}
+.stage .sky-navbar__right {
+  max-width: none;
+  padding: 0 3px;
+}
+.stage .sky-list {
+  margin-top: 0;
+  margin-bottom: 8px;
+}
+.stage .sky-list-item__subtitle {
+  color: #9fb0cb;
+}
+.round {
+  flex: none;
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: #3d8bff;
+}
+.round:disabled {
+  opacity: 0.35;
+}
+.round svg {
+  width: 23px;
+  height: 23px;
+}
+.avatar {
+  flex: none;
+  width: 42px;
+  height: 42px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: linear-gradient(160deg, #35629f, #152a4a);
+  color: #fff;
+  font-weight: 600;
+  font-size: 16px;
+}
+.avatar.big {
+  width: 92px;
+  height: 92px;
+  font-size: 34px;
+}
+.heading {
+  padding: 18px 20px 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #8fa1bd;
+}
+.note {
+  padding: 10px 20px;
+  font-size: 14px;
+  line-height: 1.4;
+  color: #8fa1bd;
+}
+.bad {
+  padding: 10px 20px;
+  font-size: 14px;
+  color: #ff8d85;
+}
+.fresh {
+  color: #3d8bff;
+}
+.dot {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: #3d8bff;
+  color: #fff;
+  font: 600 12px/20px 'Inter';
+  text-align: center;
+}
+.card {
+  margin: 10px 16px 4px;
+  padding: 18px 20px;
+  border-radius: 24px;
+  background:
+    radial-gradient(90% 130% at 100% 0, #2f74dd, transparent 75%),
+    linear-gradient(160deg, #143767, #0b1a31);
+}
+.card small {
+  display: block;
+  font-size: 14px;
+  color: #c9d9f3;
+}
+.card strong {
+  display: block;
+  margin-top: 4px;
+  font-size: 34px;
+  font-weight: 700;
+  letter-spacing: -1px;
+  font-variant-numeric: tabular-nums;
+}
+.person {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 12px 20px 18px;
+  text-align: center;
+}
+.person h2 {
+  font-size: 25px;
+}
+.actions {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 10px;
+  padding: 0 16px 10px;
+}
+.actions button {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 13px 6px;
+  border-radius: 18px;
+  background: #151c29;
+  font-size: 13px;
+  font-weight: 500;
+}
+.actions .go {
+  height: 46px;
+  padding: 0;
+  place-items: center;
+  border-radius: 23px;
+  background: #3d8bff;
+  font-size: 15px;
+  font-weight: 600;
+}
+.actions .go.quiet {
+  background: #ffffff1f;
+}
+.actions svg {
+  width: 22px;
+  height: 22px;
+  color: #3d8bff;
+}
+.form {
+  display: grid;
+  gap: 12px;
+  padding: 6px 18px 26px;
+}
+.form h3 {
+  font-size: 21px;
+  text-align: center;
+}
+.form label {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #a4b4cd;
+}
+.form input {
+  height: 48px;
+  padding: 0 15px;
+  border-radius: 15px;
+  background: #ffffff14;
+  color: #fff;
+  font-size: 17px;
+  user-select: text;
+}
+.form input:focus {
+  box-shadow: 0 0 0 2px #3d8bff;
+}
+.form .bad {
+  padding: 0;
+  text-align: center;
+}
+.chips {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.chips button {
+  flex: none;
+  padding: 9px 14px;
+  border-radius: 17px;
+  background: #ffffff14;
+  font-size: 14px;
+}
+.chips button.on {
+  background: #3d8bff;
+}
+.go {
+  height: 50px;
+  border-radius: 25px;
+  background: #3d8bff;
+  color: #fff;
+  font-weight: 600;
+  font-size: 17px;
+}
+.go.quiet {
+  background: #ffffff14;
+}
+.go.danger {
+  background: #40191b;
+  color: #ff8d85;
+}
+.go:disabled {
+  opacity: 0.4;
+}
+.thread {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 14px;
+}
+.bubble {
+  max-width: 78%;
+  padding: 9px 14px;
+  border-radius: 20px;
+  background: #1c2433;
+  font-size: 16px;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  align-self: flex-start;
+}
+.bubble.mine {
+  align-self: flex-end;
+  background: #2b74e6;
+}
+.thread time {
+  padding: 8px 0 3px;
+  font-size: 12px;
+  color: #8fa1bd;
+  text-align: center;
+}
+.write {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px 32px;
+}
+.write input {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  padding: 0 17px;
+  border-radius: 22px;
+  background: #1a2230;
+  font-size: 16px;
+}
+.write button {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: #3d8bff;
+}
+.write button:disabled {
+  opacity: 0.4;
+}
+.write svg {
+  width: 21px;
+  height: 21px;
+}
+input::placeholder {
+  color: #7c8ca6;
+}
+
+/* What just happened. */
+.banner {
+  position: absolute;
+  z-index: 95;
+  top: 52px;
+  left: 10px;
+  right: 10px;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 14px;
+  border-radius: 24px;
+  background: #1b2434f5;
+  box-shadow: 0 10px 30px #0009;
+  text-align: left;
+}
+.banner > span:first-child {
+  flex: none;
+  width: 42px;
+  height: 42px;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+}
+.banner > span:last-child {
+  min-width: 0;
+}
+.banner svg {
+  width: 23px;
+  height: 23px;
+}
+.banner b,
+.banner em {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-style: normal;
+}
+.banner b {
+  font-size: 15px;
+}
+.banner em {
+  font-size: 14px;
+  color: #c3cee0;
+}
+.drop-enter-active,
+.drop-leave-active {
+  transition:
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms;
+}
+.drop-enter-from,
+.drop-leave-to {
+  transform: translateY(-40px);
+  opacity: 0;
+}

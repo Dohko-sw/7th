@@ -1,0 +1,761 @@
+//! The map of a world without a story: its shops, banks and activities are shown, the story's
+//! places (its missions, its characters' businesses and houses) are not, the world's systems (cash
+//! machines, shops, activities) run, and the kinds of place the game gives no icon get ours.
+//!
+//! The game keeps one table of the places of its map; the story shows them one by one as it goes.
+//! Online those of the categories known to be shops or activities ([`OPEN`]) are asked for through
+//! the game's own command, a few a frame, and those known to be the story's ([`STORY`]) are hidden
+//! whenever the game shows one ([`crate::engine`] also takes the missions off). Categories whose
+//! name is not known are left as the game has them. The commands and the systems' names were found by FasterMP (GPL-3.0, `mods/sixm`), whose way of naming an icon this
+//! is too. See CREDITS.md.
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::ffi::{CString, c_char};
+
+use larp_weather::game::read;
+
+use crate::atlas_places::PLACES;
+use crate::engine::Command;
+use crate::natives::{id, vector_cells, vector_from};
+
+unsafe extern "C" {
+    fn larp_online_places(size_at: usize, groups_at: usize, out: *mut Place, max: i32) -> i32;
+    fn larp_online_icon_spots(pool_at: usize, xy: *mut [f32; 2], max: i32) -> i32;
+}
+
+/// One line of the game's table of places.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Place {
+    name: u32,
+    category: u32,
+    flags: u32,
+    /// A mission or a side job.
+    story: u32,
+}
+
+/// Shown on the map.
+const SHOWN: u32 = 1;
+/// The game refuses to show it: some of its shops are so until the story unlocks them.
+const LOCKED: u32 = 2;
+const MAX_PLACES: usize = 16_384;
+const MAX_ICONS: usize = 3_300;
+
+/// The table of the map's icons: a pointer, then a 16-bit count; 16-byte entries sorted by hash.
+const SPRITES: usize = 0x999_A9C8;
+
+const PLACES_AFTER_MS: u64 = 3_000;
+/// The places are looked at again (the game may add some, or take one back).
+const PLACES_EVERY_MS: u64 = 30_000;
+const PLACES_PER_FRAME: usize = 4;
+/// What the game's scripts say of a place, by bit: the shops check the three first, and one that
+/// has any of them is closed; the last is set with the unlocking of a shop.
+const CLOSED: [u32; 3] = [12, 13, 17];
+const UNLOCKED: u32 = 8;
+/// A place the game does not show after this many asks is left alone.
+const ASKS: u8 = 3;
+const SYSTEMS_EVERY_MS: u64 = 1_000;
+/// Our icons come once the game had time to make its own.
+const ICONS_AFTER_MS: u64 = 12_000;
+const ICONS_PER_FRAME: usize = 2;
+/// The game shows an icon there already.
+const NEAR: f32 = 25.0;
+
+/// `blip_style_store_priority`, the game's own style for its clothes shops and barbers.
+const STYLE_SHOP: u32 = 0xB10E_6543;
+/// `blip_style_mission`: its icon stays on the big map at every zoom. For the gun shops, which did
+/// not show with the other one; the second keeps them off the small map's edge, the third leaves
+/// the picture its colours (FasterMP, `mods/sixm/src/map_numbers.rs`).
+const STYLE_FAR: u32 = 0x63B8_3205;
+const NOT_ON_THE_EDGE: u32 = 0xF629_9840;
+const WHITE_ONLY: u32 = 0x3D9C_88B0;
+
+/// The game's hash of a name.
+pub(crate) const fn joaat(name: &str) -> u32 {
+    let b = name.as_bytes();
+    let (mut h, mut i) = (0u32, 0);
+    while i < b.len() {
+        h = h.wrapping_add(b[i].to_ascii_lowercase() as u32);
+        h = h.wrapping_add(h << 10);
+        h ^= h >> 6;
+        i += 1;
+    }
+    h = h.wrapping_add(h << 3);
+    h ^= h >> 11;
+    h.wrapping_add(h << 15)
+}
+
+/// The categories of places there is something to do or to buy in.
+const OPEN: [u32; 37] = [
+    joaat("bank"), joaat("atms_interior"), joaat("loan"), joaat("pawn"), joaat("pawnweapon"), joaat("jewelry"),
+    joaat("jewelrypawn"), joaat("ammunation"), joaat("ammunationhunting"), joaat("shootingrange"), joaat("gasstation"),
+    joaat("carwash"), joaat("convenience"), joaat("deli"), joaat("kiosk"), joaat("liquor"), joaat("clothing"),
+    joaat("clothessports"), joaat("clothesthrift"), joaat("shoe"), joaat("barber"), joaat("tattoo"), joaat("souvenir"),
+    joaat("souvenirambient"), joaat("electronics"), joaat("electronicsambient"), joaat("electronicspawn"),
+    joaat("arcademachines"), joaat("fastfood"), joaat("fastfoodambient"), joaat("foodtruck"), joaat("bar"),
+    joaat("barambient"), joaat("nightclub"), joaat("stripclub"), joaat("gym"), joaat("gymambient"),
+];
+
+/// The story's: its contacts, the businesses it hands over, its characters' houses, garages and
+/// cars, its gangs, and what its makers tried things in.
+const STORY: [u32; 11] = [
+    joaat("fencecontact"), joaat("fronts"), joaat("realestategarage"), joaat("realestatesafehouse"), joaat("realestatestash"),
+    joaat("keyssafehouse"), joaat("safehousevehicles"), joaat("garagevehicles"), joaat("santino"), joaat("kingfishers"),
+    joaat("debug"),
+];
+
+/// The world's systems a world without a story needs. The story's own (its contacts, its
+/// businesses, its houses for sale) are not here, nor one whose name is not known.
+const SYSTEMS: [(u32, &str); 14] = [
+    (0x1C7A_8485, "cash machines"),
+    (0x3BCF_3E4C, "shops"),
+    (0x2C71_251F, "rentals"),
+    (0x9559_B6BD, "activity place"),
+    (0xBD25_851A, "activity places"),
+    (0x602F_31AB, "basketball"),
+    (0x84ED_18E1, "stunts"),
+    (0xACEB_78B8, "photo spots"),
+    (0x9E20_C73C, "collectibles"),
+    (0x47D1_9306, "small ambient things"),
+    (0xC7C9_27AF, "the player's vehicles"),
+    (0x5566_7D39, "things to use"),
+    // The prologue switches the first off; the game's main script has both on in its free play.
+    (0x255E_422A, "bus stops and stations"),
+    (0x676E_B230, "one of free play"),
+];
+
+/// What a place is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Bank,
+    /// A cash machine.
+    Machine,
+    Loan,
+    Jeweller,
+    Pawn,
+    Guns,
+    Range,
+    Fuel,
+    Grocery,
+    Liquor,
+    Clothes,
+    Barber,
+    Tattoo,
+    Electronics,
+    Paint,
+    Garage,
+    Cars,
+    Food,
+    Bar,
+    Gym,
+    Golf,
+    Bowling,
+    Casino,
+    Psychic,
+    Races,
+    Hospital,
+    Police,
+}
+
+impl Kind {
+    /// What the map says when it is pointed at.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Kind::Bank => "Banque",
+            Kind::Machine => "Distributeur",
+            Kind::Loan => "Crédit rapide",
+            Kind::Jeweller => "Bijouterie",
+            Kind::Pawn => "Prêteur sur gages",
+            Kind::Guns => "Armurerie",
+            Kind::Range => "Stand de tir",
+            Kind::Fuel => "Station-service",
+            Kind::Grocery => "Supérette",
+            Kind::Liquor => "Alcools",
+            Kind::Clothes => "Vêtements",
+            Kind::Barber => "Coiffeur",
+            Kind::Tattoo => "Tatoueur",
+            Kind::Electronics => "Électronique",
+            Kind::Paint => "Garage et peinture",
+            Kind::Garage => "Garage",
+            Kind::Cars => "Concession auto",
+            Kind::Food => "Restaurant",
+            Kind::Bar => "Bar et club",
+            Kind::Gym => "Salle de sport",
+            Kind::Golf => "Mini-golf",
+            Kind::Bowling => "Bowling",
+            Kind::Casino => "Casino",
+            Kind::Psychic => "Voyance",
+            Kind::Races => "Circuit",
+            Kind::Hospital => "Hôpital",
+            Kind::Police => "Police",
+        }
+    }
+
+    /// The icons that would suit it, best first: the first one the game has is used. The last of
+    /// each is one the game is known to have.
+    fn sprites(self) -> &'static [&'static str] {
+        match self {
+            Kind::Bank => &["blip_store_bank", "blip_bank", "blip_ambient_bank", "blip_cash"],
+            Kind::Machine => &["blip_cash"],
+            Kind::Loan => &["blip_store_loan", "blip_cash"],
+            Kind::Jeweller => &["blip_store_jewelry", "blip_store_jewellery", "blip_store_jeweler", "blip_store_pawn"],
+            Kind::Pawn => &["blip_store_pawn"],
+            Kind::Guns => &["blip_store_gun"],
+            Kind::Range => &["blip_activity_shooting_range", "blip_shooting_range", "blip_store_gun"],
+            Kind::Fuel => &["blip_store_gas_station"],
+            Kind::Grocery | Kind::Liquor => &["blip_store_convenience"],
+            Kind::Clothes => &["blip_store_clothes"],
+            Kind::Barber => &["blip_store_barber"],
+            Kind::Tattoo => &["blip_store_tattoo"],
+            Kind::Electronics => &["blip_store_electronics"],
+            Kind::Paint => &["blip_store_paint", "blip_store_mod_shop", "blip_store_garage", "blip_garage"],
+            Kind::Garage => &["blip_store_mechanic", "blip_garage"],
+            Kind::Cars => &["blip_store_vehicle", "blip_store_car_dealer", "blip_car"],
+            Kind::Food => &["blip_store_food"],
+            Kind::Bar => &["blip_store_bar"],
+            Kind::Gym => &["blip_activity_gym", "blip_gym", "blip_store_clothes"],
+            Kind::Golf => &["blip_activity_golf", "blip_golf", "blip_activity_minigolf", "blip_race"],
+            Kind::Bowling => &["blip_activity_bowling", "blip_bowling", "blip_store_bar"],
+            Kind::Casino => &["blip_casino", "blip_activity_casino", "blip_cash"],
+            Kind::Psychic => &["blip_psychic", "blip_activity_psychic", "blip_store_tattoo"],
+            Kind::Races => &["blip_race"],
+            Kind::Hospital => &["blip_hospital", "blip_ambient_hospital", "blip_store_convenience"],
+            Kind::Police => &["blip_police_station", "blip_police", "blip_ambient_police", "blip_car"],
+        }
+    }
+}
+
+/// What the game's own categories are of ours.
+const KINDS: [(u32, Kind); 29] = [
+    (joaat("bank"), Kind::Bank),
+    (joaat("atms_interior"), Kind::Machine),
+    (joaat("loan"), Kind::Loan),
+    (joaat("pawn"), Kind::Pawn),
+    (joaat("pawnweapon"), Kind::Pawn),
+    (joaat("jewelry"), Kind::Jeweller),
+    (joaat("jewelrypawn"), Kind::Jeweller),
+    (joaat("ammunation"), Kind::Guns),
+    (joaat("ammunationhunting"), Kind::Guns),
+    (joaat("shootingrange"), Kind::Range),
+    (joaat("gasstation"), Kind::Fuel),
+    (joaat("convenience"), Kind::Grocery),
+    (joaat("deli"), Kind::Grocery),
+    (joaat("kiosk"), Kind::Grocery),
+    (joaat("liquor"), Kind::Liquor),
+    (joaat("clothing"), Kind::Clothes),
+    (joaat("clothessports"), Kind::Clothes),
+    (joaat("clothesthrift"), Kind::Clothes),
+    (joaat("shoe"), Kind::Clothes),
+    (joaat("barber"), Kind::Barber),
+    (joaat("tattoo"), Kind::Tattoo),
+    (joaat("electronics"), Kind::Electronics),
+    (joaat("electronicspawn"), Kind::Electronics),
+    (joaat("fastfood"), Kind::Food),
+    (joaat("foodtruck"), Kind::Food),
+    (joaat("bar"), Kind::Bar),
+    (joaat("nightclub"), Kind::Bar),
+    (joaat("stripclub"), Kind::Bar),
+    (joaat("gym"), Kind::Gym),
+];
+
+/// One of the game's own places with a service, and where it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spot {
+    pub name: u32,
+    pub kind: Kind,
+    pub at: [f32; 3],
+}
+
+/// The text object the naming command reads: at its fourth word a provider, whose fourth method
+/// gives the C string; the game copies it.
+#[repr(C)]
+struct Provider {
+    methods: *const [usize; 4],
+    text: *const c_char,
+}
+
+extern "system" fn provided(this: *const Provider, _: u64) -> *const c_char {
+    // SAFETY: the game calls it, during the command, with the provider `named` gave it.
+    unsafe { (*this).text }
+}
+
+fn named(command: Command, icon: u32, text: &str) {
+    let Ok(text) = CString::new(text) else { return };
+    let methods = [0, 0, 0, provided as *const () as usize];
+    let provider = Provider { methods: &methods, text: text.as_ptr() };
+    let object = [0u64, 0, 0, &raw const provider as u64];
+    let _ = command(id::SET_BLIP_LABEL.hash, &[icon as u64, object.as_ptr() as u64]);
+}
+
+impl Place {
+    /// Whether the map is to show it; `None`: as the game has it.
+    fn wanted(&self) -> Option<bool> {
+        if self.story != 0 || STORY.contains(&self.category) {
+            Some(false)
+        } else {
+            OPEN.contains(&self.category).then_some(true)
+        }
+    }
+}
+
+/// What is still to be shown (`true`) or hidden: not what is so already, or was asked for too
+/// often. What is locked is shown too: nothing online unlocks it.
+fn to_change(places: &[Place], asked: &HashMap<u32, u8>) -> VecDeque<(u32, bool)> {
+    let due = |p: &Place, show: bool| {
+        (p.flags & SHOWN != 0) != show && asked.get(&p.name).is_none_or(|&n| n < ASKS)
+    };
+    places.iter().filter_map(|p| p.wanted().filter(|&show| due(p, show)).map(|show| (p.name, show))).collect()
+}
+
+/// Our own icons: every known place the game shows none within [`NEAR`] of. The gun shops always:
+/// the game has icons it does not draw.
+fn wanted(shown: &[[f32; 2]]) -> VecDeque<(Kind, [f32; 3])> {
+    let free = |p: &[f32; 3]| !shown.iter().any(|s| (s[0] - p[0]).powi(2) + (s[1] - p[1]).powi(2) < NEAR * NEAR);
+    PLACES.iter().flat_map(|(kind, at)| at.iter().filter(|p| *kind == Kind::Guns || free(p)).map(move |&p| (*kind, p))).collect()
+}
+
+/// Whether the sorted table holds `hash`: `entry(i)` is the i-th entry (hash, record).
+fn has_sprite(count: usize, hash: u32, entry: impl Fn(usize) -> Option<[u64; 2]>) -> bool {
+    let (mut lo, mut hi) = (0, count);
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        let Some([key, record]) = entry(mid) else { return false };
+        match (key as u32).cmp(&hash) {
+            std::cmp::Ordering::Equal => return record != 0,
+            std::cmp::Ordering::Less => lo = mid + 1,
+            std::cmp::Ordering::Greater => hi = mid,
+        }
+    }
+    false
+}
+
+/// Where the game keeps what this reads; `None`: not the build known.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Tables {
+    pub base: usize,
+    pub places: Option<(usize, usize)>,
+    pub icons: Option<usize>,
+}
+
+pub(crate) struct Atlas {
+    tables: Tables,
+    places_at: u64,
+    queue: VecDeque<(u32, bool)>,
+    asked: HashMap<u32, u8>,
+    /// The locked ones among the shops.
+    locked: HashSet<u32>,
+    /// The places with something to do, whose closing is still to be looked at, and what of.
+    checks: VecDeque<(u32, u32)>,
+    closed: u32,
+    spots: Vec<Spot>,
+    placeless: u32,
+    places_said: usize,
+    systems_at: u64,
+    systems_said: bool,
+    /// Ours still to make; `None`: not looked yet.
+    icons: Option<VecDeque<(Kind, [f32; 3])>>,
+    made: Vec<u32>,
+    sprites: HashMap<Kind, Option<u32>>,
+}
+
+impl Atlas {
+    pub(crate) fn new(tables: Tables) -> Atlas {
+        Atlas {
+            tables,
+            places_at: 0,
+            queue: VecDeque::new(),
+            asked: HashMap::new(),
+            locked: HashSet::new(),
+            checks: VecDeque::new(),
+            closed: 0,
+            spots: Vec::new(),
+            placeless: 0,
+            places_said: 0,
+            systems_at: 0,
+            systems_said: false,
+            icons: None,
+            made: Vec::new(),
+            sprites: HashMap::new(),
+        }
+    }
+
+    /// The world went away: the next one is opened again.
+    pub(crate) fn world_gone(&mut self) {
+        self.places_at = 0;
+        self.queue.clear();
+        self.asked.clear();
+        self.locked.clear();
+        self.checks.clear();
+        self.systems_at = 0;
+        self.icons = None;
+    }
+
+    /// Once a frame in freeroam, `up` ms after the arrival.
+    pub(crate) fn step(&mut self, now: u64, up: u64, command: Command) {
+        if up < PLACES_AFTER_MS {
+            return;
+        }
+        if now >= self.systems_at {
+            self.systems_at = now + SYSTEMS_EVERY_MS;
+            self.systems(command);
+        }
+        if now >= self.places_at && self.queue.is_empty() {
+            self.places_at = now + PLACES_EVERY_MS;
+            self.look();
+        }
+        for _ in 0..PLACES_PER_FRAME {
+            let Some((name, show)) = self.queue.pop_front() else { break };
+            *self.asked.entry(name).or_default() += 1;
+            let locked = show && self.locked.remove(&name);
+            if locked {
+                let _ = command(id::LOCK_PLACE.hash, &[name as u64, 0]);
+            }
+            let _ = command(id::SHOW_PLACE.hash, &[name as u64, show as u64]);
+            if locked {
+                // As the game's main script does it when the story gets there.
+                let _ = command(id::SET_PLACE_FLAG.hash, &[name as u64, UNLOCKED as u64]);
+            }
+        }
+        if self.queue.is_empty() {
+            self.open_places(command);
+        }
+        if up >= ICONS_AFTER_MS && self.queue.is_empty() {
+            self.own_icons(command);
+        }
+    }
+
+    /// The systems are switched on, and back on when something switched one off.
+    fn systems(&mut self, command: Command) {
+        let mut off = Vec::new();
+        for (name, what) in SYSTEMS {
+            let on = command(id::IS_WORLD_SYSTEM_ON.hash, &[name as u64]).is_none_or(|r| r[0] & 0xFF != 0);
+            if !on {
+                let _ = command(id::SET_WORLD_SYSTEM.hash, &[name as u64, 1]);
+                off.push(what);
+            }
+        }
+        if !std::mem::replace(&mut self.systems_said, true) {
+            tracing::info!("online: the world's systems: {} were off, switched on ({})", off.len(), off.join(", "));
+        }
+    }
+
+    /// The shops the story left closed are opened, and where each place is gets known.
+    fn open_places(&mut self, command: Command) {
+        for _ in 0..PLACES_PER_FRAME {
+            let Some((name, category)) = self.checks.pop_front() else { return };
+            if let Some(flags) = command(id::GET_PLACE_FLAGS.hash, &[name as u64]).map(|r| r[0] as u32) {
+                let shut: Vec<u32> = CLOSED.into_iter().filter(|b| flags & (1 << b) != 0).collect();
+                self.closed += u32::from(!shut.is_empty());
+                for bit in shut {
+                    let _ = command(id::CLEAR_PLACE_FLAG.hash, &[name as u64, bit as u64]);
+                }
+            }
+            if let Some(&(_, kind)) = KINDS.iter().find(|k| k.0 == category)
+                && !self.spots.iter().any(|s| s.name == name)
+            {
+                let at = command(id::GET_PLACE_COORDS.hash, &[name as u64]).map(|r| vector_from(&r));
+                match at.filter(|at| at.iter().all(|c| c.is_finite() && c.abs() < 20_000.0) && (at[0] != 0.0 || at[1] != 0.0)) {
+                    Some(at) => self.spots.push(Spot { name, kind, at }),
+                    None => self.placeless += 1,
+                }
+            }
+            if self.checks.is_empty() && (self.closed > 0 || self.placeless > 0 || self.places_said != self.spots.len()) {
+                self.places_said = self.spots.len();
+                tracing::info!(
+                    "online: the shops and services: {} places known, {} without a position, {} were closed, opened",
+                    self.spots.len(),
+                    self.placeless,
+                    self.closed
+                );
+                (self.closed, self.placeless) = (0, 0);
+            }
+        }
+    }
+
+    /// The game's own places with a service, as far as they are known.
+    pub(crate) fn spots(&self) -> &[Spot] {
+        &self.spots
+    }
+
+    fn look(&mut self) {
+        let Some((size_at, groups_at)) = self.tables.places else { return };
+        let mut places = vec![Place::default(); MAX_PLACES];
+        // SAFETY: guarded walk of the table the checked sites read; the buffer holds MAX_PLACES.
+        let n = unsafe { larp_online_places(size_at, groups_at, places.as_mut_ptr(), MAX_PLACES as i32) };
+        if n < 0 {
+            self.tables.places = None;
+            tracing::warn!("online: the map's places could not be read: they stay as they are");
+            return;
+        }
+        places.truncate(n as usize);
+        self.queue = to_change(&places, &self.asked);
+        let open = || places.iter().filter(|p| p.wanted() == Some(true));
+        self.locked = open().filter(|p| p.flags & LOCKED != 0).map(|p| p.name).collect();
+        self.checks = open().map(|p| (p.name, p.category)).collect();
+        if !self.locked.is_empty() {
+            tracing::info!("online: {} of the shops and services are locked by the story: unlocked", self.locked.len());
+        }
+        if n > 0 && (!self.queue.is_empty() || self.asked.is_empty()) {
+            tracing::info!("online: the map's places: {}", census(&places, &self.queue));
+        }
+    }
+
+    fn own_icons(&mut self, command: Command) {
+        if self.icons.is_none() {
+            let Some(pool) = self.tables.icons else { return };
+            let mut xy = vec![[0f32; 2]; MAX_ICONS];
+            // SAFETY: guarded walk of the pool the checked site reads; the buffer holds MAX_ICONS.
+            let n = unsafe { larp_online_icon_spots(pool, xy.as_mut_ptr(), MAX_ICONS as i32) };
+            if n < 0 {
+                self.tables.icons = None;
+                tracing::warn!("online: the map's icons could not be read: none of ours");
+                return;
+            }
+            xy.truncate(n as usize);
+            for old in std::mem::take(&mut self.made) {
+                remove(command, old);
+            }
+            let list = wanted(&xy);
+            tracing::info!("online: the map shows {n} icons; {} of ours to add", list.len());
+            self.icons = Some(list);
+        }
+        for _ in 0..ICONS_PER_FRAME {
+            let Some((kind, at)) = self.icons.as_mut().and_then(VecDeque::pop_front) else { return };
+            if let Some(icon) = self.icon(command, kind, at) {
+                self.made.push(icon);
+            }
+            if self.icons.as_ref().is_some_and(VecDeque::is_empty) {
+                tracing::info!("online: {} icons of ours on the map", self.made.len());
+            }
+        }
+    }
+
+    fn icon(&mut self, command: Command, kind: Kind, at: [f32; 3]) -> Option<u32> {
+        let v = vector_cells(at);
+        let far = kind == Kind::Guns;
+        let style = if far { STYLE_FAR } else { STYLE_SHOP };
+        let icon = command(id::BLIP_ADD_FOR_COORDS.hash, &[style as u64, v[0], v[1]])?[0] as u32;
+        if icon == 0 || !command(id::DOES_BLIP_EXIST.hash, &[icon as u64]).is_some_and(|r| r[0] & 0xFF != 0) {
+            return None;
+        }
+        let tables = self.tables;
+        let sprite = *self.sprites.entry(kind).or_insert_with(|| tables.sprite(kind));
+        if let Some(sprite) = sprite {
+            let _ = command(id::SET_BLIP_SPRITE.hash, &[icon as u64, sprite as u64, 1]);
+        }
+        if far {
+            for style in [NOT_ON_THE_EDGE, WHITE_ONLY] {
+                let _ = command(id::BLIP_ADD_MODIFIER.hash, &[icon as u64, style as u64]);
+            }
+        }
+        named(command, icon, kind.label());
+        Some(icon)
+    }
+}
+
+impl Tables {
+    /// The first icon that suits `kind` and that the game has.
+    fn sprite(&self, kind: Kind) -> Option<u32> {
+        let at = self.base + SPRITES;
+        let list = read::<usize>(at)?;
+        let count = read::<u16>(at + 8)? as usize;
+        let found = kind
+            .sprites()
+            .iter()
+            .find(|name| has_sprite(count, joaat(name), |i| read::<[u64; 2]>(list + i * 16)));
+        tracing::info!("online: icon for {}: {}", kind.label(), found.unwrap_or(&"none known"));
+        found.map(|name| joaat(name))
+    }
+}
+
+fn remove(command: Command, icon: u32) {
+    if command(id::DOES_BLIP_EXIST.hash, &[icon as u64]).is_some_and(|r| r[0] & 0xFF != 0) {
+        // The game clears the handle it is given the address of.
+        let mut cell = icon as u64;
+        let _ = command(id::REMOVE_BLIP.hash, &[&raw mut cell as u64]);
+    }
+}
+
+/// For the log: how many places, what is asked of them, how many of each category are shown.
+fn census(places: &[Place], asked: &VecDeque<(u32, bool)>) -> String {
+    let mut by: BTreeMap<u32, [u32; 3]> = BTreeMap::new();
+    for p in places {
+        let c = by.entry(p.category).or_default();
+        c[0] += 1;
+        c[1] += u32::from(p.flags & SHOWN != 0);
+        c[2] += u32::from(p.story != 0);
+    }
+    let list: Vec<String> = by
+        .iter()
+        .map(|(c, [all, shown, story])| {
+            let whose = if *story > 0 || STORY.contains(c) { " story" } else { "" };
+            format!("{c:08x} {shown}/{all}{whose}")
+        })
+        .collect();
+    let show = asked.iter().filter(|a| a.1).count();
+    format!(
+        "{} in {} categories, {show} to show, {} to hide [{}]",
+        places.len(),
+        by.len(),
+        asked.len() - show,
+        list.join(", ")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_systems_names_hash_as_the_game_does() {
+        assert_eq!(joaat("ATMs"), 0x1C7A_8485);
+        assert_eq!(joaat("worldshops"), 0x9866_AF61);
+        assert_eq!(joaat("blip_style_store_priority"), STYLE_SHOP);
+        let story = [joaat("FenceContact"), joaat("Enterprises"), joaat("RealEstate")];
+        assert!(SYSTEMS.iter().all(|(h, _)| !story.contains(h)), "the story's own systems stay off");
+    }
+
+    #[test]
+    fn shops_are_shown_the_storys_places_hidden_and_the_rest_left_alone() {
+        let p = |name, category, flags, story| Place { name, category, flags, story };
+        let (bank, contact) = (joaat("bank"), joaat("fencecontact"));
+        let all = [
+            p(1, bank, 0, 0),
+            p(2, bank, SHOWN, 0),
+            p(3, bank, LOCKED, 0),
+            p(4, bank, 0, 0),
+            p(5, contact, SHOWN, 0),
+            p(6, contact, 0, 0),
+            p(7, 9, SHOWN, 1),
+            p(8, 10, 0, 0),
+            p(9, 10, SHOWN, 0),
+        ];
+        let asked = HashMap::from([(4, ASKS)]);
+        let todo = to_change(&all, &asked);
+        assert_eq!(todo, [(1, true), (3, true), (5, false), (7, false)]);
+        let said = census(&all[4..7], &todo);
+        assert_eq!(said, "3 in 2 categories, 2 to show, 2 to hide [00000009 1/1 story, c8d95c91 1/2 story]");
+    }
+
+    #[test]
+    fn no_place_is_both_open_and_the_storys() {
+        assert!(OPEN.iter().all(|c| !STORY.contains(c)));
+        // As the game's own table names them.
+        assert_eq!([joaat("bank"), joaat("gasstation"), joaat("realestatestash")], [0x3A15_DB98, 0x6A0B_F12F, 0xEF3B_D34D]);
+    }
+
+    #[test]
+    fn our_icons_leave_the_games_alone() {
+        let all: usize = PLACES.iter().map(|(_, at)| at.len()).sum();
+        assert_eq!(wanted(&[]).len(), all);
+        let [x, y, _] = PLACES[0].1[0];
+        let rest = wanted(&[[x + 10.0, y]]);
+        assert!(rest.len() < all && !rest.contains(&(PLACES[0].0, PLACES[0].1[0])));
+        assert!(all < 400, "the game's pool holds a few thousand: {all}");
+    }
+
+    #[test]
+    fn a_sprite_is_found_in_the_sorted_table_only() {
+        let table = [[3u64, 1], [7, 1], [9, 0], [0xFFFF_FFF0, 1]];
+        let has = |h| has_sprite(table.len(), h, |i| table.get(i).copied());
+        assert!(has(3) && has(7) && has(0xFFFF_FFF0));
+        assert!(!has(9) && !has(4) && !has(0));
+        assert!(!has_sprite(4, 3, |_| None), "unreadable");
+    }
+
+    /// What the game would hold: the commands asked, and the systems that are off.
+    #[test]
+    fn the_map_opens_in_order_and_again_after_a_loading() {
+        let mut a = Atlas::new(Tables { base: 0, places: None, icons: None });
+        a.queue = (1..=10).map(|n| (n, true)).collect();
+        a.places_at = u64::MAX;
+        let mut log: Vec<(u64, Vec<u64>)> = Vec::new();
+        let mut on = false;
+        let mut run = |a: &mut Atlas, now, up| {
+            let mut asked = Vec::new();
+            a.step(now, up, &mut |hash, args| {
+                asked.push((hash, args.to_vec()));
+                if hash == id::SET_WORLD_SYSTEM.hash {
+                    on = true;
+                }
+                Some([on as u64, 0, 0, 0])
+            });
+            log = asked;
+            log.clone()
+        };
+        assert!(run(&mut a, 100, 100).is_empty(), "the world settles first");
+        let first = run(&mut a, 3_000, 3_000);
+        let shown = |l: &[(u64, Vec<u64>)]| l.iter().filter(|(h, _)| *h == id::SHOW_PLACE.hash).count();
+        assert_eq!(shown(&first), PLACES_PER_FRAME);
+        assert!(first.iter().any(|(h, a)| *h == id::SET_WORLD_SYSTEM.hash && a[1] == 1));
+        assert_eq!(shown(&run(&mut a, 3_016, 3_016)), PLACES_PER_FRAME);
+        assert_eq!(shown(&run(&mut a, 3_032, 3_032)), 2);
+        assert_eq!(a.asked.len(), 10);
+        a.world_gone();
+        assert!(a.asked.is_empty() && a.icons.is_none());
+    }
+
+    #[test]
+    fn a_locked_or_closed_shop_is_opened_and_its_position_known() {
+        let mut a = Atlas::new(Tables { base: 0, places: None, icons: None });
+        a.places_at = u64::MAX;
+        a.queue = [(5, true)].into();
+        a.locked.insert(5);
+        let guns = joaat("ammunation");
+        a.checks = [(5, guns), (6, guns), (7, 9)].into();
+        let mut asked = Vec::new();
+        for i in 0..3 {
+            a.step(3_000 + i, 3_000 + i, &mut |hash, args| {
+                asked.push((hash, args.to_vec()));
+                let at = vector_cells([10.0, -20.0, 3.0]);
+                Some(match hash {
+                    // Shut by a mission, and shown.
+                    h if h == id::GET_PLACE_FLAGS.hash && args[0] == 5 => [1 << 13 | 1, 0, 0, 0],
+                    h if h == id::GET_PLACE_COORDS.hash && args[0] == 5 => [at[0], at[1], 0, 0],
+                    h if h == id::IS_WORLD_SYSTEM_ON.hash => [1, 0, 0, 0],
+                    _ => [0; 4],
+                })
+            });
+        }
+        let about: Vec<_> = asked.into_iter().filter(|(_, a)| a[0] == 5).collect();
+        let flags = |bit: u64| vec![5, bit];
+        assert_eq!(about, [
+            (id::LOCK_PLACE.hash, flags(0)),
+            (id::SHOW_PLACE.hash, flags(1)),
+            (id::SET_PLACE_FLAG.hash, flags(8)),
+            (id::GET_PLACE_FLAGS.hash, vec![5]),
+            (id::CLEAR_PLACE_FLAG.hash, flags(13)),
+            (id::GET_PLACE_COORDS.hash, vec![5]),
+        ]);
+        assert_eq!(a.spots(), [Spot { name: 5, kind: Kind::Guns, at: [10.0, -20.0, 3.0] }], "6 has no position, 7 no service");
+        assert!(KINDS.iter().all(|(c, _)| OPEN.contains(c)));
+    }
+
+    #[test]
+    fn an_icon_is_made_named_and_taken_off() {
+        let mut a = Atlas::new(Tables { base: 0, places: None, icons: None });
+        let mut name = String::new();
+        let mut command = |hash, args: &[u64]| {
+            if hash == id::SET_BLIP_LABEL.hash {
+                // As the game reads it: the provider at the fourth word, its fourth method.
+                // SAFETY: `named` built both; the types are the ones it wrote.
+                unsafe {
+                    let object = &*(args[1] as *const [u64; 4]);
+                    let provider = object[3] as *const Provider;
+                    let f: extern "system" fn(*const Provider, u64) -> *const c_char =
+                        std::mem::transmute((*(*provider).methods)[3]);
+                    name = std::ffi::CStr::from_ptr(f(provider, 0)).to_str().unwrap().into();
+                }
+            }
+            if hash == id::REMOVE_BLIP.hash {
+                // SAFETY: `remove` passes the address of its own cell.
+                assert_eq!(unsafe { *(args[0] as *const u32) }, 7);
+            }
+            Some([7, 0, 0, 0])
+        };
+        assert_eq!(a.icon(&mut command, Kind::Jeweller, [1.0, 2.0, 3.0]), Some(7));
+        remove(&mut command, 7);
+        assert_eq!(name, "Bijouterie");
+        assert_eq!(a.icon(&mut |_, _| Some([0; 4]), Kind::Bank, [0.0; 3]), None, "refused");
+    }
+}

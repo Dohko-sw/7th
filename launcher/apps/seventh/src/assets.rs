@@ -69,6 +69,11 @@ impl Assets {
     }
 }
 
+/// A picture read from the disk.
+pub fn picture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<Tex> {
+    decode(bytes).map(|img| upload(ctx, name, &img))
+}
+
 /// Paint `tex` covering `rect` like CSS `object-fit: cover`, with rounded
 /// corners.
 pub fn cover(ui: &egui::Ui, tex: &Tex, rect: egui::Rect, radius: u8, tint: egui::Color32) {

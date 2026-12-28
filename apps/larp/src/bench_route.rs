@@ -38,8 +38,8 @@ use crate::spawn_spot::{Native, PLAYER_PED_ID, call_native, float_bits, from_vec
 pub(crate) const IS_SCREEN_FADED_IN: Native = Native { rva: 0x3CD48C0, cells: 0 };
 pub(crate) const CREATE_CAMERA_WITH_PARAMS: Native = Native { rva: 0x3CCFEE0, cells: 8 };
 pub(crate) const SET_CAM_ACTIVE: Native = Native { rva: 0x3CD64A0, cells: 2 };
-const SET_CAM_COORD: Native = Native { rva: 0x3CD6540, cells: 4 };
-const SET_CAM_ROT: Native = Native { rva: 0x3CD67E0, cells: 5 };
+pub(crate) const SET_CAM_COORD: Native = Native { rva: 0x3CD6540, cells: 4 };
+pub(crate) const SET_CAM_ROT: Native = Native { rva: 0x3CD67E0, cells: 5 };
 pub(crate) const RENDER_SCRIPT_CAMS: Native = Native { rva: 0x3CD5EE0, cells: 6 };
 pub(crate) const DESTROY_CAM: Native = Native { rva: 0x3CD00E0, cells: 2 };
 pub(crate) const SET_FOCUS_POS_AND_VEL: Native = Native { rva: 0x446A220, cells: 4 };

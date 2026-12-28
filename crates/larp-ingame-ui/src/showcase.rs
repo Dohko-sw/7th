@@ -50,8 +50,6 @@ pub struct RecordingHost {
     pub fail_persist: Option<SettingId>,
     pub timing: Vec<(SettingId, When)>,
     pub holds: Vec<(SettingId, u16)>,
-    pub exports: usize,
-    pub refuse_export: bool,
     pub held: Option<Settings>,
     pub fixed: Vec<SettingId>,
     pub clamped: Vec<SettingId>,
@@ -161,14 +159,6 @@ impl OverlayHost for RecordingHost {
 
     fn current(&self, id: SettingId) -> Option<u16> {
         self.holds.iter().find(|(h, _)| *h == id).map(|(_, v)| *v)
-    }
-
-    fn export_preset(&mut self) -> Result<Line<192>, HostError> {
-        if self.refuse_export {
-            return Err(HostError::Io);
-        }
-        self.exports += 1;
-        Ok(Line::format(format_args!("exported-{}.toml", self.exports)))
     }
 
     fn snapshot(&self) -> Option<Settings> {
@@ -1124,6 +1114,29 @@ pub fn frames(
     Ok(out)
 }
 
+/// The panel on each category, every row shown (HDR and the achievements on).
+pub fn categories(spec: OutputSpec, text: &mut TextSystem) -> Result<Vec<(Tab, FramePacket)>, PacketError> {
+    let boot = Settings::defaults()
+        .with(SettingId::BootHint, value::OFF)
+        .with(SettingId::Hdr, value::ON);
+    let mut d = Driver::new(boot);
+    let mut achievements = AchievementsSnapshot::default();
+    achievements.settings.enabled = true;
+    d.host.achievements = Some(achievements);
+    d.feed_until(6.0);
+    d.key(Key::F10);
+    d.wait(0.6);
+    let mut out = Vec::new();
+    for i in 0..Tab::ALL.len() {
+        let mut packet = FramePacket::with_capacity();
+        d.shell.build(&mut packet, text, spec, 40 + i as u64)?;
+        out.push((d.shell.tab(), packet));
+        d.key(Key::Tab);
+        d.wait(0.6);
+    }
+    Ok(out)
+}
+
 pub fn closed_frame(spec: OutputSpec, text: &mut TextSystem) -> Result<FramePacket, PacketError> {
     let boot = Settings::defaults()
         .with(SettingId::BootHint, value::OFF)
@@ -1201,7 +1214,6 @@ mod tests {
         let fixed = &s[4].1;
         assert!(fixed.truth().is_empty());
         assert_eq!(fixed.pending_restart().count(), 0);
-        assert!(!fixed.restart_banner_visible());
         assert!(fixed.undo_available());
         assert_eq!(fixed.toast_state(), ToastState::Visible);
         assert!(fixed.view().flash[SettingId::Upscaler.index()] > 0.2);

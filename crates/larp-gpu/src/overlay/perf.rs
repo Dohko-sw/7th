@@ -49,50 +49,7 @@ impl Size {
 static TOGGLES: AtomicU32 = AtomicU32::new(UNREAD);
 const UNREAD: u32 = u32::MAX;
 
-/// Visual style of the corner FPS monitor: the modern `v0.7.0` pill or the
-/// classic `v0.6.3` panel (with frametime graph and raw + FG FPS).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Style {
-    Modern = 0,
-    Classic = 1,
-}
-
-impl Style {
-    pub fn from_setting(value: &str) -> Self {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "classic" | "v063" | "v0.6.3" | "legacy" | "1" => Self::Classic,
-            _ => Self::Modern,
-        }
-    }
-
-    pub fn from_choice(choice: u8) -> Self {
-        if choice == Self::Classic as u8 { Self::Classic } else { Self::Modern }
-    }
-}
-
-static STYLE: AtomicU8 = AtomicU8::new(u8::MAX);
 static SHADER_TOAST: AtomicU8 = AtomicU8::new(u8::MAX);
-
-pub fn style() -> Style {
-    let raw = STYLE.load(Ordering::Acquire);
-    if raw != u8::MAX {
-        return Style::from_choice(raw);
-    }
-    let start = Style::from_setting(&std::env::var("LARP_PERF_OVERLAY_STYLE").unwrap_or_default());
-    let _ = STYLE.compare_exchange(u8::MAX, start as u8, Ordering::AcqRel, Ordering::Acquire);
-    Style::from_choice(STYLE.load(Ordering::Acquire))
-}
-
-pub fn set_style(next: Style) {
-    STYLE.store(next as u8, Ordering::Release);
-    if CLASSIC_PINNED.swap(false, Ordering::AcqRel) {
-        let _sampler = sampler::lock();
-        super::painted::sized(Size::Off);
-        super::hide_corner();
-    }
-    super::ingame::hide_hud(false);
-    super::ingame::set_hud_style(next as u8);
-}
 
 pub fn parse_shader_toast(value: Option<&str>) -> bool {
     !value.is_some_and(|v| {
@@ -135,30 +92,14 @@ pub fn size() -> Size {
 
 /// Whether F9 is held, as last seen.
 static HELD: AtomicBool = AtomicBool::new(false);
-static CLASSIC_PINNED: AtomicBool = AtomicBool::new(false);
 
+/// F9 seen held or not (by the title's input or by [`poll_key`]): a press shows the in-game
+/// overlay's next counter, or this panel's next size while the overlay cannot draw. Shift changes
+/// nothing.
 #[inline(never)]
-pub fn toggle_classic_pinned() {
-    if bench() || super::ingame::bench() {
-        return;
-    }
-    let pinned = !CLASSIC_PINNED.fetch_xor(true, Ordering::AcqRel);
-    super::ingame::hide_hud(classic_owns_corner());
-    set_size(if pinned { Size::Medium } else { Size::Off });
-}
-
-/// F9 seen held or not (by the title's input or by [`poll_key`]): a press shows the next size.
-#[inline(never)]
-pub fn key(held: bool, shift: bool) {
+pub fn key(held: bool) {
     if HELD.swap(held, Ordering::AcqRel) == held || !held || bench() || super::ingame::bench() {
         return;
-    }
-    if shift {
-        toggle_classic_pinned();
-        return;
-    }
-    if classic_pinned() {
-        toggle_classic_pinned();
     }
     if !super::ingame::cycle_hud() {
         toggle();
@@ -193,8 +134,7 @@ fn poll_key() {
     if ours {
         // SAFETY: as above.
         let down = |vk| unsafe { GetAsyncKeyState(vk) < 0 };
-        let held = down(0x78);
-        key(held, held && [0x10, 0xA0, 0xA1].into_iter().any(down));
+        key(down(0x78));
         if !bench() {
             crate::hdrshot::key_state(down(0x7A));
         }
@@ -212,16 +152,8 @@ fn foreground_for_legacy_poll() -> windows::Win32::Foundation::HWND {
 
 static YIELDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub fn classic_pinned() -> bool {
-    CLASSIC_PINNED.load(Ordering::Acquire)
-}
-
-pub(super) fn classic_owns_corner() -> bool {
-    classic_pinned()
-}
-
 pub(super) fn ingame_owns_corner() -> bool {
-    super::ingame::usable() && !classic_owns_corner()
+    super::ingame::usable()
 }
 
 fn yields_to_ingame() -> bool {
@@ -368,13 +300,7 @@ fn frame_lows_match_the_sorted_tail_across_cutoffs_and_ties() {
 
 #[cfg(test)]
 #[test]
-fn perf_style_and_shader_toast_parsers_honor_aliases_and_defaults() {
-    for classic in ["classic", "CLASSIC", "v063", "v0.6.3", "legacy", "1"] {
-        assert_eq!(Style::from_setting(classic), Style::Classic, "{classic:?}");
-    }
-    for modern in ["", "modern", "default", "0", "unknown"] {
-        assert_eq!(Style::from_setting(modern), Style::Modern, "{modern:?}");
-    }
+fn the_shader_toast_parser_honors_aliases_and_defaults() {
     assert!(parse_shader_toast(None));
     for on in ["", "1", "true", "on", "yes"] {
         assert!(parse_shader_toast(Some(on)), "{on:?}");

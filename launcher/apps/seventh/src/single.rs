@@ -7,7 +7,11 @@ use anyhow::Result;
 /// The slot's name: per session (`Local\`), so two Windows users on one
 /// machine each get their own launcher.
 #[cfg(windows)]
+#[cfg(not(debug_assertions))]
 const SLOT: windows::core::PCWSTR = windows::core::w!("Local\\SeventhLauncherGuiV1");
+/// A build under test opens beside the installed launcher.
+#[cfg(debug_assertions)]
+const SLOT: windows::core::PCWSTR = windows::core::w!("Local\\SeventhLauncherGuiDebug");
 /// The window's title, the one `app::run` sets, so the second process can
 /// find the first one's window without knowing its class name.
 pub const WINDOW_TITLE: &str = "7th";

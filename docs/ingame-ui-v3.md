@@ -24,7 +24,7 @@ lots: UI (this document), engine benchmark and launcher (`docs/benchmark.md`).
 - The binding screen gains the **mouse sensitivity rows** and **more bindable
   actions** (section 5).
 - The native benchmark, started from the launcher, has its own screens (section 6).
-- The Classic Menu, the bench mode (`LARP_BENCH_*` variables), `build()`
+- The bench mode (`LARP_BENCH_*` variables), `build()`
   never allocating (`tests/no_alloc.rs`), the packet limits, the no-unsafe
   rule of `larp-ingame-ui`, the D3D12 renderer: unchanged.
 
@@ -45,33 +45,41 @@ history screens and the pipeline compilation screen. Type scale unchanged
 
 ## 3. The panel
 
-Design space 1920x1080, scaled as before; at ultrawide the panel keeps its
-width and hugs the left edge.
+Redone on 2026-12-28, after the look of the 7th launcher: few settings, one
+line of plain French under each, no second level. Design space 1920x1080,
+scaled as before; at ultrawide the panel keeps its width on the left edge.
 
-- Panel: x from 0 to 660, full height, the backdrop of section 2 at 100 %
-  (no glass, no blur), a 4 px accent line on its right edge. The game stays
-  visible to the right of it; the panel slides in from the left. The F9 HUD
-  and the toasts anchored to a corner keep to the game side while it is open;
-  the hint and notice toasts centre on the panel, above its prompt bar.
-- Header (120 px): "7th" at 64 bold, under it the tab name at 20 text_dim
-  ("Graphismes", ...). On the right of the header, the Simple / Avancé
-  selector as before.
-- Tabs (56 px): the six tabs, 3 px accent underline on the
-  active one, scrolled horizontally if they do not fit at 660 px (short
-  labels: `Graphismes`, `Affichage`, `Commandes`, `Overlay`, `Labo`, `Succès`).
-- Rows: 54 px, label at 20 left (x + 18), value at 17 right (right - 18); the
-  focused row fills accent at 100 % with white text (the VItals inversion),
-  a toggle is a 44x24 pill, a choice shows `‹ valeur ›`, a slider shows its
-  value and a 120 px track. A 3 px scrollbar on the right as in v2.
-- Blurb: under the rows list, a 2-line description of the focused row at 15
-  text_dim (the v2 blurb card, flattened: no card, a 1 px surface_3 rule above).
-- Footer prompt bar: 56 px, surface_2, keycaps (surface_3 plate, 15 bold) then
-  the action at 15 text: `Entrée Choisir`, `Échap Fermer`, `Q/E Onglets`,
-  `X Annuler`, `M Mode`; with a pad the game's glyphs as before. The three v2
-  footer pills (Exporter le réglage, Rapport de bug, Quitter le jeu) move to
-  the bottom of the Overlay tab as `Control::Button` rows.
-- Toasts: bottom-centre of the panel, as in v2, French.
-- Restart banner, conflict card, undo: as in v2, French.
+- Panel: x from 0 to 840, full height, the backdrop of section 2, a 4 px
+  accent line on its right edge. The F9 HUD and the corner toasts keep to the
+  game side; the hint and notice toasts centre on the settings column.
+- Side rail (204 px): the logo, the categories with a line-drawn icon, and
+  the current frame rate at the bottom. A click on a category works from the
+  key-binding screen too.
+- Header: the name of the category and one sentence about it.
+- Rows (80 px): the title, one short help line, and one control on the right:
+  a switch, a boxed choice with its two arrows, a slider or a button. At most
+  7 rows a category, so nothing scrolls.
+- What the panel lists is `PANEL` in `settings.rs`, in this order:
+
+  | Category | Settings |
+  |---|---|
+  | Image | profile, upscaler and its quality, Ray Reconstruction, ray tracing quality, textures, sharpness |
+  | Fluidité | frame generation, frame cap, V-Sync, latency |
+  | Effets | motion blur, depth of field, vignette, heat haze |
+  | Écran | window mode, resolution, HDR and, with HDR on, its two brightness settings |
+  | Commandes | keys and mouse, inverted look, first person, keyboard driving, DualSense |
+  | Général | frame rate counter and its corner, pad chord, problem report, quit |
+  | Succès | the achievements, when they are on |
+
+- Every other setting of `CATALOG` is changed in the launcher only; a line at
+  the bottom of the panel says so. They keep loading from `lmb.toml`.
+- Two notes can show above the prompt bar: a setting that is not active, with
+  `Corriger` when the engine knows the fix, and the count of settings that
+  wait for the next start.
+- Gone: the Simple / Avancé modes, the search, the raw engine rows, the
+  preset export and the per-row badges and blurbs.
+- There is no other in-game menu: when the panel cannot be drawn (loading, a
+  benchmark), F10 opens nothing.
 
 The F9 HUD keeps its v2 geometry; its texts become French (`ips` is not
 used: keep `FPS`, write `img` for frame as in `16,7 ms/img`; decimals with a
@@ -79,21 +87,20 @@ comma in texts shown to the player).
 
 ## 4. French texts
 
-- `Tab::label`: `Graphismes`, `Affichage et HDR`, `Commandes`, `Overlay et
-  HUD`, `Expérimental`, `Succès`.
+- `Tab::label`: `Image`, `Fluidité`, `Effets`, `Écran`, `Commandes`,
+  `Général`, `Succès`.
 - Every `SettingSpec` of `CATALOG`: `label`, `blurb` (2 lines of at most 64
   characters each), `options`. A translation table in a new file
   `crates/larp-ingame-ui/src/fr.rs` is not wanted: edit the constants in
   place, so the English never ships. Technical option tokens that are also
   names (`DLAA`, `Performance`, `Balanced`...) become `DLAA`, `Performance`,
   `Équilibré`, `Qualité`, `Ultra performance`, `Ultra qualité`.
-- `paint.rs`: `EXPORT_LABEL` `Exporter le réglage`, `BUNDLE_LABEL` `Rapport
-  de bug (Ctrl+F12)`, `EXIT_GAME_LABEL` `Quitter le jeu`, `CAPTURE_HINT`,
+- `paint.rs`: `BUNDLE_LABEL` `Signaler un problème`, `EXIT_GAME_LABEL` `Quitter le jeu`, `CAPTURE_HINT`,
   `restart_banner_lines` (`1 réglage prend effet au redémarrage` / `n
   réglages prennent effet au redémarrage`), `cue_label`, `MENU_KEYS`
   unchanged (`F10`).
 - `ToastKind` texts, `LockReason::label`, `held_reason`, `bvh_tier_label`,
-  achievement texts (`Succès débloqué`), the `Simple` / `Avancé` selector.
+  achievement texts (`Succès débloqué`).
 - The test `every_showcase_state_renders_at_1080p` and the goldens are
   regenerated; `truth.rs` and `canon.rs` tests that compare label text are
   updated to the French text, never weakened.

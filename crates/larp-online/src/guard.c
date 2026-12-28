@@ -1,0 +1,286 @@
+/* Guarded calls into the game and guarded walks of its tables: a fault in game code or game memory
+ * comes back as a code instead of ending the process. Rust cannot catch Windows structured
+ * exceptions, so these few functions are C (MSVC __try). No Rust frames sit between __try and the
+ * fault.
+ *
+ * The two walks (the story's map icons, the missions table) are adapted from VI:MP's
+ * client/freeroam.h (GPL-3.0). Layouts of build 1.0.2.1 only: the caller checks the build and the
+ * bytes of the sites first. */
+#include <windows.h>
+#include <stdint.h>
+#include <intrin.h>
+#include <string.h>
+
+typedef uint64_t (*larp_online_fn)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+
+static int caught(unsigned long code, int *out) {
+    *out = (int)code;
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+/* Calls a game function that takes at most six integer or pointer arguments (extra ones are
+ * ignored by the callee under the x64 convention). 0, or the exception code. */
+int larp_online_call(void *fn, const uint64_t *a, uint64_t *out) {
+    int code = 0;
+    __try {
+        *out = ((larp_online_fn)fn)(a[0], a[1], a[2], a[3], a[4], a[5]);
+    } __except (caught(GetExceptionCode(), &code)) {
+        *out = 0;
+    }
+    return code;
+}
+
+/* The parts of the map of some models around a place, by the query the game's own hiding of a model
+ * runs, with its arguments. A part is read as the game's own callback reads it. */
+struct larp_online_machines {
+    const uint64_t *models;
+    int models_n;
+    float (*out)[3];
+    int max, n;
+};
+
+static uint8_t larp_online_machine(const uint8_t *part, struct larp_online_machines *m) {
+    if (!part || m->n == m->max) return 1;
+    const uint8_t *info = *(const uint8_t *const *)(part + 0x20);
+    if (!info) return 1;
+    uint64_t model = *(const uint64_t *)(info + 0x60);
+    for (int i = 0; i < m->models_n; i++) {
+        if (model != m->models[i]) continue;
+        const uint8_t *at = *(const uint8_t *const *)(part + 0x38);
+        at = at ? at + 0x90 : *(const uint8_t *const *)(part + 0xF0);
+        if (at) {
+            memcpy(m->out[m->n++], at, 12);
+        }
+        break;
+    }
+    return 1;
+}
+
+typedef uint64_t (*larp_online_query_fn)(void *shape, uint8_t (*seen)(const uint8_t *, struct larp_online_machines *),
+                                         struct larp_online_machines *, uint32_t, void *table, uint32_t, uint32_t, uint32_t,
+                                         uint32_t);
+
+/* How many were written to `out`, or -1 when the game faulted. */
+int larp_online_find(void *query, void *table, const float *around, float r, const uint64_t *models, int models_n,
+                     float (*out)[3], int max) {
+    __declspec(align(16)) struct {
+        float box[3][4];
+        uint64_t rest[8];
+    } shape = {0};
+    for (int i = 0; i < 3; i++) {
+        shape.box[0][i] = around[i] - r;
+        shape.box[1][i] = around[i] + r;
+        shape.box[2][i] = around[i];
+    }
+    shape.box[2][3] = r;
+    shape.rest[7] = 0x100000000ull;
+    struct larp_online_machines m = {models, models_n, out, max, 0};
+    int code = 0;
+    __try {
+        ((larp_online_query_fn)query)(&shape, larp_online_machine, &m, 0x1012, table, 3, 3, 2, 0x20);
+    } __except (caught(GetExceptionCode(), &code)) {
+        return -1;
+    }
+    return m.n;
+}
+
+typedef void (*larp_online_float_fn)(uint64_t, uint32_t, float);
+
+/* A game function of a pointer, an int and a float. 0, or the exception code. */
+int larp_online_call_f32(void *fn, uint64_t a, uint32_t b, float c) {
+    int code = 0;
+    __try {
+        ((larp_online_float_fn)fn)(a, b, c);
+    } __except (caught(GetExceptionCode(), &code)) {
+    }
+    return code;
+}
+
+/* 0, or the exception code. */
+int larp_online_write_f32(float *at, float v) {
+    int code = 0;
+    __try {
+        *(volatile float *)at = v;
+    } __except (caught(GetExceptionCode(), &code)) {
+    }
+    return code;
+}
+
+/* 0, or the exception code. */
+int larp_online_write_u32(uint32_t *at, uint32_t v) {
+    int code = 0;
+    __try {
+        *(volatile uint32_t *)at = v;
+    } __except (caught(GetExceptionCode(), &code)) {
+    }
+    return code;
+}
+
+/* `n` bytes of the game's own, replaced. 0, or the exception code. */
+int larp_online_solo_write(void *at, const void *from, int n) {
+    int code = 0;
+    __try {
+        memcpy(at, from, (size_t)n);
+    } __except (caught(GetExceptionCode(), &code)) {
+    }
+    return code;
+}
+
+#define BLIP_SIZE 336u
+#define STYLE_MISSION 0x63B83205u
+#define STYLE_TIMED 0x50A12A3Au
+#define MODIFIER_MISSION 0x847B687Au
+#define MODIFIER_HIDDEN 0xB946AEF0u
+
+/* The ids of the story's map icons that are not hidden yet, at most `max`. -1: not readable. */
+int larp_online_story_blips(uintptr_t pool_at, uint32_t *ids, int max) {
+    int n = 0;
+    __try {
+        uintptr_t pool = *(uintptr_t *)pool_at;
+        uintptr_t storage;
+        uint32_t size, capacity, i, k;
+        MEMORY_BASIC_INFORMATION mem;
+        uintptr_t committed;
+        if (!pool) return 0; /* before the map is up */
+        storage = *(uintptr_t *)pool;
+        size = *(uint32_t *)(pool + 8);
+        capacity = *(uint32_t *)(pool + 12);
+        if (!storage || size != BLIP_SIZE || !capacity || capacity > 65536) return -1;
+        if (!VirtualQuery((const void *)storage, &mem, sizeof mem) || mem.State != MEM_COMMIT) return -1;
+        committed = ((uintptr_t)mem.BaseAddress + mem.RegionSize - storage) / size;
+        if (committed < capacity) capacity = (uint32_t)committed;
+        for (i = 0; i < capacity && n < max; ++i) {
+            uintptr_t b = storage + (uintptr_t)i * size;
+            uint32_t id = *(uint32_t *)(b + 320), type, styles;
+            const uint32_t *style;
+            int story, hidden = 0;
+            if (!id || (id >> 8) != i || *(uint8_t *)(b + 330)) continue;
+            styles = *(uint32_t *)(b + 68);
+            style = *(const uint32_t **)(b + 72);
+            type = *(uint32_t *)(b + 136);
+            story = type == STYLE_MISSION || type == STYLE_TIMED;
+            for (k = 0; style && k < styles && k < 16; ++k) {
+                story = story || style[k] == MODIFIER_MISSION;
+                hidden = hidden || style[k] == MODIFIER_HIDDEN;
+            }
+            if (story && !hidden) ids[n++] = id;
+        }
+        return n;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+#define PLACE_GROUP 0xD10u
+#define PLACE 0xD0u
+#define CATEGORY_MISSIONS 0xBD255B9Fu
+#define CATEGORY_SIDE_JOBS 0x86E92294u
+
+/* Takes the missions and side jobs off the map and its lists. How many, or -1: not readable. */
+int larp_online_missions_off(uintptr_t size_at, uintptr_t groups_at) {
+    int off = 0;
+    __try {
+        uint32_t size = *(uint32_t *)size_at, i, k;
+        uintptr_t groups = *(uintptr_t *)groups_at;
+        if (!size || !groups) return 0; /* before the game fills it */
+        if (size > 65536 || (size & (size - 1))) return -1;
+        for (i = 0; i < size; ++i) {
+            uintptr_t group = groups + (uintptr_t)i * PLACE_GROUP;
+            for (k = 0; k < 16; ++k) {
+                uintptr_t place = group + 16 + k * PLACE, category;
+                volatile long *flags = (volatile long *)(place + 0x18);
+                int depth;
+                if (*(uint8_t *)(group + k) & 0x80) continue;
+                if (!(*flags & 1)) continue;
+                category = *(uintptr_t *)(place + 0x10);
+                for (depth = 0; category && depth < 12; ++depth) {
+                    uint32_t name = *(uint32_t *)category;
+                    if (name == CATEGORY_MISSIONS || name == CATEGORY_SIDE_JOBS) {
+                        _InterlockedAnd(flags, ~1L);
+                        ++off;
+                        break;
+                    }
+                    category = *(uintptr_t *)(category + 8);
+                }
+            }
+        }
+        return off;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+struct larp_online_place {
+    uint32_t name, category, flags, story;
+};
+
+/* Every place of the map, at most `max`: its name, its category, its flags, and whether it is one
+ * of the missions or side jobs. How many, or -1: not readable. */
+int larp_online_places(uintptr_t size_at, uintptr_t groups_at, struct larp_online_place *out, int max) {
+    int n = 0;
+    __try {
+        uint32_t size = *(uint32_t *)size_at, i, k;
+        uintptr_t groups = *(uintptr_t *)groups_at;
+        if (!size || !groups) return 0;
+        if (size > 65536 || (size & (size - 1))) return -1;
+        for (i = 0; i < size; ++i) {
+            uintptr_t group = groups + (uintptr_t)i * PLACE_GROUP;
+            for (k = 0; k < 16 && n < max; ++k) {
+                uintptr_t place = group + 16 + k * PLACE, category;
+                struct larp_online_place *p = &out[n];
+                int depth;
+                if (*(uint8_t *)(group + k) & 0x80) continue;
+                p->name = *(uint32_t *)place;
+                p->flags = *(uint32_t *)(place + 0x18);
+                category = *(uintptr_t *)(place + 0x10);
+                p->category = category ? *(uint32_t *)category : 0;
+                p->story = 0;
+                for (depth = 0; category && depth < 12; ++depth) {
+                    uint32_t name = *(uint32_t *)category;
+                    if (name == CATEGORY_MISSIONS || name == CATEGORY_SIDE_JOBS) p->story = 1;
+                    category = *(uintptr_t *)(category + 8);
+                }
+                ++n;
+            }
+        }
+        return n;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+/* Where the icons the map shows now are: x, y pairs, at most `max` of them. -1: not readable. */
+int larp_online_icon_spots(uintptr_t pool_at, float *xy, int max) {
+    int n = 0;
+    __try {
+        uintptr_t pool = *(uintptr_t *)pool_at;
+        uintptr_t storage, committed;
+        uint32_t size, capacity, i, k;
+        MEMORY_BASIC_INFORMATION mem;
+        if (!pool) return 0;
+        storage = *(uintptr_t *)pool;
+        size = *(uint32_t *)(pool + 8);
+        capacity = *(uint32_t *)(pool + 12);
+        if (!storage || size != BLIP_SIZE || !capacity || capacity > 65536) return -1;
+        if (!VirtualQuery((const void *)storage, &mem, sizeof mem) || mem.State != MEM_COMMIT) return -1;
+        committed = ((uintptr_t)mem.BaseAddress + mem.RegionSize - storage) / size;
+        if (committed < capacity) capacity = (uint32_t)committed;
+        for (i = 0; i < capacity && n < max; ++i) {
+            uintptr_t b = storage + (uintptr_t)i * size;
+            uint32_t id = *(uint32_t *)(b + 320), styles;
+            const uint32_t *style;
+            int hidden = 0;
+            if (!id || (id >> 8) != i || *(uint8_t *)(b + 330)) continue;
+            styles = *(uint32_t *)(b + 68);
+            style = *(const uint32_t **)(b + 72);
+            for (k = 0; style && k < styles && k < 16; ++k) hidden = hidden || style[k] == MODIFIER_HIDDEN;
+            if (hidden) continue;
+            xy[n * 2] = *(float *)(b + 0xD0);
+            xy[n * 2 + 1] = *(float *)(b + 0xD4);
+            ++n;
+        }
+        return n;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}

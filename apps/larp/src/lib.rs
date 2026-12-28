@@ -38,6 +38,10 @@ mod mesh_producer;
 mod mips;
 mod mods;
 pub mod nvprofile;
+/// The online mode is in the executable alone.
+#[allow(dead_code)]
+#[path = "online_off.rs"]
+mod online;
 mod pc_binds;
 mod phone_exposure;
 #[path = "native/pieces.rs"]
@@ -600,6 +604,6 @@ pub(crate) fn seventh_version() -> &'static str {
     static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     VERSION.get_or_init(|| {
         let commit = env!("LARP_SOURCE_COMMIT");
-        format!("0.9.6-7th+{}", commit.get(..7).unwrap_or(commit))
+        format!("0.9.7-7th+{}", commit.get(..7).unwrap_or(commit))
     })
 }

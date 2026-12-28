@@ -970,10 +970,6 @@ impl LmbConfig {
                 "# LARP_DLSS_JITTER_32 = \"0\"       # disables 32-phase jitter if distant lights shimmer\n",
             ),
             (
-                "LARP_OVERLAY_LEGACY",
-                "# LARP_OVERLAY_LEGACY = \"1\"       # classic compact FPS counter (or press Shift+F9 in-game)\n",
-            ),
-            (
                 "LARP_PREWARM_TIER",
                 "# LARP_PREWARM_TIER = \"fast\"      # faster boot once cache is warm\n",
             ),

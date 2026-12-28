@@ -92,15 +92,6 @@ impl AchievementToastPosition {
         }
     }
 
-    pub const fn short_label(self) -> &'static str {
-        match self {
-            Self::TopCenter => "Haut ctr",
-            Self::BottomCenter => "Bas ctr",
-            Self::TopRight => "Haut dr.",
-            Self::BottomRight => "Bas dr.",
-        }
-    }
-
     pub const fn as_toml_str(self) -> &'static str {
         match self {
             Self::TopCenter => "top_center",

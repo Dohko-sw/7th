@@ -227,16 +227,13 @@ pub enum Action {
     PrevTab,
     NextTab,
     FixOrUndo,
-    ToggleMode,
     Scroll(i8),
     Click { x: f32, y: f32, displayed: Stamp },
     Hover { x: f32, y: f32 },
     Device(Device),
-    Search,
-    Type(u8),
     /// Delete: clears the focused binding slot.
     Clear,
-    /// R: resets the bindings table to the preset.
+    /// R, Y on a pad: resets the bindings table to the preset.
     Reset,
     /// A key or mouse button seen while a binding capture is open.
     Raw {
@@ -245,9 +242,6 @@ pub enum Action {
     },
 }
 
-/// The backspace byte [`Action::Type`] carries to remove the query's last character.
-pub const BACKSPACE: u8 = 0x08;
-const SLASH: u8 = 0xBF;
 /// Q and E step the tabs, as the prompt bar says (`Q/E Onglets`).
 const VK_Q: u8 = 0x51;
 const VK_E: u8 = 0x45;
@@ -348,7 +342,6 @@ pub struct Routed {
 pub struct RouteCtx {
     pub sheet_open: bool,
     pub pause: GamePauseState,
-    pub searching: bool,
     /// A binding capture is open: every key but F10 is swallowed and only `RawKey` events act.
     pub capturing: bool,
     /// A benchmark holds the input: every key and button is swallowed, Escape and B stop it.
@@ -469,17 +462,6 @@ fn pad_dir(b: PadButton) -> Option<Dir> {
         PadButton::DpadDown => Some(Dir::Down),
         PadButton::DpadLeft => Some(Dir::Left),
         PadButton::DpadRight => Some(Dir::Right),
-        _ => None,
-    }
-}
-
-fn typed(key: Key) -> Option<u8> {
-    match key {
-        Key::M => Some(b'm'),
-        Key::X => Some(b'x'),
-        Key::Other(code @ 0x41..=0x5A) => Some(code.to_ascii_lowercase()),
-        Key::Other(code @ (0x30..=0x39 | 0x20 | BACKSPACE)) => Some(code),
-        Key::Other(0xBD) => Some(b'-'),
         _ => None,
     }
 }
@@ -812,18 +794,8 @@ impl InputController {
         if !ctx.sheet_open {
             return Verdict::Pass;
         }
-        if ctx.searching
-            && let Some(c) = typed(key)
-        {
-            out.push(Action::Type(c));
-            return Verdict::Consume;
-        }
         if key == SPACE {
             self.space_peek = true;
-            return Verdict::Consume;
-        }
-        if key == Key::Other(SLASH) {
-            out.push(Action::Search);
             return Verdict::Consume;
         }
         if let Some(d) = key_dir(key) {
@@ -836,7 +808,6 @@ impl InputController {
             Key::Escape => Some(Action::Back),
             Key::Tab | Key::Other(VK_E) => Some(Action::NextTab),
             Key::BackTab | Key::Other(VK_Q) => Some(Action::PrevTab),
-            Key::M => Some(Action::ToggleMode),
             Key::X => Some(Action::FixOrUndo),
             Key::Other(VK_DELETE) => Some(Action::Clear),
             Key::Other(VK_R) => Some(Action::Reset),
@@ -906,7 +877,7 @@ impl InputController {
             PadButton::A => Some(Action::Activate),
             PadButton::B => Some(Action::Back),
             PadButton::X => Some(Action::FixOrUndo),
-            PadButton::Y => Some(Action::ToggleMode),
+            PadButton::Y => Some(Action::Reset),
             PadButton::Lb => Some(Action::PrevTab),
             PadButton::Rb => Some(Action::NextTab),
             _ => None,
@@ -955,7 +926,7 @@ impl InputController {
             if chord {
                 self.cancel_peek();
                 out.push(Action::ToggleSheet);
-            } else if button == PadButton::Start && !ctx.searching {
+            } else if button == PadButton::Start {
                 // Give Select the same opportunity to complete the closing chord.
                 self.start_peek = Some(t);
             }
@@ -1052,28 +1023,24 @@ mod tests {
     const PLAYING: RouteCtx = RouteCtx {
         sheet_open: false,
         pause: GamePauseState::Playing,
-        searching: false,
         capturing: false,
         holding: false,
     };
     const OPEN: RouteCtx = RouteCtx {
         sheet_open: true,
         pause: GamePauseState::Playing,
-        searching: false,
         capturing: false,
         holding: false,
     };
     const PAUSED: RouteCtx = RouteCtx {
         sheet_open: false,
         pause: GamePauseState::NativePauseMenu,
-        searching: false,
         capturing: false,
         holding: false,
     };
     const CAPTURING: RouteCtx = RouteCtx {
         sheet_open: true,
         pause: GamePauseState::Playing,
-        searching: false,
         capturing: true,
         holding: false,
     };
@@ -1399,7 +1366,6 @@ mod tests {
             let ctx = RouteCtx {
                 sheet_open: false,
                 pause,
-                searching: false,
                 capturing: false,
                 holding: false,
             };
@@ -1457,7 +1423,6 @@ mod tests {
         let cutscene = RouteCtx {
             sheet_open: false,
             pause: GamePauseState::Cutscene,
-            searching: false,
             capturing: false,
             holding: false,
         };
@@ -1858,7 +1823,7 @@ mod tests {
             Key::X,
             Key::Other(0x45),
             SPACE,
-            Key::Other(SLASH),
+            Key::Other(0xBF),
             Key::F9,
         ] {
             let (r, a) = c.route(key(0.0, k, true), CAPTURING);

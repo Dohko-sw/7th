@@ -5,7 +5,7 @@
 //! has a French title and one line of help. Writes go through the document
 //! the way the old launcher wrote them: the textual value, normalized on
 //! disk by the shared migration.
-use crate::settings_text::{GROUPS, Group, choice_label, text};
+use crate::settings_text::{GROUPS, Group, RETIRED, choice_label, text};
 use crate::theme;
 use crate::widgets;
 use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Sense, Stroke};
@@ -21,7 +21,8 @@ fn hidden(def: &SettingDef) -> bool {
     matches!(
         def.id,
         SettingId::GraphicsPreset | SettingId::CheckUpdates | SettingId::UpdateChannel
-    ) || def.tier == Tier::RawBlock
+    ) || RETIRED.contains(&def.id)
+        || def.tier == Tier::RawBlock
 }
 
 fn def_of(id: SettingId) -> Option<&'static SettingDef> {
@@ -471,6 +472,25 @@ mod tests {
             matching("mise")
                 .iter()
                 .all(|d| d.id != SettingId::CheckUpdates)
+        );
+    }
+
+    #[test]
+    fn the_retired_style_rows_are_shown_nowhere() {
+        assert_eq!(
+            RETIRED,
+            [SettingId::OverlayStyle, SettingId::PerfOverlayStyle]
+        );
+        for &id in RETIRED {
+            let def = REGISTRY.iter().find(|d| d.id == id).unwrap();
+            assert!(GROUPS.iter().all(|g| !g.ids.contains(&id)), "{id:?}");
+            assert!(orphans().iter().all(|d| d.id != id), "{id:?}");
+            assert!(matching(def.key).iter().all(|d| d.id != id), "{id:?}");
+        }
+        assert!(
+            matching("perf_overlay")
+                .iter()
+                .any(|d| d.id == SettingId::PerfOverlay)
         );
     }
 

@@ -119,9 +119,7 @@ fn the_binding_panel_names_actions_and_keys_in_french_and_groups_them_by_context
 }
 
 #[test]
-fn restored_advanced_rows_use_the_engine_options_and_full_ranges() {
-    use larp_ingame_ui::settings::Rows;
-
+fn restored_launcher_settings_use_the_engine_options_and_full_ranges() {
     let mut count = 0;
     for id in SettingId::ALL
         .into_iter()
@@ -136,7 +134,7 @@ fn restored_advanced_rows_use_the_engine_options_and_full_ranges() {
         };
         let def = SETTINGS.iter().find(|def| def.key == key).unwrap();
         let spec = id.spec();
-        assert!(spec.advanced, "{key}");
+        assert!(id.panel_row().is_none(), "{key} is the launcher's only");
         assert_eq!(spec.when, super::takes(def.when), "{key}");
         assert_eq!(spec.options[0], "", "{key}");
         assert_eq!(spec.default, 0, "{key}");
@@ -149,23 +147,6 @@ fn restored_advanced_rows_use_the_engine_options_and_full_ranges() {
                     .copied()
                     .eq(def.choices.iter().map(|c| c.text)),
                 "{key}"
-            );
-        }
-        assert!(
-            Rows::for_tab(spec.home, true).as_slice().contains(&id),
-            "{key}"
-        );
-        assert!(
-            !Rows::for_tab(spec.home, false).as_slice().contains(&id),
-            "{key}"
-        );
-        for query in ["hdr", "renodx", "lut", "grade"]
-            .into_iter()
-            .filter(|_| key.starts_with("hdr_"))
-        {
-            assert!(
-                Rows::search(query, false).as_slice().contains(&id),
-                "{key}: {query}"
             );
         }
         count += 1;
@@ -241,19 +222,19 @@ fn a_change_is_applied_kept_in_the_files_and_read_back_at_the_next_start() {
 }
 
 #[test]
-fn picking_the_classic_f10_menu_saves_it_asks_for_the_classic_menu_and_reads_back() {
+fn a_classic_style_is_accepted_and_kept_and_opens_nothing() {
     let path = scratch("overlay-style").join("settings.ini");
     let mut s = fresh(path.clone());
-    assert_eq!(change(&mut s, SettingId::OverlayStyle, value::OVERLAY_STYLE_CLASSIC), Ok(Takes::Now));
-    assert!(larp_gpu::overlay::ingame::classic());
-    assert!(super::super::full_asked(), "the classic menu is asked for without taking the settings lock again");
-    assert!(kept(&path, "menu_style.ini").lines().any(|l| l.trim() == "overlay_style = classic"));
-    assert_eq!(boot_from(&fresh(path.clone())).get(SettingId::OverlayStyle), value::OVERLAY_STYLE_CLASSIC);
-    let _ = super::super::open_asked_full();
-    assert_eq!(change(&mut s, SettingId::OverlayStyle, value::OVERLAY_STYLE_MODERN), Ok(Takes::Now));
-    assert!(!larp_gpu::overlay::ingame::classic());
-    assert!(!super::super::full_asked(), "going back to the modern menu asks for no hand-off");
-    assert_eq!(boot_from(&fresh(path)).get(SettingId::OverlayStyle), value::OVERLAY_STYLE_MODERN);
+    for (id, key, classic) in [
+        (SettingId::OverlayStyle, "overlay_style", value::OVERLAY_STYLE_CLASSIC),
+        (SettingId::PerfOverlayStyle, "perf_overlay_style", value::PERF_STYLE_CLASSIC),
+    ] {
+        assert_eq!(change(&mut s, id, classic), Ok(Takes::Now), "{key}");
+        assert!(kept(&path, "menu_style.ini").lines().any(|l| l.trim() == format!("{key} = classic")), "{key}");
+        assert_eq!(boot_from(&fresh(path.clone())).get(id), classic, "{key} reads back as saved");
+    }
+    assert!(!larp_gpu::overlay::ingame::is_open());
+    assert!(!super::super::is_open(), "no menu opens");
 }
 
 #[test]
@@ -764,12 +745,7 @@ fn experimental_frame_warp_and_dlss5_persist_in_menu_style_and_normalize_env_ali
 
 #[test]
 fn dlss5_stays_off_the_quick_panel_while_its_kept_setting_still_round_trips() {
-    use larp_ingame_ui::settings::{Rows, Tab};
-    for tab in Tab::ALL {
-        for advanced in [false, true] {
-            assert!(!Rows::for_tab(tab, advanced).as_slice().contains(&SettingId::DlssNr), "{tab:?} {advanced}");
-        }
-    }
+    assert!(SettingId::DlssNr.panel_row().is_none());
     let path = scratch("dlss5-unlisted").join("settings.ini");
     let mut s = fresh(path.clone());
     assert_eq!(change(&mut s, SettingId::DlssNr, value::ON), Ok(Takes::Start));
@@ -1371,14 +1347,14 @@ fn controls_rows_map_every_choice_onto_a_kept_start_value_and_refuse_the_rest() 
 }
 
 #[test]
-fn raw_rows_templates_and_exports_round_trip_through_lmb_toml() {
+fn raw_rows_and_templates_round_trip_through_lmb_toml() {
     use super::super::lmb_config;
     use larp_ingame_ui::OverlayHost;
     use larp_settings_core::presets::{BUILTIN_PRESETS, Preset, apply_preset, detect_active_preset, export_preset, import_preset};
     use larp_settings_core::toml::LmbDoc;
 
     const CHILD: &str = "LARP_TEST_RAW_TEMPLATES";
-    const NAME: &str = "settings::overlay::tests::raw_rows_templates_and_exports_round_trip_through_lmb_toml";
+    const NAME: &str = "settings::overlay::tests::raw_rows_and_templates_round_trip_through_lmb_toml";
     if std::env::var_os(CHILD).is_none() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", NAME])
@@ -1459,14 +1435,6 @@ fn raw_rows_templates_and_exports_round_trip_through_lmb_toml() {
     assert_eq!(text(&doc, "meta", "profile").as_deref(), Some("custom"));
     assert_eq!(host.current(SettingId::GraphicsPreset), Some(FIRST_SAVED));
     assert_eq!(host.apply_live_setting(SettingId::GraphicsPreset, FIRST_SAVED + 1, Takes::Now), Err(HostError::Rejected));
-
-    let exported = host.export_preset().unwrap();
-    let stem = exported.as_str().strip_suffix(".toml").expect("toml name");
-    assert!(stem.starts_with("exported-"), "{stem}");
-    let file = std::fs::read_to_string(dir.join("presets").join(exported.as_str())).unwrap();
-    let imported = import_preset(&file).unwrap().preset;
-    assert_eq!(imported.name, stem);
-    assert_eq!(detect_active_preset(&doc, std::slice::from_ref(&imported)), stem);
 
     lmb_config::flush_lmb_writes_sync().unwrap();
     let before = host.current(raw).expect("raw row shown");

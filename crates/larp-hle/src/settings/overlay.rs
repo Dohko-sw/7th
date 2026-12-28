@@ -1204,26 +1204,12 @@ pub(super) fn apply(s: &mut State, id: SettingId, v: u16) -> Result<Takes, HostE
                 }
                 SettingId::PerfHud => {
                     larp_gpu::overlay::ingame::set_hud_mode(v as u8);
-                    if !larp_gpu::overlay::ingame::usable()
-                        || larp_gpu::overlay::perf::classic_pinned()
-                    {
+                    if !larp_gpu::overlay::ingame::usable() {
                         larp_gpu::overlay::perf::set_size(larp_gpu::overlay::perf::Size::of(u32::from(v)));
                     }
                 }
-                SettingId::PerfOverlayStyle => {
-                    let style = larp_gpu::overlay::perf::Style::from_choice(v as u8);
-                    larp_gpu::overlay::perf::set_style(style);
-                }
-                SettingId::OverlayStyle => {
-                    let classic = v == 1;
-                    if !classic && larp_gpu::overlay::ingame::legacy_forced() {
-                        return Err(HostError::Rejected);
-                    }
-                    larp_gpu::overlay::ingame::set_style(classic);
-                    if classic {
-                        super::menu::request_full();
-                    }
-                }
+                // Kept for old files and callers; there is one F10 panel and one counter.
+                SettingId::PerfOverlayStyle | SettingId::OverlayStyle => {}
                 SettingId::PerfCorner => {
                     let _ = larp_gpu::overlay::panels::set("panel_corner", kept);
                 }
@@ -1652,9 +1638,6 @@ pub(super) fn lock_reason(s: &State, id: SettingId) -> Option<LockReason> {
     let by_var = |var: &str| variable_lock(s, var);
     match link(id) {
         Link::Kept { .. } if id == SettingId::PerfHud => by_var("LARP_PERF_OVERLAY"),
-        Link::Kept { var, .. } if id == SettingId::OverlayStyle => {
-            larp_gpu::overlay::ingame::legacy_forced().then_some(LockReason::Launch).or_else(|| var.and_then(by_var))
-        }
         Link::Kept { .. } if id == SettingId::HeatHaze && larp_gpu::pipeline::heatwave_pinned_off() => Some(LockReason::Launch),
         Link::Kept { var, .. } => var.and_then(by_var),
         Link::Opt { key, .. } | Link::Game { key } => by_env(key),
@@ -2159,19 +2142,6 @@ impl OverlayHost for OverlaySettings {
             }
         }
         names
-    }
-
-    fn export_preset(&mut self) -> Result<larp_ingame_ui::line::Line<192>, HostError> {
-        let path = lmb_config::active_path().ok_or(HostError::Unavailable)?;
-        let doc = lmb_config::canonical_snapshot(&path).map_err(|_| HostError::Io)?;
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let name = format!("exported-{}", crate::achievements::format_local_stamp(now).as_str());
-        let file = presets_dir(&path).join(format!("{name}.toml"));
-        lmb_config::write_atomic_bytes(&file, templates::export_preset(&doc, &name).as_bytes()).map_err(|e| {
-            tracing::warn!(%e, file = %file.display(), "in-game overlay: preset not exported");
-            HostError::Io
-        })?;
-        Ok(larp_ingame_ui::line::Line::format(format_args!("{name}.toml")))
     }
 
     fn pipeline_base(&self) -> Option<larp_ingame_ui::PipelineBase> {

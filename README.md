@@ -1,8 +1,8 @@
-# 7th 0.9.6
+# 7th 0.9.7
 
 7th permet de faire tourner sur PC (Windows 11, 64 bits) un titre Xbox Series
 que vous possédez déjà. Il apporte son propre launcher, un panneau de réglages
-en jeu et un benchmark intégré, le tout en français.
+en jeu, un benchmark intégré et un mode en ligne facultatif, le tout en français.
 
 7th est basé sur [Larp More Better 0.9.0](docs/upstream-README-0.9.0.md) et
 publié sous la même licence GPL-3.0. Les auteurs d'origine sont cités dans
@@ -27,6 +27,7 @@ interface is in French. GPL-3.0. No game files are included.*
 | Touches | Réglables en jeu (F10) et dans la page Touches du launcher, gardées après un redémarrage, avec une copie locale | Vos touches ne se perdent plus |
 | Mises à jour | Le launcher signale chaque nouvelle version et ne l'installe qu'avec votre accord | Plus de zip à remplacer à la main |
 | En jeu | Panneau F10 et compteur F9 refaits, écran de préparation des shaders | Tout se règle sans quitter la partie |
+| Mode en ligne | Facultatif : un monde ouvert à plusieurs, avec personnages, niveaux, groupes, boutiques et téléphone | Le launcher installe ses fichiers seulement si vous l'activez |
 | Launcher | Presets, réglages expliqués en français, mods, logs et historique des réglages | Tout au même endroit |
 
 ### Ce qui est mesuré, et ce qui ne l'est pas
@@ -34,7 +35,7 @@ interface is in French. GPL-3.0. No game files are included.*
 - **VRAM.** Sur une version antérieure du moteur d'origine (0.6.3), une session
   de 50 minutes sur une carte de 16 Go faisait passer la mémoire vidéo de 9,2 à
   12,2 Go, dont 1,6 Go de mémoire gardée vide. C'est cette part que 7th
-  plafonne. La même session n'a pas encore été refaite avec la 0.9.6.
+  plafonne. La même session n'a pas encore été refaite depuis.
 - **FPS.** Aucun gain n'est annoncé face à la 0.9.0 d'origine : elle n'a pas
   été mesurée avec le même benchmark.
 - **Processeur.** Le changement porte sur les attentes. Son effet n'a pas été
@@ -45,12 +46,33 @@ Le détail de chaque changement, avec l'option pour le désactiver, est dans
 
 ## Mode en ligne
 
-Bientôt. Il est verrouillé dans cette version.
+Le téléchargement de base contient **le mode histoire seul**. Pour jouer en
+ligne :
+
+1. Dans le launcher, ouvrez **En ligne**, puis cliquez sur **Activer**. Le
+   launcher télécharge ses fichiers depuis cette page GitHub et vérifie leur
+   somme SHA-256.
+2. Créez un compte, puis cliquez sur **Rejoindre**. Le personnage se crée en
+   jeu.
+
+Vous y trouvez un monde ouvert sans les missions de l'histoire, jusqu'à cinq
+personnages gardés sur le serveur, des niveaux, des groupes, des boutiques, un
+compte en banque et un téléphone (**F2**). Le menu en ligne est sur **F5**.
+
+- **C'est une première version.** Tout n'est pas encore jouable, et le serveur
+  peut s'arrêter pour une mise à jour.
+- **Il faut la version 1.0.2.1 du jeu.**
+- **Les mods sont coupés en ligne.** Un contrôle anti-triche surveille les
+  parties.
+- **Vos sauvegardes de l'histoire ne sont pas touchées.** Le mode en ligne a son
+  propre dossier, `data-online`.
+- **Pour revenir en arrière,** le bas de l'écran En ligne a un bouton
+  **Désactiver**, qui retire ces fichiers.
 
 ## Installation
 
 1. Sur la page [Releases](https://github.com/Dohko-sw/7th/releases),
-   téléchargez `7th-0.9.6-windows-x64.zip`.
+   téléchargez `7th-0.9.7-windows-x64.zip`.
 2. Dézippez-le dans un dossier à lui, par exemple `C:\Jeux\7th`. Évitez
    `Program Files` : le launcher écrit à côté de lui.
 3. Ouvrez `7th-launcher.exe`. Au premier lancement, il vous demande :
@@ -66,9 +88,8 @@ Bientôt. Il est verrouillé dans cette version.
 Vos fichiers du jeu ne sont ni copiés ni modifiés, et la sauvegarde d'origine
 reste à sa place.
 
-Vous venez de la 0.9.5 ? Elle ne sait pas encore se mettre à jour seule.
-Dézippez la 0.9.6 par-dessus : vos réglages et vos sauvegardes restent en
-place. Les versions suivantes seront proposées dans le launcher.
+Vous avez la 0.9.6 ? Le launcher vous propose la mise à jour. Depuis la 0.9.5,
+dézippez la 0.9.7 par-dessus : vos réglages et vos sauvegardes restent en place.
 
 Windows peut afficher « Windows a protégé votre ordinateur », car les
 exécutables ne sont pas signés. Vérifiez d'abord que votre téléchargement est
@@ -76,7 +97,7 @@ intact : dans PowerShell, cette commande doit donner la même valeur que
 `SHA256SUMS.txt`, publié avec la release.
 
 ```powershell
-Get-FileHash .\7th-0.9.6-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\7th-0.9.7-windows-x64.zip -Algorithm SHA256
 ```
 
 **Prérequis :** Windows 11 64 bits et une carte compatible DirectX 12 Ultimate.
@@ -87,12 +108,20 @@ RTX.
 
 À la fin d'un benchmark, le jeu vous demande si vous voulez l'envoyer à notre
 serveur. Sans votre accord, il reste dans le dossier `benchmarks` de votre PC.
-Rien d'autre n'est envoyé.
+En mode histoire, rien d'autre n'est envoyé.
 
 Un benchmark envoyé contient les mesures (FPS, processeur, carte graphique,
 mémoire), les réglages utilisés, le modèle de vos composants, la version de
 Windows et du pilote, et le nom de testeur si vous en avez saisi un. Il sert à
 améliorer 7th. L'envoi passe en HTTP, sans chiffrement.
+
+Le mode en ligne n'envoie rien tant que vous ne l'avez pas activé. Ensuite, le
+serveur garde votre identifiant, votre mot de passe sous forme de hachage, vos
+personnages et ce qu'ils possèdent, leur position, vos contacts, messages et
+virements. Il voit votre adresse IP, comme tout serveur. Le compte passe par une
+connexion chiffrée, le jeu lui-même (position, actions, messages) non :
+choisissez un mot de passe que vous n'utilisez nulle part ailleurs. La photo de
+votre personnage, prise par le jeu pour le launcher, reste sur votre PC.
 
 Au démarrage, le launcher demande à GitHub s'il existe une nouvelle version.
 
@@ -105,13 +134,17 @@ Windows 10/11 SDK (pour `rc.exe`, qui pose l'icône).
 cargo build --release -p larp
 ```
 
-donne `target\release\7th.exe`. Le launcher est un workspace à part :
+donne `target\release\7th.exe`, avec le client du mode en ligne. Celui du
+téléchargement de base est compilé sans lui, avec
+`--no-default-features --features cli,runtime-shader-compiler,bcpack`. Le launcher est un workspace à part :
 
 ```powershell
 Set-Location launcher; cargo build --release -p seventh-launcher
 ```
 
-donne `launcher\target\release\7th-launcher.exe`. Les bibliothèques tierces du
+donne `launcher\target\release\7th-launcher.exe`. L'adresse du serveur n'est pas
+dans les sources : sans elle, l'écran En ligne le dit. La page du téléphone se
+compile avec `phone/build.py`. Les bibliothèques tierces du
 dossier `bin\` (Agility SDK, DLSS, Streamline, XeSS, FidelityFX, DirectStorage,
 SDL3, runtime MSVC) viennent du paquet upstream et de leurs SDK respectifs,
 avec leurs licences dans `bin\legal\` et `bin\streamline\`.
@@ -128,6 +161,7 @@ test (voir [docs/benchmark.md](docs/benchmark.md), section tests).
 | `apps/larp` | le binaire `7th.exe` (hosted layout) |
 | `crates/larp-gpu`, `larp-hle`, `larp-core`, `larp-shader`, ... | le runtime |
 | `crates/larp-bench` | parcours, statistiques, fichiers et vues du benchmark |
+| `crates/larp-online`, `crates/seventh-proto`, `crates/larp-phone`, `phone/` | le client du mode en ligne, son protocole et son téléphone |
 | `crates/larp-ingame-ui`, `crates/larp-ui` | l'interface en jeu et son rasteriseur |
 | `launcher/` | le launcher (egui) et sa bibliothèque |
 | `docs/` | conception, changements, variables, R&D |

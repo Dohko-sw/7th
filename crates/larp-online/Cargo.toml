@@ -6,12 +6,32 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+build = "build.rs"
 
 [dependencies]
 seventh-proto.workspace = true
+larp-phone.workspace = true
+larp-settings-core.workspace = true
 larp-weather.workspace = true
 larp-ui.workspace = true
+serde_json = "1.0"
 tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+larp-loader.workspace = true
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
+
+[build-dependencies]
+# The guarded calls into the game (`src/guard.c`: MSVC structured exception handling).
+cc = "1"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+larp-ui = { workspace = true, features = ["soft"] }

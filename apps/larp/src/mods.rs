@@ -116,7 +116,8 @@ pub(crate) fn load_xinput() -> anyhow::Result<()> {
         return Ok(());
     }
     let bytes = std::fs::read(&proxy)?;
-    let skip_proxy = configured_plugin_host().is_some_and(|host| {
+    // A mod loader comes in through this file: a launch without mods, online always, leaves it out.
+    let skip_proxy = mods_disabled() || configured_plugin_host().is_some_and(|host| {
         let stem = Path::new(&host).file_stem().and_then(|s| s.to_str()).unwrap_or(&host);
         let log = format!("{stem}Loader.log");
         is_plugin_host_xinput_proxy(&bytes, &host, &log)
@@ -134,7 +135,7 @@ pub(crate) fn load_xinput() -> anyhow::Result<()> {
         })
         .map_err(|code| std::io::Error::from_raw_os_error(code as i32))
         .context("loading system XInput for the native plugin loader")?;
-        tracing::info!(path = %proxy.display(), "using system XInput and deferring plugin host to the native mod loader");
+        tracing::info!(path = %proxy.display(), "using system XInput, not the one beside the engine");
     } else if let Err(code) = load_library(&proxy) {
         tracing::warn!(path = %proxy.display(), error = code, "XInput proxy failed to load");
     }
@@ -830,8 +831,13 @@ const CLEAN_LAUNCH_ENV: [(&str, Option<&str>); 5] = [
 
 static CLEAN_LAUNCH: OnceLock<bool> = OnceLock::new();
 
+/// `LARP_NO_MODS=1`, or the online mode, where nobody plays with mods.
+fn no_mods_with(no_mods: Option<&str>, online: bool) -> bool {
+    online || no_mods.is_some_and(|v| v.trim() == "1")
+}
+
 fn no_mods_asked() -> bool {
-    std::env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1")
+    no_mods_with(std::env::var("LARP_NO_MODS").ok().as_deref(), crate::online::wanted())
 }
 
 pub(crate) fn latch_clean_launch() -> bool {
@@ -1228,6 +1234,70 @@ mod mod_phase_tests {
         assert!(plan.late.contains_library("native_input.dll"));
         let plan = plan_mods_with([vec![PathBuf::from("native_input.asi")]], None, |_| false);
         assert!(!plan.late.contains_library("native_input.dll"));
+    }
+
+    #[test]
+    fn the_online_mode_is_always_without_mods() {
+        assert!(no_mods_with(None, true) && no_mods_with(Some("0"), true));
+        assert!(no_mods_with(Some(" 1 "), false));
+        assert!(!no_mods_with(None, false) && !no_mods_with(Some("0"), false));
+    }
+
+    /// The mod loader beside the engine is an `xinput1_4.dll`: in a launch without mods the one
+    /// loaded is Windows' own, whatever is in the folder.
+    #[cfg(windows)]
+    #[test]
+    fn a_clean_launch_leaves_the_xinput_beside_the_engine_alone() {
+        const CHILD: &str = "LARP_TEST_XINPUT_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let name: Vec<u16> = "xinput1_4.dll\0".encode_utf16().collect();
+            // The library's test program imports XInput outright (`build.rs` delays it for the
+            // engine and the library, not for this one): Windows chose before any code of ours.
+            // SAFETY: a NUL-terminated name.
+            if !unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(name.as_ptr()) }.is_null() {
+                println!("XINPUT=imported");
+                return;
+            }
+            load_xinput().unwrap();
+            let mut path = [0u16; 520];
+            // SAFETY: a NUL-terminated name, then our own buffer and its length.
+            let n = unsafe {
+                let module = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(name.as_ptr());
+                assert!(!module.is_null(), "no XInput is loaded");
+                windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW(module, path.as_mut_ptr(), path.len() as u32)
+            };
+            println!("XINPUT={}", String::from_utf16_lossy(&path[..n as usize]).to_lowercase());
+            return;
+        }
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        let dir = std::env::temp_dir().join(format!("7th-xinput-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("probe.exe");
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        // Stands for the loader: another XInput, under the name the engine asks for.
+        std::fs::copy(system.join("xinput9_1_0.dll"), dir.join("xinput1_4.dll")).unwrap();
+        let loaded_with = |var: &str, value: &str| {
+            let out = std::process::Command::new(&exe)
+                .args(["a_clean_launch_leaves_the_xinput", "--nocapture"])
+                .env_remove("LARP_NO_MODS")
+                .env_remove("LARP_ONLINE")
+                .env_remove("LARP_PLUGIN_HOST")
+                .env(CHILD, "1")
+                .env(var, value)
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            text.split("XINPUT=").nth(1).unwrap_or_else(|| panic!("{out:?}")).lines().next().unwrap().to_string()
+        };
+        let beside = [("LARP_NO_MODS", "0"), ("LARP_ONLINE", "0")].map(|(k, v)| loaded_with(k, v));
+        let clean = [("LARP_NO_MODS", "1"), ("LARP_ONLINE", "1")].map(|(k, v)| loaded_with(k, v));
+        let _ = std::fs::remove_dir_all(&dir);
+        if clean.iter().chain(&beside).all(|p| p == "imported") {
+            assert_eq!(env!("CARGO_CRATE_NAME"), "larp_runtime", "the engine must delay XInput");
+            return;
+        }
+        assert!(beside.iter().all(|p| p.contains("7th-xinput-")), "{beside:?}");
+        assert!(clean.iter().all(|p| p.contains("system32")), "{clean:?}");
     }
 
     #[test]

@@ -142,11 +142,11 @@ Match the **`+0x...`** offset after `dll` to the table below:
   - Black world geometry with working menus can indicate a missing native `d3dcompiler_47.dll`.
   - Use `LARP_PIPELINE_BLOBS=0` to diagnose warm-cache corruption on RADV. To opt into Mesa's RADV transfer queue, set `RADV_EXPERIMENTAL=transfer_queue` in the environment.
 - **Custom bindings ignored:**
-  - Put `bindings.ini` beside `options.ini` or set `LARP_BINDINGS_INI` in `env.ini`. `logs\play.log` records the selected file and the paths checked. Use **F10 → Controls** to edit bindings during play.
+  - Put `bindings.ini` beside `options.ini` or set `LARP_BINDINGS_INI` in `env.ini`. `logs\play.log` records the selected file and the paths checked. Use **F10 → Commandes** to edit bindings during play.
 - **Pipelines compile on every launch:**
   - Confirm the log points to the same writable `cache-v06\` folder on each run. The launcher uses `%LOCALAPPDATA%\larp-epoch3-frontier\cache-v06\` or an install-local fallback. Check whether antivirus or a cleanup utility deletes the files after exit.
 - **Stuck in First-Person View After an Update:**
-  - It's a saved setting, not your save file: press **F7** to toggle it back, or set `first_person = off` in `data\<title_id>\settings.ini` (F10 → Picture → *First-person view* also shows its state). An accidental F7 press is the usual cause.
+  - It's a saved setting, not your save file: press **F7** to toggle it back, or set `first_person = off` in `data\<title_id>\settings.ini` (F10 → Commandes → *Première personne* also shows its state). An accidental F7 press is the usual cause.
 - **Pixelated / Blocky Shadows (Worse Above 1080p):**
   - Try in order: in-game RT Local Shadows on **Low**, `series-s.cmd` (its shadow setup differs), and F10 *Texture detail* at full. If the blocks appear only while pipelines are still compiling at launch and clear after a minute, that's pipeline warm-up, not settings. Still blocky afterwards? Attach `zip-logs` — we need the first `refused`/`dropped` lines.
   - **NVIDIA sun-shadow workaround (e.g. RTX 3080 Ti, Series X & S):** if coarse square shadow blocks persist on sunlit surfaces, set `directional_screen_space_shadow_quality = 0`, `rt_directional_shadows = low`, and `shadow_soft_shadows = low` in `data\<title_id>\settings.ini`.

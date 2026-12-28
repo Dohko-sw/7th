@@ -5,21 +5,26 @@
 mod app;
 mod assets;
 mod bench;
+mod emblem;
 mod home;
 mod keys;
 mod logs;
 mod mods;
 mod online;
+mod pack;
 mod perf;
 mod play;
 mod settings;
 mod settings_text;
 mod setup;
+#[cfg(debug_assertions)]
+mod shot;
 mod single;
 mod theme;
 mod tools;
 mod update;
 mod widgets;
+mod world;
 
 use anyhow::{Context, Result, bail};
 use larp_launcher::{
@@ -28,9 +33,9 @@ use larp_launcher::{
 };
 use std::{env, path::Path, process::ExitCode};
 
-/// Whether this build has the online mode (`--features online`). Without it
-/// the screen says "Bientôt" and an online launch is refused.
-pub const ONLINE: bool = cfg!(feature = "online");
+/// The owner's own install (`--features online`): its engine always has the
+/// online mode. Elsewhere the player adds its files from the launcher (`pack`).
+pub const PRIVATE: bool = cfg!(feature = "online");
 
 #[derive(Debug, PartialEq, Eq)]
 enum Cli {
@@ -110,9 +115,9 @@ fn parse_cli(args: &[&str]) -> Result<Cli> {
     })
 }
 
-fn online_allowed(asked: bool, built_in: bool) -> Result<()> {
-    if asked && !built_in {
-        bail!("Le mode en ligne arrive bientôt : il n'est pas ouvert dans cette version.");
+fn online_allowed(asked: bool, installed: bool) -> Result<()> {
+    if asked && !installed {
+        bail!("Active d'abord le mode en ligne, dans l'onglet En ligne du launcher.");
     }
     Ok(())
 }
@@ -140,7 +145,7 @@ fn run() -> Result<()> {
             preload,
             bench,
         } => {
-            online_allowed(online.is_some(), ONLINE)?;
+            online_allowed(online.is_some(), online.is_some() && pack::state(&root) == pack::State::On)?;
             let code = launch::play_with_flags(
                 &root,
                 hardware.as_deref(),
@@ -233,11 +238,10 @@ mod tests {
         );
         let online = OnlineLaunch {
             server: "play.example.net:7790".into(),
-            name: "Dohko".into(),
             token_hex: "ab".repeat(32),
-            model_hex: "1a2b".into(),
             data_dir: std::path::PathBuf::from(r"C:\7th\data-online"),
             fresh: true,
+            character: 0,
         };
         let json = serde_json::to_string(&online).unwrap();
         assert_eq!(

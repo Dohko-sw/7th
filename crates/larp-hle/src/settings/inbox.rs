@@ -2765,9 +2765,7 @@ fn apply_live_or_reset_setting(
                 _ => return SettingResult::bad(key, raw, format!("invalid perf_overlay: {raw:?}")),
             };
             larp_gpu::overlay::ingame::set_hud_mode(v as u8);
-            if !larp_gpu::overlay::ingame::usable()
-                || larp_gpu::overlay::perf::classic_pinned()
-            {
+            if !larp_gpu::overlay::ingame::usable() {
                 larp_gpu::overlay::perf::set_size(larp_gpu::overlay::perf::Size::of(u32::from(v)));
             }
             if let Err(err) = apply_kept_cache_and_persist(s, "overlay_hud", kept, persist) {
@@ -2779,30 +2777,29 @@ fn apply_live_or_reset_setting(
             if let Err(err) = check_ui_lock(s, UiSettingId::PerfOverlayStyle, def) {
                 return SettingResult::bad(key, raw, err);
             }
-            let (v, kept): (u8, &'static str) = match lower.as_str() {
-                "modern" => (0, "modern"),
-                "classic" => (1, "classic"),
+            // Accepted and kept, without effect: there is one counter.
+            let kept: &'static str = match lower.as_str() {
+                "modern" => "modern",
+                "classic" => "classic",
                 _ => return SettingResult::bad(key, raw, format!("invalid perf_overlay_style: {raw:?}")),
             };
-            let style = larp_gpu::overlay::perf::Style::from_choice(v);
-            larp_gpu::overlay::perf::set_style(style);
             if let Err(err) = apply_kept_cache_and_persist(s, "perf_overlay_style", kept, persist) {
                 return SettingResult::bad(key, raw, err);
             }
-            SettingResult::ok(key, raw, ApplyStatus::Now, Some(kept.to_owned()))
+            SettingResult::ok(key, raw, ApplyStatus::Now, Some("modern".to_owned()))
         }
         CoreId::OverlayStyle => {
             if let Err(err) = check_ui_lock(s, UiSettingId::OverlayStyle, def) {
                 return SettingResult::bad(key, raw, err);
             }
+            // Accepted and kept, without effect: there is one F10 panel.
             let Some(kept) = super::lmb_config::overlay_style_choice(&lower) else {
                 return SettingResult::bad(key, raw, format!("invalid overlay_style: {raw:?}"));
             };
-            larp_gpu::overlay::ingame::set_style(kept == "classic");
             if let Err(err) = apply_kept_cache_and_persist(s, "overlay_style", kept, persist) {
                 return SettingResult::bad(key, raw, err);
             }
-            SettingResult::ok(key, raw, ApplyStatus::Now, Some(kept.to_owned()))
+            SettingResult::ok(key, raw, ApplyStatus::Now, Some("modern".to_owned()))
         }
         CoreId::PanelCorner => {
             if let Err(err) = check_ui_lock(s, UiSettingId::PerfCorner, def) {
@@ -3423,6 +3420,8 @@ bad_line_without_equals
 
     #[test]
     fn native_warp_ack_preserves_readback_when_finished_or_timed_out() {
+        // It writes the last sequence number the settle test reads back.
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         fn begin(_: &str, _: bool, timeout: Duration) -> Result<WarpTicket, String> {
             let ticket = WarpTicket::new(Instant::now() + timeout);
             *TICKET.lock().unwrap() = Some(ticket.clone());

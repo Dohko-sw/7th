@@ -1,7 +1,7 @@
 //! The window: state, background jobs, the frosted backdrop, the sidebar and
 //! the top bar. The screens live in `home.rs`, `online.rs`, `settings.rs`,
 //! `perf.rs`, `bench.rs`, `logs.rs` and `tools.rs`.
-use crate::{assets::Assets, bench, keys, logs, mods, online, perf, play, settings, setup, theme, tools, update};
+use crate::{assets::Assets, bench, keys, logs, mods, online, pack, perf, play, settings, setup, theme, tools, update};
 use anyhow::{Context, Result};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Sense, Stroke};
 use egui_phosphor::regular as ph;
@@ -108,6 +108,7 @@ pub struct App {
     pub mods: mods::View,
     pub keys: keys::View,
     pub update: update::View,
+    pub pack: pack::View,
     /// The first-launch configuration, over every screen until it is done.
     pub setup: Option<setup::View>,
 }
@@ -179,6 +180,7 @@ impl App {
             mods: Default::default(),
             keys: Default::default(),
             update: Default::default(),
+            pack: Default::default(),
             settings: Default::default(),
             perf: Default::default(),
             bench: Default::default(),
@@ -369,20 +371,16 @@ impl App {
         self.spawn_game(ctx, &hw, None, true, false);
     }
 
-    /// The online launch (`docs/online.md`, "Launcher"): the selected
-    /// character and the saved token go to the play child as `--online`,
+    /// The online launch (`docs/online.md`, "Launcher"): the server's
+    /// ticket goes to the play child as `--online`,
     /// which seeds `data-online` and adds the `LARP_ONLINE_*` variables.
-    pub fn start_online(&mut self, ctx: &egui::Context) {
-        if !crate::ONLINE {
+    pub fn start_online(&mut self, ctx: &egui::Context, ticket: String) {
+        if self.pack.state(&self.root) != pack::State::On {
             return;
         }
         let s = online::Settings::read(&self.doc);
         if !s.logged_in() {
             self.say("Connecte-toi au serveur d'abord", true);
-            return;
-        }
-        if !s.has_character() {
-            self.say("Sélectionne un personnage d'abord", true);
             return;
         }
         let Some(hw) = self.hw.clone() else {
@@ -401,11 +399,10 @@ impl App {
         let fresh = true;
         let online = OnlineLaunch {
             server: s.server,
-            name: s.character_name,
-            token_hex: s.token,
-            model_hex: s.character_model,
+            token_hex: ticket,
             data_dir: launch::online_data_dir(&self.root),
             fresh,
+            character: self.online.shown().map_or(0, |c| c.id),
         };
         self.spawn_game(ctx, &hw, Some(&online), false, false);
     }
@@ -849,6 +846,8 @@ impl eframe::App for App {
         let ctx = &ctx;
         self.pump();
         self.poll_game(ctx);
+        #[cfg(debug_assertions)]
+        crate::shot::step(self, ctx);
         if self.hw_rx.is_some() || self.engine_rx.is_some() {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
@@ -877,6 +876,10 @@ impl eframe::App for App {
             egui::pos2(full.right() - 28.0, full.bottom() - 24.0),
         );
         self.update.tick(ctx, &self.root, &self.cfg.updates);
+        if let pack::Event::Changed(said) = self.pack.tick(ctx, &self.root, self.launch.is_none()) {
+            self.probe_engine();
+            self.say(said, false);
+        }
         if self.launch.is_none() {
             self.update_window(ctx);
         }

@@ -16,18 +16,23 @@ use crate::line::Line;
 use crate::prewarm::{self, PrewarmLook, PrewarmView};
 use crate::restart::PendingSet;
 use crate::settings::{Control, IdSet, Rows, SETTING_COUNT, SettingId, Settings, Tab, When, row_disabled_reason, value};
-use crate::shell::{Screen, UndoRecord, ViewMode, node};
+use crate::shell::{Screen, UndoRecord, node};
 use crate::telemetry::{
     FgHealth, PerfStats, PerfStatus, SPARK_FRAMES, base_and_output_fps, base_and_output_low1_fps,
 };
 use crate::truth::{Status, Truth};
 
-pub const ROW_H: f32 = 54.0;
-/// The air between two rows: a row is drawn `ROW_H - ROW_GAP` tall.
-pub const ROW_GAP: f32 = 2.0;
+/// A settings row: its title, a line of help under it and its control on the right.
+pub const ROW_H: f32 = 80.0;
+/// A row of the bindings screen: one line.
+pub const BIND_ROW_H: f32 = 54.0;
+/// The air between two rows: a row is drawn that much shorter than its step.
+pub const ROW_GAP: f32 = 4.0;
 pub const ACH_ROW_H: f32 = 64.0;
-/// The side panel: 660 design px wide, hugging the left edge, full height.
-pub const PANEL_W: f32 = 660.0;
+/// The side panel, hugging the left edge, full height: the category rail, then the rows.
+pub const PANEL_W: f32 = 840.0;
+/// The rail with the logo and the categories, as the launcher's side bar.
+pub const RAIL_W: f32 = 204.0;
 /// The accent line on the panel's right edge, where it meets the game.
 pub const PANEL_EDGE_W: f32 = 4.0;
 /// The backdrop of every opaque surface (the panel, the benchmark screens, the
@@ -37,19 +42,16 @@ const BACKDROP_STOPS: [Rgba; 3] = [Rgba::hex(0x0E1420), Rgba::hex(0x0B0F17), vd:
 const BACKDROP_GLOW: [Rgba; 3] = [vd::ACCENT.with_alpha(28), vd::ACCENT.with_alpha(8), vd::ACCENT.with_alpha(0)];
 /// The glow covers this share of the backdrop's height, from its top.
 const BACKDROP_GLOW_H: f32 = 0.45;
-/// Panel header and tab bar heights (design px), from the panel's top edge.
-pub const HEADER_H: f32 = 120.0;
-pub const TABS_H: f32 = 56.0;
+/// The category's title and its sentence, above the rows.
+pub const HEADER_H: f32 = 112.0;
 /// The prompt bar at the bottom of the panel (keycaps and French action words).
 pub const PROMPT_H: f32 = 56.0;
-/// Screen y where the rows start: the header and the tab bar, plus a breath.
-pub const ROWS_TOP: f32 = HEADER_H + TABS_H + 8.0;
-/// Screen y where the bindings screen's content starts (it has no tab bar).
-pub const BIND_TOP: f32 = HEADER_H + 8.0;
+/// Screen y where the rows, or the bindings screen's content, start.
+pub const ROWS_TOP: f32 = HEADER_H + 12.0;
 /// Group header above the first row of each `BindGroup`.
 pub const BIND_HEADER_H: f32 = 48.0;
 /// The two sensitivity sliders at the top of the bindings screen, and the gap under them.
-pub const BIND_SENS_BLOCK_H: f32 = 2.0 * ROW_H + 12.0;
+pub const BIND_SENS_BLOCK_H: f32 = 2.0 * BIND_ROW_H + 12.0;
 pub const HUD_MARGIN: f32 = 4.0;
 /// The compact F9 card: 220 x 56 design px.
 pub const HUD_COMPACT_W: f32 = 220.0;
@@ -76,23 +78,28 @@ pub(crate) const ROW_INSET: f32 = 18.0;
 const PANEL_PAD: f32 = 12.0;
 /// The width a row's content has: the panel less its edge, padding and insets.
 #[cfg(test)]
-pub(crate) const PANEL_INNER_W: f32 = PANEL_W - PANEL_EDGE_W - 2.0 * (PANEL_PAD + ROW_INSET);
-const BANNER_H: f32 = 76.0;
-const CARD_H: f32 = 100.0;
+pub(crate) const PANEL_INNER_W: f32 = PANEL_W - RAIL_W - PANEL_EDGE_W - 2.0 * (PANEL_PAD + ROW_INSET);
+/// The card that offers to repair settings that do not work together.
+const CARD_H: f32 = 84.0;
+/// The line above the prompt bar: the pending restart, or where the other settings are.
+const NOTE_H: f32 = 36.0;
+/// Every row shows at once above the note and the repair card, on the shortest screen (1080 design px).
+const _: () = assert!(ROWS_TOP + crate::settings::MAX_ROWS as f32 * ROW_H + CARD_H + NOTE_H + PROMPT_H + 2.0 * GAP <= 1080.0);
 pub(crate) const GAP: f32 = 12.0;
 pub(crate) const WHITE: Rgba = Rgba::hex(0xFFFFFF);
 pub(crate) const VISIBLE: f32 = 0.002;
 /// The flattened blurb: a rule, the row's label and two lines of 15.
 const BLURB_H: f32 = 88.0;
 const SCROLLBAR_W: f32 = 3.0;
-pub const EXPORT_LABEL: &str = "Exporter le réglage";
-pub const BUNDLE_LABEL: &str = "Rapport de bug (Ctrl+F12)";
+pub const BUNDLE_LABEL: &str = "Signaler un problème";
+pub const BUNDLE_HELP: &str = "Crée un rapport sur ce PC (Ctrl+F12).";
 pub const EXIT_GAME_LABEL: &str = "Quitter le jeu";
-pub const EXIT_CONFIRM_LABEL: &str = "Quitter le jeu ? Entrée ou A pour confirmer";
+pub const EXIT_GAME_HELP: &str = "Ferme le jeu proprement.";
+pub const EXIT_CONFIRM_LABEL: &str = "Appuie encore une fois pour quitter.";
+/// Under the rows of every category.
+pub const LAUNCHER_NOTE: &str = "Les autres réglages sont dans le launcher.";
 pub const BACK_LABEL: &str = "Retour";
 pub const RESET_LABEL: &str = "Réinitialiser les touches";
-/// The restart banner's link word, the tail of `restart_banner_lines`.
-pub const RESTART_LATER: &str = "Redémarrer plus tard";
 pub const CAPTURE_HINT: [&str; 2] = [
     "Appuie sur une touche ou un bouton de souris.",
     "Échap annule, Suppr efface.",
@@ -108,10 +115,8 @@ pub(crate) const PROMPT_TYPE: TypeToken = TypeToken {
     line: 20.0,
     semibold: false,
 };
-/// The logo in the header.
+/// The logo at the top of the rail.
 const LOGO: f32 = 60.0;
-const PILL_PLATE: f32 = 0.9;
-const PILL_TINT: f32 = 0.063;
 /// The v2 glass box is gone; these names stay for the callers that size by them.
 pub const BOX_MARGIN: f32 = 0.0;
 pub const BOX_MIN_W: f32 = PANEL_W;
@@ -182,17 +187,14 @@ pub fn hint_text(settings: &Settings) -> Line<80> {
     l
 }
 
-/// The restart banner: its head line, and the tail that ends with the `RESTART_LATER` link.
-pub fn restart_banner_lines(n: u32) -> (Line<64>, &'static str) {
-    let head = if n == 1 {
-        Line::format(format_args!("1 réglage prend effet au redémarrage"))
-    } else {
-        Line::format(format_args!("{n} réglages prennent effet au redémarrage"))
-    };
-    (head, "Continuer à jouer ou Redémarrer plus tard")
+/// The line above the prompt bar while changes wait for the next start.
+pub fn restart_note(n: u32) -> Line<80> {
+    match n {
+        1 => Line::format(format_args!("1 changement au prochain démarrage du jeu.")),
+        n => Line::format(format_args!("{n} changements au prochain démarrage du jeu.")),
+    }
 }
 
-#[derive(Clone, Copy, Debug)]
 pub struct View {
     pub t: f64,
     pub reduce_motion: bool,
@@ -209,8 +211,6 @@ pub struct View {
     pub exit_confirm: bool,
     pub tab: Tab,
     pub tab_pos: f32,
-    pub mode: ViewMode,
-    pub mode_pos: f32,
     pub rows: Rows,
     pub hover: Option<usize>,
     pub focus_visible: bool,
@@ -221,10 +221,7 @@ pub struct View {
     pub truth: Truth,
     pub saved_presets: [Option<Line<32>>; crate::host::SAVED_PRESET_SLOTS],
     pub custom_labels: [Option<Line<32>>; SETTING_COUNT],
-    pub query: Line<32>,
-    pub searching: bool,
     pub pending: PendingSet,
-    pub banner: bool,
     pub hud_vis: f32,
     pub spark: [f32; SPARK_FRAMES],
     pub spark_n: usize,
@@ -244,10 +241,8 @@ pub struct View {
     pub ach_scroll_manual: bool,
     pub ach_toast: Option<AchievementNotice>,
     pub ach_toast_level: f32,
-    /// The first focus slot after the rows (the bindings footer, the restart banner's link).
-    pub footer_slot_base: usize,
-    /// The Overlay tab lists its three button rows after its settings.
-    pub overlay_buttons: bool,
+    /// The General category lists its two button rows after its settings.
+    pub general_buttons: bool,
     pub screen: Screen,
     pub bind_len: usize,
     pub bind_slot: u8,
@@ -278,14 +273,6 @@ impl View {
         } else {
             lane * self.sheet.clamp(0.0, 1.0)
         }
-    }
-
-    pub(crate) fn explained(&self) -> Option<SettingId> {
-        let rows = self.rows.as_slice();
-        if !self.sheet_open || self.screen != Screen::Settings {
-            return None;
-        }
-        self.hover.or(Some(self.focus)).and_then(|i| rows.get(i).copied())
     }
 
     /// Whether the focus ring is drawn on slot `i` of the open sheet.
@@ -357,8 +344,8 @@ pub fn overlay_full(
         // Toasts sit at the bottom centre of the panel while it is open, above its prompt bar.
         let panel_open = v.sheet_open && matches!(v.screen, Screen::Settings | Screen::Bindings) && sheet_w > VISIBLE;
         let (center, floor) = if panel_open {
-            // Above the prompt bar, and above the conflict card and the restart banner when they show.
-            (sheet_w * 0.5, settings_stack_top(v, p.full_h() - PROMPT_H) - 4.0)
+            // Above the prompt bar, the note and the repair card when it shows.
+            (sheet_w - (PANEL_W - RAIL_W) * 0.5, settings_stack_top(v, p.full_h() - PROMPT_H) - 4.0)
         } else {
             (fw * 0.5, p.full_h())
         };
@@ -414,88 +401,44 @@ fn sheet(
     p.hit(node::SHEET, Part::Row, panel);
     p.push_clip(panel);
 
-    let x = panel.x + PANEL_PAD + ROW_INSET;
+    let x = panel.x + RAIL_W + PANEL_PAD + ROW_INSET;
     let right = panel.right() - PANEL_EDGE_W - PANEL_PAD - ROW_INSET;
     let prompt_top = panel.bottom() - PROMPT_H;
 
+    rail(p, v, Rect::new(panel.x, panel.y, RAIL_W, prompt_top));
     header(p, v, panel, x, right);
     match v.screen {
         Screen::Bindings => bindings_screen(p, v, bindings, panel, x, right, prompt_top),
-        _ => {
-            tabs(p, v, panel, x, right);
-            if v.tab == Tab::Achievements {
-                achievements_tab(p, v, achievements, panel, x, right, prompt_top - GAP);
-            } else {
-                settings_tab(p, v, panel, x, right, prompt_top);
-            }
+        _ if v.tab == Tab::Achievements => {
+            let column = Rect::new(panel.x + RAIL_W, panel.y, panel.w - RAIL_W - PANEL_EDGE_W, panel.h);
+            achievements_tab(p, v, achievements, column, x, right, prompt_top - GAP);
         }
+        _ => settings_tab(p, v, x, right, prompt_top),
     }
 
     prompt_bar(p, v, Rect::new(panel.x, prompt_top, panel.w - PANEL_EDGE_W, PROMPT_H));
     p.pop_clip();
 }
 
-/// The top of the restart banner and the conflict card stack of a settings tab (the prompt bar's top when neither shows).
+/// The top of what stacks above the prompt bar on a settings category: the note, and the repair card when it shows.
 fn settings_stack_top(v: &View, prompt_top: f32) -> f32 {
     if v.screen != Screen::Settings || v.tab == Tab::Achievements {
         return prompt_top;
     }
-    let mut top = prompt_top;
-    if v.banner {
-        top -= GAP + BANNER_H;
-    }
-    if !v.truth.is_empty() {
-        top -= GAP + CARD_H;
-    }
-    top
+    let card = if v.truth.first_fix().is_some() { CARD_H + GAP } else { 0.0 };
+    prompt_top - NOTE_H - card
 }
 
-/// The rows of a settings tab, the blurb under them, then the conflict card and the restart banner.
-fn settings_tab(p: &mut Painter, v: &View, panel: Rect, x: f32, right: f32, prompt_top: f32) {
-    let mut stack_top = prompt_top - GAP;
-    let banner_y = stack_top - BANNER_H;
-    if v.banner {
-        stack_top = banner_y;
+/// The rows of a category, then the repair card and the note at the bottom.
+fn settings_tab(p: &mut Painter, v: &View, x: f32, right: f32, prompt_top: f32) {
+    rows(p, v, x, right);
+    let note_y = prompt_top - NOTE_H + 22.0;
+    if v.pending.is_empty() {
+        p.text(LAUNCHER_NOTE, x, note_y, ty::HINT, vd::TEXT_TERTIARY, false);
+    } else {
+        p.text(restart_note(v.pending.count()).as_str(), x, note_y, ty::HINT, vd::WARN, false);
     }
-    let card_y = stack_top - GAP - CARD_H;
-    if !v.truth.is_empty() {
-        stack_top = card_y;
-    }
-    let explained = v.explained();
-    let blurb_h = explained.map_or(BLURB_H, |id| {
-        BLURB_H + 20.0 * v.settings.blurb(id).len().saturating_sub(2) as f32
-    });
-    let blurb_y = stack_top - blurb_h;
-    stack_top = blurb_y;
-
-    let total_rows = v.rows.len() + if v.overlay_buttons { 3 } else { 0 };
-    let view_h = stack_top - 8.0 - ROWS_TOP;
-    let clip = Rect::new(panel.x, ROWS_TOP - 4.0, panel.w, stack_top - ROWS_TOP - 4.0);
-    p.push_clip(clip);
-    let scroll = row_scroll(v.focus_y, total_rows, view_h);
-    rows(p, v, x, right, scroll);
-    p.pop_clip();
-    scrollbar(p, panel, clip, total_rows as f32 * ROW_H - ROW_GAP, scroll);
-
-    let full = Rect::new(x - ROW_INSET, blurb_y, right - x + 2.0 * ROW_INSET, blurb_h);
-    match explained {
-        Some(id) => blurb(p, &v.settings, id, full),
-        None if v.overlay_buttons && v.focus >= v.rows.len() => {
-            let (label, lines): (&str, [&str; 2]) = match v.focus - v.rows.len() {
-                0 => (EXPORT_LABEL, ["Écrit les réglages actuels dans un fichier de préréglage.", "Il apparaît ensuite dans la liste des préréglages."]),
-                1 => (BUNDLE_LABEL, ["Capture l'image suivante, les journaux et les réglages.", "Tout reste sur ce PC, rien n'est envoyé automatiquement."]),
-                _ => (EXIT_GAME_LABEL, ["Ferme le jeu proprement.", "Une seconde pression confirme."]),
-            };
-            blurb_lines(p, label, &lines, full);
-        }
-        None => {}
-    }
-    if !v.truth.is_empty() {
-        conflict_card(p, v, Rect::new(x - ROW_INSET, card_y, right - x + 2.0 * ROW_INSET, CARD_H));
-    }
-    if v.banner {
-        restart_banner(p, v, Rect::new(x - ROW_INSET, banner_y, right - x + 2.0 * ROW_INSET, BANNER_H));
-    }
+    repair_card(p, v, Rect::new(x - ROW_INSET, settings_stack_top(v, prompt_top), right - x + 2.0 * ROW_INSET, CARD_H));
 }
 
 /// A 3 px scrollbar inside the panel's right edge while `content_h` overflows `clip`.
@@ -521,93 +464,127 @@ pub(crate) fn scrollbar(p: &mut Painter, panel: Rect, clip: Rect, content_h: f32
     );
 }
 
-/// How far the rows scroll up so the focused one shows whole in `view_h`; none while every row fits.
-pub fn row_scroll(focus_y: f32, rows: usize, view_h: f32) -> f32 {
-    let content = rows as f32 * ROW_H - ROW_GAP;
-    let max = (content - view_h).max(0.0);
-    (focus_y + ROW_H - ROW_GAP - view_h).clamp(0.0, max)
-}
-
+/// The category's title and its sentence, a hairline under them.
 fn header(p: &mut Painter, v: &View, panel: Rect, x: f32, right: f32) {
-    let top = panel.y;
-    p.logo(x, top + 14.0, LOGO);
-    let search = (v.screen == Screen::Settings && (v.searching || !v.query.as_str().is_empty()))
-        .then(|| Line::<48>::format(format_args!("Recherche : {}{}", v.query.as_str(), if v.searching { "_" } else { "" })));
-    let heading = match &search {
-        Some(line) => line.as_str(),
-        None if v.screen == Screen::Bindings => crate::settings::OPEN_BINDINGS_LABEL,
-        None => v.tab.label(),
-    };
-    let rate_left = rate_badge(p, v, right, top + 28.0);
-    let title_room = if v.screen == Screen::Bindings {
-        right - x
+    let (title, about) = if v.screen == Screen::Bindings {
+        (crate::settings::OPEN_BINDINGS_LABEL, "Choisis une action, puis appuie sur la touche voulue.")
     } else {
-        right - 2.0 * SEG_W - GAP - x
+        (v.tab.label(), v.tab.about())
     };
-    let _ = rate_left;
-    p.push_clip(Rect::new(x, top, title_room.max(0.0), HEADER_H));
-    p.text(heading, x, top + 102.0, ty::ROW, vd::TEXT_DIM, false);
-    p.pop_clip();
+    p.text(title, x, panel.y + 54.0, HEADING_TYPE, vd::TEXT, false);
+    p.text(about, x, panel.y + 84.0, HELP_TYPE, vd::TEXT_DIM, false);
+    p.rect(Rect::new(x, panel.y + HEADER_H - 1.0, right - x, 1.0), vd::EDGE, 0.0);
+}
 
-    if v.screen == Screen::Bindings {
-        return;
+pub(crate) const HEADING_TYPE: TypeToken = TypeToken {
+    size: 32.0,
+    line: 38.0,
+    semibold: true,
+};
+/// The line of help under a row's title.
+const HELP_TYPE: TypeToken = TypeToken {
+    size: 16.0,
+    line: 20.0,
+    semibold: false,
+};
+/// A category's name in the rail.
+pub(crate) const TAB_TYPE: TypeToken = TypeToken {
+    size: 18.0,
+    line: 22.0,
+    semibold: true,
+};
+const RAIL_TOP: f32 = 124.0;
+const RAIL_ITEM_H: f32 = 52.0;
+const RAIL_ICON: f32 = 22.0;
+
+/// The rail, the launcher's side bar in the game: the logo, the categories, the frame rate at the bottom.
+fn rail(p: &mut Painter, v: &View, r: Rect) {
+    p.rect(r, faded(vd::SURFACE_0, 0.55), 0.0);
+    p.rect(Rect::new(r.right() - 1.0, r.y, 1.0, r.h), vd::EDGE, 0.0);
+    p.logo(r.x + 24.0, r.y + 26.0, LOGO);
+    p.rect(Rect::new(r.x + 24.0, r.y + HEADER_H - 1.0, r.w - 48.0, 1.0), vd::EDGE, 0.0);
+
+    let tabs = Tab::shown(v.achievements_enabled);
+    let at = v.tab_pos.clamp(0.0, (tabs.len() - 1) as f32);
+    let mark = Rect::new(r.x, r.y + RAIL_TOP + at * RAIL_ITEM_H, r.w - 1.0, RAIL_ITEM_H - 4.0);
+    p.rect(mark, faded(vd::ACCENT, 0.13), 0.0);
+    p.rect(Rect::new(mark.x, mark.y, 4.0, mark.h), vd::ACCENT, 0.0);
+    for (i, &tab) in tabs.iter().enumerate() {
+        let slot = Rect::new(r.x, r.y + RAIL_TOP + i as f32 * RAIL_ITEM_H, r.w - 1.0, RAIL_ITEM_H - 4.0);
+        let active = tab == v.tab;
+        let cy = slot.y + slot.h * 0.5;
+        tab_icon(p, tab, slot.x + 24.0, cy - RAIL_ICON * 0.5, if active { vd::ACCENT } else { vd::TEXT_DIM });
+        p.text(tab.label(), slot.x + 60.0, cy + 6.0, TAB_TYPE, if active { vd::TEXT } else { vd::TEXT_DIM }, false);
+        p.hit(node::TAB_BASE + tab.index() as u32, Part::Tab, slot);
     }
-    let labels = ["Simple", "Avancé"];
-    let seg = Rect::new(right - SEG_W * 2.0, top + 66.0, SEG_W * 2.0, 36.0);
-    p.rect(seg, vd::SURFACE_1, vd::RADIUS_PILL);
-    p.border(seg, vd::EDGE, 1.0, vd::RADIUS_PILL, None);
-    let knob = Rect::new(
-        seg.x + 3.0 + SEG_W * v.mode_pos.clamp(0.0, 1.0),
-        seg.y + 3.0,
-        SEG_W - 6.0,
-        seg.h - 6.0,
-    );
-    p.rect(knob, vd::SURFACE_3, vd::RADIUS_PILL);
-    p.border(knob, vd::BORDER_STRONG, 1.0, vd::RADIUS_PILL, None);
-    for (i, label) in labels.iter().enumerate() {
-        let active = (i == 1) == (v.mode == ViewMode::Advanced);
-        let color = if active { vd::TEXT } else { vd::TEXT_DIM };
-        let cx = seg.x + SEG_W * (i as f32 + 0.5);
-        p.text_center(label, cx, seg.y + 23.0, ty::HINT, color);
-        let id = if i == 0 {
-            node::MODE_SIMPLE
-        } else {
-            node::MODE_ADVANCED
-        };
-        p.hit(
-            id,
-            Part::Button,
-            Rect::new(seg.x + SEG_W * i as f32, seg.y, SEG_W, seg.h),
-        );
+    rate(p, v, r.x + 24.0, r.bottom() - 24.0);
+}
+
+/// A category's icon in lines, in a 22 px box at `(x, y)`.
+fn tab_icon(p: &mut Painter, tab: Tab, x: f32, y: f32, c: Rgba) {
+    const W: f32 = 2.0;
+    let path = |p: &mut Painter, points: &[(f32, f32)]| {
+        for ab in points.windows(2) {
+            p.segment([x + ab[0].0, y + ab[0].1], [x + ab[1].0, y + ab[1].1], W, c);
+        }
+    };
+    let frame = |p: &mut Painter, l: f32, t: f32, w: f32, h: f32, radius: f32| {
+        p.border(Rect::new(x + l, y + t, w, h), c, W, radius, None);
+    };
+    match tab {
+        // A picture: a frame, a hill and the sun.
+        Tab::Image => {
+            frame(p, 1.0, 3.0, 20.0, 16.0, 3.0);
+            path(p, &[(3.5, 16.5), (9.0, 10.5), (12.5, 14.0), (15.0, 11.5), (19.0, 16.0)]);
+            p.rect(Rect::new(x + 14.0, y + 6.0, 3.5, 3.5), c, vd::RADIUS_PILL);
+        }
+        // A lightning bolt.
+        Tab::Fluidity => path(p, &[(13.0, 1.5), (4.0, 12.5), (10.5, 12.5), (9.0, 20.5), (18.0, 9.0), (11.5, 9.0), (13.0, 1.5)]),
+        // A four-pointed star.
+        Tab::Effects => path(
+            p,
+            &[(11.0, 1.5), (13.5, 8.5), (20.5, 11.0), (13.5, 13.5), (11.0, 20.5), (8.5, 13.5), (1.5, 11.0), (8.5, 8.5), (11.0, 1.5)],
+        ),
+        // A monitor on its foot.
+        Tab::Screen => {
+            frame(p, 1.0, 2.0, 20.0, 14.0, 3.0);
+            path(p, &[(11.0, 16.0), (11.0, 20.0)]);
+            path(p, &[(6.5, 20.0), (15.5, 20.0)]);
+        }
+        // A pad: its cross and a button.
+        Tab::Controls => {
+            frame(p, 1.0, 5.0, 20.0, 12.0, 6.0);
+            path(p, &[(5.0, 11.0), (9.5, 11.0)]);
+            path(p, &[(7.25, 8.75), (7.25, 13.25)]);
+            p.rect(Rect::new(x + 13.8, y + 9.2, 3.6, 3.6), c, vd::RADIUS_PILL);
+        }
+        // Three sliders.
+        Tab::General => {
+            for (line, knob) in [(4.5, 14.0), (11.0, 5.0), (17.5, 11.0)] {
+                path(p, &[(1.5, line), (20.5, line)]);
+                p.rect(Rect::new(x + knob, y + line - 3.0, 6.0, 6.0), c, vd::RADIUS_PILL);
+            }
+        }
+        // A medal.
+        Tab::Achievements => {
+            frame(p, 4.5, 1.0, 13.0, 13.0, vd::RADIUS_PILL);
+            path(p, &[(7.5, 13.0), (6.0, 20.5), (11.0, 17.5), (16.0, 20.5), (14.5, 13.0)]);
+        }
     }
 }
 
-/// One half of the Simple / Avancé segmented control.
-const SEG_W: f32 = 96.0;
-
-fn rate_badge(p: &mut Painter, v: &View, right: f32, baseline: f32) -> f32 {
-    let mut edge = right;
-    if let Some((label, color)) = v.fps_delta.and_then(delta_label) {
-        let w = p.measure(label.as_str(), ty::CAPTION, true) + 20.0;
-        let pill = Rect::new(right - w, baseline - 17.0, w, 24.0);
-        p.rect(pill, faded(vd::SURFACE_0, PILL_PLATE), vd::RADIUS_PILL);
-        p.rect(pill, faded(color, PILL_TINT), vd::RADIUS_PILL);
-        p.text(label.as_str(), pill.x + 10.0, baseline, ty::CAPTION, color, true);
-        edge = pill.x - 8.0;
-    }
-    let unit_w = p.measure("FPS", ty::CAPTION, false);
-    let unit_x = edge - unit_w;
-    p.text("FPS", unit_x, baseline, ty::CAPTION, vd::TEXT_DIM, false);
+/// The frame rate at the bottom of the rail, and what the last change did to it.
+fn rate(p: &mut Painter, v: &View, x: f32, baseline: f32) {
     let value: Line<16> = if v.stats.samples == 0 {
         Line::format(format_args!("--"))
     } else {
         Line::format(format_args!("{:.0}", v.stats.fps))
     };
-    let body = TypeToken {
-        semibold: true,
-        ..ty::BODY
-    };
-    p.text_right(value.as_str(), unit_x - 4.0, baseline, body, vd::TEXT, true)
+    let w = p.text(value.as_str(), x, baseline, ty::SECTION, vd::TEXT, true);
+    p.text("FPS", x + w + 6.0, baseline, ty::HINT, vd::TEXT_DIM, false);
+    if let Some((label, color)) = v.fps_delta.and_then(delta_label) {
+        p.text(label.as_str(), x, baseline - 32.0, ty::CAPTION, color, true);
+    }
 }
 
 /// The flattened blurb: a 1 px surface_3 rule, the label at 17 semibold, the lines at 15 text_dim.
@@ -620,85 +597,6 @@ pub(crate) fn blurb_lines(p: &mut Painter, label: &str, lines: &[&str], r: Rect)
         p.text(text, x, r.y + 54.0 + 20.0 * line as f32, ty::HINT, vd::TEXT_DIM, false);
     }
     p.pop_clip();
-}
-
-fn blurb(p: &mut Painter, settings: &Settings, id: SettingId, r: Rect) {
-    blurb_lines(p, id.spec().label, settings.blurb(id), r);
-}
-
-fn tabs(p: &mut Painter, v: &View, panel: Rect, x: f32, right: f32) {
-    let y = panel.y + HEADER_H;
-    let h = TABS_H;
-    let inner = right - x;
-    let tabs = Tab::shown(v.achievements_enabled);
-    let count = tabs.len();
-    let mut widths = [0.0f32; Tab::ALL.len()];
-    for (i, tab) in tabs.iter().enumerate() {
-        widths[i] = p.measure(tab.short_label(), TAB_TYPE, false) + TAB_PAD;
-    }
-    let total = widths.iter().sum::<f32>();
-    let extra = ((inner - total) / count as f32).max(0.0);
-    // When the labels do not fit, the bar scrolls so the active tab shows whole.
-    let bar_w = total.max(inner);
-    let mut xs = [0.0f32; Tab::ALL.len() + 1];
-    xs[0] = x;
-    for i in 0..count {
-        widths[i] += extra;
-        xs[i + 1] = xs[i] + widths[i];
-    }
-    let last = count - 1;
-    let pos = v.tab_pos.clamp(0.0, last as f32);
-    let (i0, frac) = (pos.floor() as usize, pos.fract());
-    let i1 = (i0 + 1).min(last);
-    let ix = lerp(xs[i0], xs[i1], frac);
-    let iw = lerp(widths[i0], widths[i1], frac);
-    let overflow = (bar_w - inner).max(0.0);
-    let scroll = if overflow > 0.0 {
-        ((ix + iw * 0.5 - x) - inner * 0.5).clamp(0.0, overflow)
-    } else {
-        0.0
-    };
-    p.push_clip(Rect::new(x - 4.0, y, inner + 8.0, h));
-    // Hairline under the whole bar, the accent underline under the active tab.
-    p.rect(Rect::new(x, y + h - 1.0, inner, 1.0), vd::EDGE, 0.0);
-    p.rect(
-        Rect::new(ix - scroll + 6.0, y + h - 3.0, iw - 12.0, 3.0),
-        vd::ACCENT,
-        1.5,
-    );
-    for (i, tab) in tabs.iter().enumerate() {
-        let color = if *tab == v.tab {
-            vd::TEXT
-        } else {
-            vd::TEXT_DIM
-        };
-        let slot = Rect::new(xs[i] - scroll, y, widths[i], h);
-        p.text_center(
-            tab.short_label(),
-            slot.x + slot.w * 0.5,
-            y + 34.0,
-            TAB_TYPE,
-            color,
-        );
-        p.hit(node::TAB_BASE + tab.index() as u32, Part::Tab, slot);
-    }
-    p.pop_clip();
-}
-
-/// Tab labels: body size, semibold, with this much room around each.
-pub(crate) const TAB_TYPE: TypeToken = TypeToken {
-    size: 16.0,
-    line: 20.0,
-    semibold: true,
-};
-const TAB_PAD: f32 = 8.0;
-
-fn when_color(w: When) -> Rgba {
-    match w {
-        When::Now => vd::STATUS_SUCCESS,
-        When::Reset => vd::STATUS_INFO,
-        When::Start => vd::STATUS_WARNING,
-    }
 }
 
 fn octagon(p: &mut Painter, x: f32, cy: f32, size: f32) {
@@ -736,180 +634,120 @@ fn focus_frame(p: &mut Painter, r: Rect) {
     p.border(r, vd::FOCUS_RING, 2.0, vd::RADIUS_S, None);
 }
 
-/// The focused row: filled accent, as VItals inverts its rows.
-pub(crate) fn focus_fill(p: &mut Painter, r: Rect) {
-    p.rect(r, vd::ACCENT, vd::RADIUS_XS);
-}
-
-/// The plate under a row: accent when focused, surface_2 when hovered, else a hairline below.
+/// The plate under a row: the launcher's selected look (a tinted plate and its blue bar) when
+/// focused, a lighter plate when hovered, else a hairline below.
 pub(crate) fn row_plate(p: &mut Painter, r: Rect, focused: bool, hovered: bool, rule: bool) {
     if focused {
-        focus_fill(p, r);
+        p.rect(r, vd::SURFACE_3, vd::RADIUS_XS);
+        p.rect(Rect::new(r.x, r.y, 4.0, r.h), vd::ACCENT, 0.0);
     } else if hovered {
         p.rect(r, vd::SURFACE_2, vd::RADIUS_XS);
     } else if rule {
-        p.rect(Rect::new(r.x + ROW_INSET, r.bottom() + 1.0, r.w - 2.0 * ROW_INSET, 1.0), vd::EDGE, 0.0);
+        p.rect(Rect::new(r.x + ROW_INSET, r.bottom() + ROW_GAP * 0.5, r.w - 2.0 * ROW_INSET, 1.0), vd::EDGE, 0.0);
     }
 }
 
-/// The rectangle of row `i` in a 54 px list starting at `top`.
-pub(crate) fn row_rect(x: f32, right: f32, top: f32, i: usize, scroll: f32) -> Rect {
-    Rect::new(x - ROW_INSET, top + i as f32 * ROW_H - scroll, right - x + 2.0 * ROW_INSET, ROW_H - ROW_GAP)
+/// The rectangle of line `i` of the bindings screen's list.
+fn bind_row_rect(x: f32, right: f32, top: f32, i: usize, scroll: f32) -> Rect {
+    Rect::new(x - ROW_INSET, top + i as f32 * BIND_ROW_H - scroll, right - x + 2.0 * ROW_INSET, BIND_ROW_H - ROW_GAP)
 }
 
-fn rows(p: &mut Painter, v: &View, x: f32, right: f32, scroll: f32) {
+/// What stands in place of a row's help while something is special about it.
+fn row_status(v: &View, id: SettingId) -> Option<(Rgba, &'static str)> {
+    if v.locked.contains(id) {
+        return Some((vd::WARN, v.lock_reasons[id.index()].unwrap_or(crate::host::LockReason::Launch).label()));
+    }
+    if let Some(reason) = row_disabled_reason(&v.settings, id) {
+        return Some((vd::WARN, reason));
+    }
+    match v.truth.about(id) {
+        Some(Status::Blocked { .. }) => return Some((vd::BAD, "Ne marche pas avec les autres réglages.")),
+        Some(_) => return Some((vd::WARN, "Ajusté pour ce PC.")),
+        None => {}
+    }
+    if v.pending.contains(id) {
+        return Some((vd::WARN, "Au prochain démarrage du jeu."));
+    }
+    if let Some(reason) = v.held[id.index()] {
+        return Some((vd::WARN, reason));
+    }
+    v.clamped.contains(id).then_some((vd::WARN, "Limité par ce PC."))
+}
+
+/// The title and the line under it, on the left of a row.
+fn row_text(p: &mut Painter, row: Rect, title: &str, (color, line): (Rgba, &str), ink: Rgba) {
+    let x = row.x + ROW_INSET;
+    p.text(title, x, row.y + 32.0, ty::ROW, ink, false);
+    p.text(line, x, row.y + 57.0, HELP_TYPE, color, false);
+}
+
+fn rows(p: &mut Painter, v: &View, x: f32, right: f32) {
     let n = v.rows.len();
-    let extra = if v.overlay_buttons { 3 } else { 0 };
-    let total = n + extra;
-    let ring = v.sheet_open && v.focus_visible && v.focus < total;
+    let total = n + if v.general_buttons { 2 } else { 0 };
+    let marked = |i: usize| v.focused_slot(i) || (v.sheet_open && v.hover == Some(i));
     for i in 0..total {
-        let row = row_rect(x, right, ROWS_TOP, i, scroll);
-        if row.bottom() < ROWS_TOP - 4.0 {
-            continue;
-        }
-        let focused = ring && i == v.focus;
-        let hovered = v.sheet_open && v.hover == Some(i);
-        let next_plain = i + 1 < total && !(ring && i + 1 == v.focus) && v.hover != Some(i + 1);
-        row_plate(p, row, focused, hovered, next_plain);
-        let ink = if focused { WHITE } else { vd::TEXT };
-        let dim = if focused { WHITE } else { vd::TEXT_DIM };
+        let row = Rect::new(x - ROW_INSET, ROWS_TOP + i as f32 * ROW_H, right - x + 2.0 * ROW_INSET, ROW_H - ROW_GAP);
+        let focused = v.focused_slot(i);
+        row_plate(p, row, focused, marked(i), i + 1 < total && !marked(i + 1));
         let cy = row.y + row.h * 0.5;
-        let lx = row.x + ROW_INSET;
         let vr = row.right() - ROW_INSET;
         if i >= n {
-            // The Overlay tab's button rows.
-            let (label, node_id) = match i - n {
-                0 => (EXPORT_LABEL, node::EXPORT),
-                1 => (BUNDLE_LABEL, node::BUG_BUNDLE),
-                _ => (EXIT_GAME_LABEL, node::EXIT_GAME),
+            let (label, help, node_id) = if i == n {
+                (BUNDLE_LABEL, BUNDLE_HELP, node::BUG_BUNDLE)
+            } else {
+                (EXIT_GAME_LABEL, EXIT_GAME_HELP, node::EXIT_GAME)
             };
-            let confirm = node_id == node::EXIT_GAME && v.exit_confirm;
-            p.text(label, lx, cy + 7.0, ty::ROW, if confirm && !focused { vd::WARN } else { ink }, false);
-            if confirm {
-                p.text_right("Entrée pour confirmer", vr - 22.0, cy + 6.0, ty::BODY, dim, false);
-            }
-            p.text_right("›", vr, cy + 8.0, ty::SECTION, dim, false);
+            let line = if node_id == node::EXIT_GAME && v.exit_confirm {
+                (vd::WARN, EXIT_CONFIRM_LABEL)
+            } else {
+                (vd::TEXT_DIM, help)
+            };
+            row_text(p, row, label, line, vd::TEXT);
+            p.text_right("›", vr, cy + 8.0, ty::SECTION, vd::TEXT_DIM, false);
             p.hit(node_id, Part::Button, row);
             continue;
         }
         let id = v.rows.as_slice()[i];
         let spec = id.spec();
-        let button = spec.control == Control::Button;
         let flash = v.flash[id.index()];
-        if flash > 0.01 && !focused {
-            p.border(
-                row,
-                faded(vd::ACCENT, 0.95 * flash),
-                2.0,
-                vd::RADIUS_XS,
-                Some((faded(vd::ACCENT, 0.3 * flash), 10.0)),
-            );
+        if flash > 0.01 {
+            p.border(row, faded(vd::ACCENT, 0.95 * flash), 2.0, vd::RADIUS_XS, Some((faded(vd::ACCENT, 0.3 * flash), 10.0)));
         }
-        let mut lw = p.text(spec.label, lx, cy + 7.0, ty::ROW, ink, false);
-        if spec.advanced {
-            lw += 8.0 + caption_pill(p, "AV", lx + lw + 8.0, cy, focused);
-        }
-        if v.truth.involves(id) {
-            octagon(p, lx + lw + 10.0, cy, 18.0);
-            lw += 28.0;
-        }
-        let locked = v.locked.contains(id);
-        let clamped = v.clamped.contains(id);
-        let disabled_reason = row_disabled_reason(&v.settings, id);
-        let when = v.effective[id.index()];
+        let off = v.locked.contains(id) || row_disabled_reason(&v.settings, id).is_some();
+        let ink = if off { vd::TEXT_TERTIARY } else { vd::TEXT };
+        let help = id.panel_row().map_or("", |r| r.help);
+        row_text(p, row, spec.label, row_status(v, id).unwrap_or((vd::TEXT_DIM, help)), ink);
         let node_id = node::ROW_BASE + id.index() as u32;
-        if button {
-            // The label hit keeps the row focusable like any other; the button hit on top opens it.
-            p.hit(node_id, Part::Label, row);
-            p.hit(node_id, Part::Button, row);
-            p.text_right("›", vr, cy + 8.0, ty::SECTION, dim, false);
-            continue;
-        }
-        // A short caption after the label says what is special about the row, when anything is.
-        let badge: Option<(Rgba, &str)> = if locked {
-            Some((vd::TEXT_TERTIARY, v.lock_reasons[id.index()].unwrap_or(crate::host::LockReason::Launch).label()))
-        } else if let Some(reason) = disabled_reason {
-            Some((vd::TEXT_TERTIARY, reason))
-        } else if let Some(reason) = v.held[id.index()] {
-            Some((vd::WARN, reason))
-        } else if clamped {
-            Some((vd::WARN, "(limité)"))
-        } else if when == When::Start {
-            if v.pending.contains(id) {
-                Some((vd::WARN, "Redémarrage requis"))
-            } else {
-                Some((vd::TEXT_DIM, "Redémarrage"))
-            }
-        } else if id == SettingId::FrameGen && v.status.fg_name == "Streamline" {
-            Some((when_color(when), "En direct · Streamline"))
-        } else if id == SettingId::FrameGen && v.status.fg_name == "NGX" {
-            Some((when_color(when), "En direct · NGX"))
-        } else if when == When::Reset {
-            Some((when_color(when), when.badge()))
-        } else {
-            None
-        };
-        let value_ink = if locked || disabled_reason.is_some() {
-            if focused { faded(WHITE, 0.7) } else { vd::TEXT_TERTIARY }
-        } else {
-            ink
-        };
         p.hit(node_id, Part::Label, row);
-        let control_left = match spec.control {
-            _ if locked || disabled_reason.is_some() => {
-                p.text_right(value_label(v, id), vr, cy + 6.0, ty::BODY, value_ink, false)
+        match spec.control {
+            // The label hit keeps the row focusable like any other; the button hit on top opens it.
+            Control::Button => {
+                p.hit(node_id, Part::Button, row);
+                p.text_right("›", vr, cy + 8.0, ty::SECTION, vd::TEXT_DIM, false);
+            }
+            _ if off => {
+                p.text_right(value_label(v, id), vr, cy + 6.0, ty::BODY, ink, false);
             }
             Control::Toggle => {
-                let track = toggle(p, vr, cy, v.settings.is_on(id), focused);
+                let track = toggle(p, vr, cy, v.settings.is_on(id));
                 p.hit(node_id, Part::Toggle, arrow_target(track, row));
-                track.x
             }
             Control::Choice => {
-                let (left, right_arrow) = stepper(p, vr, cy, value_label(v, id), value_ink, dim);
+                let (left, right_arrow) = stepper(p, vr, cy, value_label(v, id));
                 p.hit(node_id, Part::StepLeft, arrow_target(left, row));
                 p.hit(node_id, Part::StepRight, arrow_target(right_arrow, row));
-                left.x
             }
             Control::Slider => {
                 let steps = spec.options.len().saturating_sub(1).max(1) as f32;
                 let f = v.settings.get(id) as f32 / steps;
-                let d = spec.default as f32 / steps;
-                let (track, knob_x) = slider(p, vr, cy, value_label(v, id), f, Some(d), value_ink, focused);
+                let (track, knob_x) = slider(p, vr, cy, value_label(v, id), f);
                 let left = track.x - ARROW_PAD;
                 let end = track.right() + ARROW_PAD;
                 p.hit(node_id, Part::StepLeft, Rect::new(left, row.y, knob_x - left, row.h));
                 p.hit(node_id, Part::StepRight, Rect::new(knob_x, row.y, end - knob_x, row.h));
-                track.x
-            }
-            Control::Button => vr,
-        };
-        if let Some((color, text)) = badge {
-            let color = if focused { faded(WHITE, 0.8) } else { color };
-            let bx = lx + lw + 12.0;
-            let room = control_left - 12.0 - bx;
-            if room > 40.0 {
-                p.push_clip(Rect::new(bx, row.y, room, row.h));
-                p.rect(Rect::new(bx, cy - 3.0, 6.0, 6.0), color, vd::RADIUS_PILL);
-                let bw = p.text(text, bx + 12.0, cy + 5.0, ty::CAPTION, color, false);
-                if id == SettingId::RawBvhQuality
-                    && let Some(running) = v.running_bvh
-                {
-                    p.text(running, bx + 20.0 + bw, cy + 5.0, ty::CAPTION, dim, false);
-                }
-                p.pop_clip();
             }
         }
     }
-}
-
-/// A small outlined caption pill ("AV" for advanced rows); returns its width.
-fn caption_pill(p: &mut Painter, label: &str, x: f32, cy: f32, on_accent: bool) -> f32 {
-    let w = p.measure(label, ty::KEYCAP, false) + 12.0;
-    let r = Rect::new(x, cy - 9.0, w, 18.0);
-    let ink = if on_accent { faded(WHITE, 0.85) } else { vd::TEXT_DIM };
-    p.border(r, if on_accent { faded(WHITE, 0.5) } else { vd::BORDER_STRONG }, 1.0, vd::RADIUS_XS, None);
-    p.text_center(label, x + w * 0.5, cy + 4.0, ty::KEYCAP, ink);
-    w
 }
 
 pub(crate) const ARROW_PAD: f32 = 6.0;
@@ -923,21 +761,16 @@ pub(crate) fn arrow_target(painted: Rect, row: Rect) -> Rect {
     )
 }
 
-/// A 44 x 24 toggle pill, right-aligned at `right`; returns its track.
-pub(crate) fn toggle(p: &mut Painter, right: f32, cy: f32, on: bool, on_accent: bool) -> Rect {
-    let track = Rect::new(right - 44.0, cy - 12.0, 44.0, 24.0);
-    let (fill, knob) = match (on, on_accent) {
-        (true, false) => (vd::ACCENT, WHITE),
-        (true, true) => (WHITE, vd::ACCENT),
-        (false, false) => (vd::SURFACE_3, vd::TEXT_DIM),
-        (false, true) => (faded(WHITE, 0.25), WHITE),
-    };
+/// The slide switch, right-aligned at `right`; returns its track.
+pub(crate) fn toggle(p: &mut Painter, right: f32, cy: f32, on: bool) -> Rect {
+    let track = Rect::new(right - 52.0, cy - 14.0, 52.0, 28.0);
+    let (fill, knob) = if on { (vd::ACCENT, WHITE) } else { (vd::SURFACE_0, vd::TEXT_DIM) };
     p.rect(track, fill, vd::RADIUS_PILL);
-    if !on && !on_accent {
-        p.border(track, vd::BORDER_STRONG, 1.0, vd::RADIUS_PILL, None);
+    if !on {
+        p.border(track, vd::BORDER_CONTROL, 1.0, vd::RADIUS_PILL, None);
     }
-    let kx = if on { track.right() - 21.0 } else { track.x + 3.0 };
-    p.rect(Rect::new(kx, cy - 9.0, 18.0, 18.0), knob, vd::RADIUS_PILL);
+    let kx = if on { track.right() - 24.0 } else { track.x + 4.0 };
+    p.rect(Rect::new(kx, cy - 10.0, 20.0, 20.0), knob, vd::RADIUS_PILL);
     track
 }
 
@@ -949,49 +782,40 @@ pub(crate) fn value_label(v: &View, id: SettingId) -> &str {
     }
 }
 
-/// `‹ valeur ›`, right-aligned at `right`; returns the two arrow rectangles.
-pub(crate) fn stepper(p: &mut Painter, right: f32, cy: f32, value: &str, color: Rgba, arrows: Rgba) -> (Rect, Rect) {
+/// The width of a choice's box, the same on every row so the arrows line up.
+const STEPPER_W: f32 = 244.0;
+const STEPPER_ARROW_W: f32 = 32.0;
+
+/// `‹ valeur ›` in one box, right-aligned at `right`; returns the two arrow rectangles.
+pub(crate) fn stepper(p: &mut Painter, right: f32, cy: f32, value: &str) -> (Rect, Rect) {
     let shown: Line<32> = Line::format(format_args!("{value}")).fr();
-    let aw = p.measure("›", ty::ROW, false);
-    p.text_right("›", right, cy + 7.0, ty::ROW, arrows, false);
-    let right_arrow = Rect::new(right - aw, cy - 10.0, aw, 20.0);
-    let x = p.text_right(shown.as_str(), right - aw - 10.0, cy + 6.0, ty::BODY, color, false);
-    p.text_right("‹", x - 10.0, cy + 7.0, ty::ROW, arrows, false);
-    let left_arrow = Rect::new(x - 10.0 - aw, cy - 10.0, aw, 20.0);
+    let r = Rect::new(right - STEPPER_W, cy - 19.0, STEPPER_W, 38.0);
+    p.rect(r, vd::SURFACE_0, vd::RADIUS_XS);
+    p.border(r, vd::BORDER_STRONG, 1.0, vd::RADIUS_XS, None);
+    let left_arrow = Rect::new(r.x, r.y, STEPPER_ARROW_W, r.h);
+    let right_arrow = Rect::new(r.right() - STEPPER_ARROW_W, r.y, STEPPER_ARROW_W, r.h);
+    for (arrow, mark) in [(left_arrow, "‹"), (right_arrow, "›")] {
+        p.text_center(mark, arrow.x + arrow.w * 0.5, cy + 7.0, ty::SECTION, vd::ACCENT);
+    }
+    p.push_clip(Rect::new(left_arrow.right(), r.y, r.w - 2.0 * STEPPER_ARROW_W, r.h));
+    p.text_center(shown.as_str(), r.x + r.w * 0.5, cy + 6.0, ty::LABEL, vd::TEXT);
+    p.pop_clip();
     (left_arrow, right_arrow)
 }
 
-/// A slider: its value text right-aligned, a 120 px track with the knob at `f` (0..1) left of it.
-pub(crate) fn slider(
-    p: &mut Painter,
-    right: f32,
-    cy: f32,
-    label: &str,
-    f: f32,
-    default: Option<f32>,
-    color: Rgba,
-    on_accent: bool,
-) -> (Rect, f32) {
+/// A slider: its value right-aligned, the track with the knob at `f` (0..1) left of it.
+pub(crate) fn slider(p: &mut Painter, right: f32, cy: f32, label: &str, f: f32) -> (Rect, f32) {
     let shown: Line<32> = Line::format(format_args!("{label}")).fr();
-    let tw = p.measure(shown.as_str(), ty::BODY, true);
-    let value_x = right - tw.max(64.0);
-    p.text(shown.as_str(), value_x, cy + 6.0, ty::BODY, color, true);
-    let w = 120.0;
-    let x = value_x - 16.0 - w;
+    p.text_right(shown.as_str(), right, cy + 6.0, ty::LABEL, vd::TEXT, true);
+    let w = 140.0;
+    let x = right - STEPPER_W;
     let f = f.clamp(0.0, 1.0);
-    let track = Rect::new(x, cy - 2.0, w, 4.0);
-    let (rail, fill, knob, tick) = if on_accent {
-        (faded(WHITE, 0.3), WHITE, WHITE, faded(WHITE, 0.6))
-    } else {
-        (vd::SURFACE_3, vd::ACCENT, vd::TEXT, vd::TEXT_FAINT)
-    };
-    p.rect(track, rail, vd::RADIUS_PILL);
-    p.rect(Rect::new(x, cy - 2.0, w * f, 4.0), fill, vd::RADIUS_PILL);
-    if let Some(d) = default {
-        p.rect(Rect::new(x + w * d.clamp(0.0, 1.0) - 1.0, cy - 7.0, 2.0, 14.0), tick, 1.0);
-    }
+    let track = Rect::new(x, cy - 3.0, w, 6.0);
+    p.rect(track, vd::SURFACE_0, vd::RADIUS_PILL);
+    p.border(track, vd::BORDER_STRONG, 1.0, vd::RADIUS_PILL, None);
+    p.rect(Rect::new(x, cy - 3.0, w * f, 6.0), vd::ACCENT, vd::RADIUS_PILL);
     let kx = x + w * f;
-    p.rect(Rect::new(kx - 7.0, cy - 7.0, 14.0, 14.0), knob, vd::RADIUS_PILL);
+    p.rect(Rect::new(kx - 9.0, cy - 9.0, 18.0, 18.0), vd::TEXT, vd::RADIUS_PILL);
     (track, kx)
 }
 
@@ -1007,7 +831,7 @@ pub fn bind_row_top(rows: &[Option<BindingRow>], i: usize) -> f32 {
         if rows.get(i).is_some_and(|r| r.as_ref().is_some_and(|r| core::ptr::eq(r, row))) {
             return y;
         }
-        y += ROW_H;
+        y += BIND_ROW_H;
     }
     y
 }
@@ -1015,14 +839,14 @@ pub fn bind_row_top(rows: &[Option<BindingRow>], i: usize) -> f32 {
 /// The height of the sensitivity block, the key rows and their group headers (the footer is pinned).
 pub fn bind_content_h(rows: &[Option<BindingRow>]) -> f32 {
     let n = rows.iter().take_while(|r| r.is_some()).count();
-    let body = if n == 0 { 0.0 } else { bind_row_top(rows, n - 1) + ROW_H };
+    let body = if n == 0 { 0.0 } else { bind_row_top(rows, n - 1) + BIND_ROW_H };
     BIND_SENS_BLOCK_H + body
 }
 
 /// How far the bindings list scrolls so the focused element (at `focus_y` from the content's top) shows whole.
 pub fn bind_scroll(focus_y: f32, content_h: f32, view_h: f32) -> f32 {
     let max = (content_h - view_h).max(0.0);
-    (focus_y + ROW_H + BIND_HEADER_H - view_h).clamp(0.0, max)
+    (focus_y + BIND_ROW_H + BIND_HEADER_H - view_h).clamp(0.0, max)
 }
 
 fn bindings_screen(
@@ -1041,9 +865,9 @@ fn bindings_screen(
     let blurb_h = BLURB_H;
     let blurb_y = prompt_top - GAP - blurb_h;
     // The footer row (Retour | Réinitialiser) is pinned above the blurb.
-    let footer_top = blurb_y - GAP - ROW_H;
-    let view_h = footer_top - GAP - BIND_TOP;
-    let clip = Rect::new(panel.x, BIND_TOP - 4.0, panel.w, view_h + 4.0);
+    let footer_top = blurb_y - GAP - BIND_ROW_H;
+    let view_h = footer_top - GAP - ROWS_TOP;
+    let clip = Rect::new(panel.x, ROWS_TOP - 4.0, panel.w, view_h + 4.0);
     let content_h = bind_content_h(rows);
     let scroll = bind_scroll(v.focus_y, content_h, view_h);
     let capture = v.capture.filter(|&(row, _)| row < n);
@@ -1052,7 +876,7 @@ fn bindings_screen(
     p.push_clip(clip);
     // The two sensitivity sliders.
     for (k, which) in Sensitivity::ALL.iter().enumerate() {
-        let rect = row_rect(x, right, BIND_TOP, k, scroll);
+        let rect = bind_row_rect(x, right, ROWS_TOP, k, scroll);
         let focused = v.focused_slot(k);
         let hovered = v.sheet_open && v.hover == Some(k);
         row_plate(p, rect, focused, hovered, k + 1 < BIND_SENS_ROWS && !v.focused_slot(k + 1) && v.hover != Some(k + 1));
@@ -1066,18 +890,18 @@ fn bindings_screen(
                 let (lo, hi) = which.range();
                 let f = (value - lo) / (hi - lo);
                 let text: Line<16> = Line::format(format_args!("{value:.2}"));
-                let (track, knob_x) = slider(p, rect.right() - ROW_INSET, cy, text.as_str(), f, None, ink, focused);
+                let (track, knob_x) = slider(p, rect.right() - ROW_INSET, cy, text.as_str(), f);
                 let left = track.x - ARROW_PAD;
                 let end = track.right() + ARROW_PAD;
                 p.hit(node_id, Part::StepLeft, Rect::new(left, rect.y, knob_x - left, rect.h));
                 p.hit(node_id, Part::StepRight, Rect::new(knob_x, rect.y, end - knob_x, rect.h));
             }
             None => {
-                p.text_right("Indisponible", rect.right() - ROW_INSET, cy + 6.0, ty::BODY, if focused { faded(WHITE, 0.7) } else { vd::TEXT_TERTIARY }, false);
+                p.text_right("Indisponible", rect.right() - ROW_INSET, cy + 6.0, ty::BODY, vd::TEXT_TERTIARY, false);
             }
         }
     }
-    let keys_top = BIND_TOP + BIND_SENS_BLOCK_H;
+    let keys_top = ROWS_TOP + BIND_SENS_BLOCK_H;
     let mut prev: Option<BindGroup> = None;
     for (i, row) in rows.iter().enumerate() {
         let Some(row) = row else { break };
@@ -1090,10 +914,10 @@ fn bindings_screen(
                 p.text(row.group.label(), x, hy + 36.0, ty::SECTION, vd::TEXT, false);
             }
         }
-        if top + ROW_H < clip.y || top > clip.bottom() {
+        if top + BIND_ROW_H < clip.y || top > clip.bottom() {
             continue;
         }
-        let rect = Rect::new(x - ROW_INSET, top, inner + 2.0 * ROW_INSET, ROW_H - 2.0);
+        let rect = Rect::new(x - ROW_INSET, top, inner + 2.0 * ROW_INSET, BIND_ROW_H - 2.0);
         let focused = v.focused_slot(slot);
         let hovered = v.sheet_open && v.hover == Some(slot);
         let next_header = rows.get(i + 1).and_then(|r| r.as_ref()).is_some_and(|r| r.group != row.group);
@@ -1119,17 +943,13 @@ fn bindings_screen(
             let shown = if capturing { "…" } else { text };
             let w = (p.measure(shown, ty::KEYCAP, false) + 20.0).max(56.0);
             let r = Rect::new(edge - w, cy - 13.0, w, 26.0);
-            let plate = if focused { faded(WHITE, 0.18) } else { vd::SURFACE_3 };
-            p.rect(r, plate, vd::RADIUS_XS);
-            if capturing {
-                p.rect(r, if focused { faded(WHITE, 0.35) } else { vd::FOCUS_FILL }, vd::RADIUS_XS);
-            }
+            p.rect(r, if capturing { vd::ACCENT } else { vd::SURFACE_0 }, vd::RADIUS_XS);
             if capturing || focus_slot {
-                p.border(r, if focused { WHITE } else { vd::ACCENT }, 2.0, vd::RADIUS_XS, None);
+                p.border(r, vd::ACCENT, 2.0, vd::RADIUS_XS, None);
             } else {
-                p.border(r, if focused { faded(WHITE, 0.4) } else { vd::EDGE }, 1.0, vd::RADIUS_XS, None);
+                p.border(r, vd::BORDER_STRONG, 1.0, vd::RADIUS_XS, None);
             }
-            let key_ink = if focused || capturing {
+            let key_ink = if capturing {
                 WHITE
             } else if text == "—" {
                 if unbound { vd::BAD } else { vd::TEXT_DIM }
@@ -1153,10 +973,10 @@ fn bindings_screen(
     let half = (full_w - GAP) * 0.5;
     for (k, (label, node_id)) in [(BACK_LABEL, node::BIND_BACK), (RESET_LABEL, node::BIND_RESET)].into_iter().enumerate() {
         let slot = back_slot + k;
-        let rect = Rect::new(x - ROW_INSET + k as f32 * (half + GAP), footer_top, half, ROW_H - ROW_GAP);
+        let rect = Rect::new(x - ROW_INSET + k as f32 * (half + GAP), footer_top, half, BIND_ROW_H - ROW_GAP);
         let focused = v.focused_slot(slot);
         if focused {
-            focus_fill(p, rect);
+            row_plate(p, rect, true, false, false);
         } else {
             p.rect(rect, vd::SURFACE_1, vd::RADIUS_XS);
             p.border(rect, vd::EDGE, 1.0, vd::RADIUS_XS, None);
@@ -1187,7 +1007,7 @@ fn bindings_screen(
             blurb_lines(p, Sensitivity::ALL[slot].label(), &lines, card);
         }
         (None, Some(slot)) if slot == back_slot => {
-            blurb_lines(p, BACK_LABEL, &["Revient à l'onglet Commandes."], card);
+            blurb_lines(p, BACK_LABEL, &["Revient à la catégorie Commandes."], card);
         }
         (None, Some(slot)) if slot == back_slot + 1 => {
             blurb_lines(p, RESET_LABEL, &["Remet toutes les touches du préréglage en place.", "Les touches personnalisées sont perdues."], card);
@@ -1208,116 +1028,25 @@ fn bindings_screen(
     }
 }
 
-fn conflict_card(p: &mut Painter, v: &View, r: Rect) {
-    let Some((feature, status)) = v.truth.first() else {
+/// One sentence on the settings that do not work together, and the button that repairs them.
+fn repair_card(p: &mut Painter, v: &View, r: Rect) {
+    let Some(feature) = v.truth.fixable() else {
         return;
     };
-    let blocked = matches!(status, Status::Blocked { .. });
-    let (tone, text_tone, verb) = if blocked {
-        (vd::STATUS_DANGER, vd::STATUS_DANGER_TEXT, "bloqué")
-    } else {
-        (vd::STATUS_WARNING, vd::STATUS_WARNING, "ajusté")
-    };
-    p.rect(r, faded(vd::SURFACE_VOID, 0.55), vd::RADIUS_M);
-    p.rect(r, faded(tone, 0.10), vd::RADIUS_M);
-    p.border(r, faded(tone, 0.55), 1.0, vd::RADIUS_M, None);
-    octagon(p, r.x + 18.0, r.y + 30.0, 24.0);
-    let more = v.truth.count().saturating_sub(1);
-    let title: Line<80> = if more > 0 {
-        Line::format(format_args!("{} {verb} · +{more} de plus", feature.title()))
-    } else {
-        Line::format(format_args!("{} {verb}", feature.title()))
-    };
-    p.text(
-        title.as_str(),
-        r.x + 54.0,
-        r.y + 36.0,
-        ty::LABEL,
-        text_tone,
-        false,
-    );
-    let why_x = r.x + 54.0;
-    let ww = p.text(
-        "Pourquoi ?",
-        why_x,
-        r.y + 72.0,
-        ty::LABEL,
-        vd::TEXT_PRIMARY,
-        false,
-    );
-    p.push_clip(Rect::new(why_x + ww + 8.0, r.y, r.right() - why_x - ww - 16.0, r.h));
-    p.text(
-        status.reason(),
-        why_x + ww + 8.0,
-        r.y + 72.0,
-        ty::CAPTION,
-        vd::TEXT_SECONDARY,
-        false,
-    );
-    p.pop_clip();
-    if v.truth.first_fix().is_none() {
-        return;
-    }
+    p.rect(r, vd::SURFACE_1, vd::RADIUS_XS);
+    p.border(r, faded(vd::BAD, 0.55), 1.0, vd::RADIUS_XS, None);
+    octagon(p, r.x + ROW_INSET, r.y + r.h * 0.5, 26.0);
+    let x = r.x + ROW_INSET + 42.0;
+    p.text(feature.title(), x, r.y + 35.0, ty::LABEL, vd::TEXT, false);
+    p.text(feature.advice(), x, r.y + 60.0, HELP_TYPE, vd::TEXT_DIM, false);
 
     let label = "Corriger";
     let lw = p.measure(label, ty::LABEL, false);
-    let pill = Rect::new(r.right() - 16.0 - lw - 32.0, r.y + 12.0, lw + 32.0, 36.0);
-    p.border(
-        pill,
-        faded(vd::ACCENT_CYAN, 0.0),
-        1.0,
-        vd::RADIUS_PILL,
-        Some((faded(vd::ACCENT_CYAN, 0.45), 10.0)),
-    );
-    p.rect(pill, vd::ACCENT_CYAN, vd::RADIUS_PILL);
-    p.text(
-        label,
-        pill.x + 16.0,
-        pill.y + 24.0,
-        ty::LABEL,
-        vd::ON_ACCENT,
-        false,
-    );
-    let gw = glyph_width(p, v.device, Cue::Fix);
-    let gx = pill.x - 10.0 - gw;
-    glyph(p, v.device, Cue::Fix, Screen::Settings, gx, pill.y + 18.0);
-    p.hit(
-        node::FIX,
-        Part::Button,
-        Rect::new(
-            gx - 4.0,
-            pill.y - 4.0,
-            pill.right() - gx + 8.0,
-            pill.h + 8.0,
-        ),
-    );
-}
-
-fn restart_banner(p: &mut Painter, v: &View, r: Rect) {
-    p.rect(r, faded(vd::SURFACE_VOID, 0.62), vd::RADIUS_M);
-    p.rect(r, faded(vd::STATUS_WARNING, 0.09), vd::RADIUS_M);
-    p.border(r, faded(vd::STATUS_WARNING, 0.55), 1.0, vd::RADIUS_M, None);
-    p.restart_icon(r.x + 30.0, r.y + 30.0, 11.0, vd::STATUS_WARNING);
-    let (head, tail) = restart_banner_lines(v.pending.count());
-    let x = r.x + 56.0;
-    p.text(
-        head.as_str(),
-        x,
-        r.y + 32.0,
-        ty::LABEL,
-        vd::TEXT_PRIMARY,
-        false,
-    );
-    let (lead, link) = tail.split_at(tail.len() - RESTART_LATER.len());
-    let lw = p.text(lead, x, r.y + 58.0, ty::CAPTION, vd::TEXT_SECONDARY, false);
-    let lx = x + lw;
-    let kw = p.text(link, lx, r.y + 58.0, ty::CAPTION, vd::FOCUS_RING, false);
-    p.rect(Rect::new(lx, r.y + 62.0, kw, 1.5), vd::FOCUS_RING, 0.0);
-    let link_r = Rect::new(lx - 8.0, r.y + 40.0, kw + 16.0, 30.0);
-    if v.sheet_open && v.focus == v.footer_slot_base {
-        p.border(link_r, vd::FOCUS_RING, 2.0, vd::RADIUS_S, None);
-    }
-    p.hit(node::LATER, Part::Button, link_r);
+    let cy = r.y + r.h * 0.5;
+    let button = Rect::new(r.right() - ROW_INSET - lw - 32.0, cy - 19.0, lw + 32.0, 38.0);
+    p.rect(button, vd::ACCENT, vd::RADIUS_XS);
+    p.text_center(label, button.x + button.w * 0.5, cy + 6.0, ty::LABEL, WHITE);
+    p.hit(node::FIX, Part::Button, Rect::new(button.x - 4.0, button.y - 4.0, button.w + 8.0, button.h + 8.0));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1329,7 +1058,7 @@ pub enum Cue {
     Tabs,
 }
 
-const CUES: [Cue; 5] = [Cue::Change, Cue::Back, Cue::Tabs, Cue::Fix, Cue::Mode];
+const CUES: [Cue; 5] = [Cue::Change, Cue::Tabs, Cue::Fix, Cue::Mode, Cue::Back];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Face {
@@ -1354,11 +1083,10 @@ fn glyph_for(device: Device, cue: Cue) -> Glyph {
 }
 
 /// The keyboard keys differ on the binding panel: Suppr clears a slot and R
-/// resets the table, where the settings screen uses X and M.
+/// resets the table, where the settings screen repairs with X.
 fn glyph_for_screen(device: Device, cue: Cue, screen: Screen) -> Glyph {
     match (device, cue, screen) {
         (Device::Keyboard, Cue::Fix, Screen::Bindings) => return Glyph::Caps("Suppr", None),
-        (Device::Keyboard, Cue::Mode, Screen::Bindings) => return Glyph::Caps("R", None),
         _ => {}
     }
     match (device, cue) {
@@ -1375,8 +1103,8 @@ fn glyph_for_screen(device: Device, cue: Cue, screen: Screen) -> Glyph {
         (Device::Keyboard, Cue::Change) => Glyph::Caps("Entrée", None),
         (Device::Keyboard, Cue::Back) => Glyph::Caps("Échap", None),
         (Device::Keyboard, Cue::Fix) => Glyph::Caps("X", None),
-        (Device::Keyboard, Cue::Mode) => Glyph::Caps("M", None),
-        (Device::Keyboard, Cue::Tabs) => Glyph::Caps("Q/E", None),
+        (Device::Keyboard, Cue::Mode) => Glyph::Caps("R", None),
+        (Device::Keyboard, Cue::Tabs) => Glyph::Caps("Tab", None),
     }
 }
 
@@ -1481,20 +1209,20 @@ fn face(p: &mut Painter, f: Face, x: f32, cy: f32) {
 fn cue_label(v: &View, cue: Cue) -> &'static str {
     if v.screen == Screen::Bindings {
         return match cue {
-            Cue::Change => "Capturer",
+            Cue::Change => "Changer",
             Cue::Back => "Retour",
             Cue::Fix => "Effacer",
-            Cue::Mode => "Réinit.",
+            Cue::Mode => "Réinitialiser",
             Cue::Tabs => "",
         };
     }
     match cue {
-        Cue::Change => "Choisir",
+        Cue::Change => "Modifier",
         Cue::Back => "Fermer",
         Cue::Fix if v.truth.first_fix().is_none() && v.undo_live => "Annuler",
         Cue::Fix => "Corriger",
-        Cue::Mode => "Mode",
-        Cue::Tabs => "Onglets",
+        Cue::Mode => "",
+        Cue::Tabs => "Catégorie",
     }
 }
 
@@ -1510,25 +1238,19 @@ pub(crate) fn prompt_plate(p: &mut Painter, r: Rect) {
     p.rect(Rect::new(r.x, r.y, r.w, 1.0), vd::EDGE, 0.0);
 }
 
-/// The panel's prompt bar: the cues as keycaps and French action words, or the exit confirmation.
+/// The panel's prompt bar: what the keys do on this screen, as keycaps and French action words.
 fn prompt_bar(p: &mut Painter, v: &View, r: Rect) {
     prompt_plate(p, r);
     let cy = r.y + r.h * 0.5;
-    let mut x = r.x + PANEL_PAD + ROW_INSET;
-    if v.exit_confirm {
-        p.text(EXIT_CONFIRM_LABEL, x, cy + 5.0, PROMPT_TYPE, vd::WARN, false);
-        return;
-    }
+    let mut x = r.x + 24.0;
     p.push_clip(r);
     for cue in CUES {
-        if v.screen == Screen::Settings
-            && cue == Cue::Fix
-            && v.truth.first_fix().is_none()
-            && !v.undo_live
-        {
-            continue;
-        }
-        if v.screen == Screen::Bindings && cue == Cue::Tabs {
+        let shown = match (v.screen, cue) {
+            (Screen::Settings, Cue::Fix) => v.truth.first_fix().is_some() || v.undo_live,
+            (Screen::Settings, Cue::Mode) | (Screen::Bindings, Cue::Tabs) => false,
+            _ => true,
+        };
+        if !shown {
             continue;
         }
         let gw = glyph(p, v.device, cue, v.screen, x, cy);
@@ -2425,18 +2147,13 @@ pub(crate) fn notice_message(
         (ToastKind::StorageWarning, _, _) => Line::format(format_args!(
             "Stockage lent. Installez le jeu sur un SSD NVMe interne pour limiter l'apparition tardive des textures."
         )),
-        (ToastKind::FgCameraWarning, _, _) => {
-            Line::format(format_args!("Attention : la projection peut flouter la route derrière les voitures"))
-        }
         (ToastKind::SettingSaved(SettingId::FrameGen, When::Start), _, _) =>
-            Line::format(format_args!("Enregistré. Redémarrez le jeu pour lancer la génération d'images Streamline")),
-        (ToastKind::SettingSaved(_, When::Start), _, _) => Line::format(format_args!("Enregistré. Prend effet au redémarrage")),
-        (ToastKind::SettingSaved(_, When::Reset), _, _) => Line::format(format_args!("Enregistré. Prend effet à la prochaine réinitialisation de l'image")),
-        (ToastKind::SettingSaved(_, When::Now), _, _) => Line::format(format_args!("Appliqué en direct")),
+            Line::format(format_args!("Enregistré. Redémarre le jeu pour lancer la génération d'images Streamline")),
+        (ToastKind::SettingSaved(_, When::Start), _, _) => Line::format(format_args!("Enregistré pour le prochain démarrage du jeu")),
+        (ToastKind::SettingSaved(_, When::Reset), _, _) => Line::format(format_args!("Réglage enregistré")),
+        (ToastKind::SettingSaved(_, When::Now), _, _) => Line::format(format_args!("Réglage appliqué")),
         (ToastKind::Undone, _, _) => Line::format(format_args!("Correction annulée")),
         (ToastKind::BundleCapturing, _, _) => Line::format(format_args!("Capture du rapport de bug…")),
-        (ToastKind::PresetExported(name), _, _) => Line::format(format_args!("Réglage exporté dans presets\\{}", name.as_str())),
-        (ToastKind::ExportFailed, _, _) => Line::format(format_args!("Impossible d'exporter le réglage")),
         (ToastKind::Bundle(n), _, _) if n.is_saved() && n.in_default_folder() => {
             Line::format(format_args!("Enregistré dans {}\\{}. Tout reste sur ce PC, rien n'est envoyé.", bundle::FOLDER, n.name()))
         }
@@ -2493,7 +2210,6 @@ fn notice_toast(p: &mut Painter, v: &View, lane: ToastLane) -> Rect {
         v.notice_kind,
         ToastKind::ApplyFailed(_)
             | ToastKind::SaveFailed(_)
-            | ToastKind::ExportFailed
             | ToastKind::BindingFailed
             | ToastKind::BenchFailed(_)
             | ToastKind::SensitivityFailed
@@ -2501,7 +2217,7 @@ fn notice_toast(p: &mut Painter, v: &View, lane: ToastLane) -> Rect {
     ) || matches!(v.notice_kind, ToastKind::Bundle(n) if !n.is_saved())
     {
         vd::STATUS_DANGER_TEXT
-    } else if matches!(v.notice_kind, ToastKind::FgCameraWarning | ToastKind::StorageWarning) {
+    } else if v.notice_kind == ToastKind::StorageWarning {
         vd::WARN
     } else {
         vd::TEXT
@@ -2938,7 +2654,7 @@ fn achievements_tab(
 
     let ctrl_labels = [
         (
-            "TOASTS",
+            "MESSAGES",
             Line::<24>::format(format_args!("{}", cfg.toasts.label())),
             node::ACH_CTRL_TOASTS,
             false,
@@ -2960,7 +2676,7 @@ fn achievements_tab(
         ),
         (
             "POSITION",
-            Line::<24>::format(format_args!("{}", cfg.position.short_label())),
+            Line::<24>::format(format_args!("{}", cfg.position.label())),
             node::ACH_CTRL_POSITION,
             false,
             false,
@@ -2974,7 +2690,7 @@ fn achievements_tab(
         ),
         (
             "APERÇU",
-            Line::<24>::format(format_args!("Tester un toast")),
+            Line::<24>::format(format_args!("Voir un exemple")),
             node::ACH_CTRL_TEST_TOAST,
             false,
             true,
@@ -3258,13 +2974,13 @@ mod tests {
     #[test]
     fn a_saved_choice_reports_the_actual_apply_timing() {
         let message = |id, when| notice_message(ToastKind::SettingSaved(id, when), None, 0, &Settings::defaults());
-        assert_eq!(message(SettingId::Vsync, When::Now).as_str(), "Appliqué en direct");
-        assert_eq!(message(SettingId::Hdr, When::Start).as_str(), "Enregistré. Prend effet au redémarrage");
-        assert!(message(SettingId::FrameGen, When::Start).as_str().contains("Redémarrez le jeu pour lancer la génération d'images Streamline"));
+        assert_eq!(message(SettingId::Vsync, When::Now).as_str(), "Réglage appliqué");
+        assert_eq!(message(SettingId::Hdr, When::Start).as_str(), "Enregistré pour le prochain démarrage du jeu");
+        assert!(message(SettingId::FrameGen, When::Start).as_str().contains("Redémarre le jeu pour lancer la génération d'images Streamline"));
     }
 
     #[test]
-    fn the_hint_and_banner_copy_is_exact() {
+    fn the_hint_and_restart_copy_is_exact() {
         let chord = Settings::defaults();
         let solo = chord.with(SettingId::PadChord, crate::settings::value::OFF);
         assert_eq!(
@@ -3277,16 +2993,8 @@ mod tests {
         );
         assert_eq!(menu_keys(&chord), "F10 / Start+Select");
         assert_eq!(menu_keys(&solo), "F10");
-        let (head, tail) = restart_banner_lines(2);
-        assert_eq!(
-            format!("{} : {tail}", head.as_str()),
-            "2 réglages prennent effet au redémarrage : Continuer à jouer ou Redémarrer plus tard"
-        );
-        assert!(tail.ends_with(RESTART_LATER));
-        assert_eq!(
-            restart_banner_lines(1).0.as_str(),
-            "1 réglage prend effet au redémarrage"
-        );
+        assert_eq!(restart_note(1).as_str(), "1 changement au prochain démarrage du jeu.");
+        assert_eq!(restart_note(2).as_str(), "2 changements au prochain démarrage du jeu.");
     }
 
     #[test]
@@ -3529,24 +3237,7 @@ mod tests {
     }
 
     #[test]
-    fn the_frame_rate_pill_reads_at_4_5_to_1_once_composited_in_linear_light() {
-        let glass = blend_linear(OBSIDIAN, to_linear(vd::GLASS_WORST_CASE));
-        let scenes = [[0.0; 3], to_linear(vd::GLASS_WORST_CASE), glass];
-        for delta in [12.0, -12.0] {
-            let (_, ink) = delta_label(delta).expect("label");
-            for scene in scenes {
-                let plate = blend_linear(faded(vd::SURFACE_VOID, PILL_PLATE), scene);
-                let pill = blend_linear(faded(ink, PILL_TINT), plate);
-                let ratio = contrast(to_linear(ink), pill);
-                assert!(ratio >= 4.5, "{ink:?} over {scene:?}: {ratio:.2}");
-            }
-            let old = blend_linear(faded(ink, 0.16), to_linear(vd::GLASS_WORST_CASE));
-            assert!(contrast(to_linear(ink), old) < 4.5);
-        }
-    }
-
-    #[test]
-    fn the_panel_is_660_design_px_wide_and_never_leaves_the_screen() {
+    fn the_panel_keeps_its_design_width_and_never_leaves_the_screen() {
         assert_eq!(box_width(1920.0), PANEL_W);
         assert_eq!(box_width(2560.0), PANEL_W);
         assert_eq!(box_width(3840.0), PANEL_W);
@@ -3566,26 +3257,6 @@ mod tests {
         assert_eq!((loss.as_str(), coral), ("-5 FPS", vd::ACCENT_CORAL));
         assert!(delta_label(0.4).is_none());
         assert!(delta_label(-0.4).is_none());
-    }
-
-    #[test]
-    fn the_fg_camera_warning_toast_names_the_selected_mode_and_fits_720p() {
-        use larp_ui::primitives::{FramePacket, OutputSpec};
-        use larp_ui::text::TextSystem;
-
-        let projection = Settings::defaults().with(SettingId::FgCamera, value::FG_CAMERA_PROJECTION);
-        let message = notice_message(ToastKind::FgCameraWarning, None, 0, &projection);
-        assert_eq!(message.as_str(), "Attention : la projection peut flouter la route derrière les voitures");
-
-        let mut packet = FramePacket::with_capacity();
-        let mut text = TextSystem::new();
-        packet.reset(OutputSpec::new(1280, 720, 1), 1);
-        let mut p = Painter::new(&mut packet, &mut text);
-        let lane = ToastLane::new(640.0, 720.0, None);
-        let mw = p.measure(message.as_str(), ty::BODY, false);
-        let r = toast_rect(lane, 20.0 + mw + 20.0, 1.0, 1.0);
-        assert!(r.x >= 0.0 && r.right() <= 1280.0, "{r:?}");
-        assert!(r.bottom() <= 720.0 - TOAST_BOTTOM + 0.01, "{r:?}");
     }
 
     #[test]
@@ -3650,55 +3321,50 @@ mod tests {
     }
 
     #[test]
-    fn every_blurb_is_plain_and_fits_its_card_in_the_narrowest_box() {
-        use crate::settings::SettingId;
+    fn every_title_help_and_category_fits_beside_its_control() {
+        use crate::settings::PANEL;
         use larp_ui::primitives::{FramePacket, OutputSpec};
         use larp_ui::text::TextSystem;
         let mut packet = FramePacket::with_capacity();
         let mut text = TextSystem::new();
         packet.reset(OutputSpec::new(1920, 1080, 1), 1);
         let mut p = Painter::new(&mut packet, &mut text);
-        let inner = PANEL_INNER_W;
         let mut wide = Vec::new();
-        let settings = Settings::defaults();
-        let standard = SettingId::ALL
-            .into_iter()
-            .map(|id| (id, settings.blurb(id)));
-        let backend = SettingId::StreamlineFg;
-        let backend_blurbs = (0..backend.spec().options.len())
-            .map(|i| (backend, settings.with(backend, i as u16).blurb(backend)));
-        let fg_camera = SettingId::FgCamera;
-        let fg_camera_blurbs = (0..fg_camera.spec().options.len())
-            .map(|i| (fg_camera, settings.with(fg_camera, i as u16).blurb(fg_camera)));
-        for (id, lines) in standard.chain(backend_blurbs).chain(fg_camera_blurbs) {
-            for line in lines {
-                assert!(!line.is_empty(), "{id:?}");
-                assert!(!line.contains("LARP_"), "{id:?}: {line}");
-                let w = p.measure(line, ty::HINT, false);
-                if w > inner {
-                    wide.push(format!("{id:?}: {line} ({w:.0})"));
+        let mut check = |p: &mut Painter, what: &str, token: TypeToken, room: f32| {
+            let w = p.measure(what, token, false);
+            if w > room {
+                wide.push(format!("{what}: {w:.0} > {room:.0}"));
+            }
+        };
+        for row in PANEL {
+            let spec = row.id.spec();
+            let control = match spec.control {
+                Control::Toggle => 52.0,
+                Control::Button => 14.0,
+                _ => STEPPER_W + 9.0,
+            };
+            let room = PANEL_INNER_W - control - 6.0;
+            check(&mut p, spec.label, ty::ROW, room);
+            check(&mut p, row.help, HELP_TYPE, room);
+            check(&mut p, "Au prochain démarrage du jeu.", HELP_TYPE, room);
+            check(&mut p, "Ne marche pas avec les autres réglages.", HELP_TYPE, room);
+            if spec.control == Control::Choice {
+                for option in spec.options {
+                    check(&mut p, option, ty::LABEL, STEPPER_W - 2.0 * STEPPER_ARROW_W);
                 }
             }
         }
-        assert!(wide.is_empty(), "wider than the card's {inner}: {wide:#?}");
+        for tab in Tab::ALL {
+            check(&mut p, tab.label(), TAB_TYPE, RAIL_W - 60.0 - 8.0);
+            check(&mut p, tab.about(), HELP_TYPE, PANEL_INNER_W);
+        }
+        for note in [LAUNCHER_NOTE, restart_note(99).as_str()] {
+            check(&mut p, note, ty::HINT, PANEL_INNER_W);
+        }
+        assert!(wide.is_empty(), "{wide:#?}");
     }
 
     #[test]
-    fn the_fallback_tab_labels_fit_the_narrowest_sheet() {
-        use larp_ui::primitives::{FramePacket, OutputSpec};
-        use larp_ui::text::TextSystem;
-        let mut packet = FramePacket::with_capacity();
-        let mut text = TextSystem::new();
-        packet.reset(OutputSpec::new(1280, 720, 1), 1);
-        let mut p = Painter::new(&mut packet, &mut text);
-        let width: f32 = Tab::ALL.iter()
-            .map(|tab| p.measure(tab.short_label(), TAB_TYPE, false) + TAB_PAD)
-            .sum();
-        assert!(width <= PANEL_INNER_W, "{width}");
-    }
-
-    #[test]
-
     fn the_button_rows_and_the_footer_labels_fit_the_panel() {
         use larp_ui::primitives::{FramePacket, OutputSpec};
         use larp_ui::text::TextSystem;
@@ -3707,30 +3373,14 @@ mod tests {
         packet.reset(OutputSpec::new(1920, 1080, 1), 1);
         let mut p = Painter::new(&mut packet, &mut text);
         // A button row keeps its chevron and 60 px of air after the label.
-        for label in [EXPORT_LABEL, BUNDLE_LABEL, EXIT_GAME_LABEL, BACK_LABEL, RESET_LABEL] {
+        for label in [BUNDLE_LABEL, EXIT_GAME_LABEL, BACK_LABEL, RESET_LABEL] {
             let w = p.measure(label, ty::ROW, false);
             assert!(w + 60.0 <= PANEL_INNER_W, "{label} is {w:.0} wide in a {PANEL_INNER_W:.0} row");
         }
         let confirm = p.measure(EXIT_CONFIRM_LABEL, PROMPT_TYPE, false);
         assert!(confirm + 2.0 * (PANEL_PAD + ROW_INSET) <= PANEL_W, "{confirm}");
-        assert!(BUNDLE_LABEL.contains(bundle::HOTKEY));
+        assert!(BUNDLE_HELP.contains(bundle::HOTKEY));
         assert!(bundle::BUTTON_LABEL.contains(bundle::HOTKEY));
-    }
-
-    #[test]
-    fn the_rows_scroll_only_as_far_as_the_focused_row_needs() {
-        assert_eq!(row_scroll(9.0 * ROW_H, 10, 10.0 * ROW_H), 0.0);
-        let view = 4.0 * ROW_H;
-        assert_eq!(row_scroll(0.0, 10, view), 0.0);
-        assert_eq!(row_scroll(3.0 * ROW_H, 10, view), 0.0);
-        for i in 0..10 {
-            let focus_y = i as f32 * ROW_H;
-            let s = row_scroll(focus_y, 10, view);
-            let top = focus_y - s;
-            assert!(top >= 0.0 && top + ROW_H - ROW_GAP <= view, "row {i}: scroll {s}");
-            assert!(s <= 10.0 * ROW_H - ROW_GAP - view);
-        }
-        assert_eq!(row_scroll(9.0 * ROW_H, 10, view), 10.0 * ROW_H - ROW_GAP - view);
     }
 
     #[test]

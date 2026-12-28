@@ -116,19 +116,34 @@ pub(crate) fn frame(now: std::time::Instant) {
     let mut adapt = held(&ADAPT);
     let adapt = adapt.get_or_insert_with(|| {
         tracing::info!("deferred lists (auto): trying translator threads and title threads in turn");
-        adapt::Adapt::new(now)
+        adapt::Adapt::new(now, if widths().1 > widths().0 { adapt::Way::Wide } else { adapt::Way::Narrow })
     });
-    let verdict = adapt.frame(now, crate::draw::drawn());
-    DEFERRING.store(adapt.defer(), Relaxed);
-    if let Some(v) = verdict {
+    let decision = if crate::frame::unfocused_throttled() {
+        adapt.capped(now);
+        None
+    } else {
+        adapt.frame(now, crate::draw::drawn())
+    };
+    let way = adapt.way();
+    set_width(way);
+    DEFERRING.store(way != adapt::Way::Title, Relaxed);
+    if let Some(d) = decision {
+        let (narrow, wide) = widths();
+        let threads = |way| match way {
+            adapt::Way::Title => 0,
+            adapt::Way::Narrow => narrow,
+            adapt::Way::Wide => wide,
+        };
         tracing::info!(
-            ours = v.defer,
-            pairs = v.pairs,
-            ours_better_in = v.wins,
-            score_ours_over_titles = format_args!("{:.3}", v.ratio),
+            ours = d.kept != adapt::Way::Title,
+            threads = threads(d.kept),
+            compared = format_args!("{} with {}", threads(d.more), threads(d.less)),
+            pairs = d.verdict.pairs,
+            more_better_in = d.verdict.wins,
+            score_more_over_less = format_args!("{:.3}", d.verdict.ratio),
             "deferred lists (auto): {} translate for the next {} s",
-            if v.defer { "translator threads" } else { "title threads" },
-            adapt::HOLD.as_secs(),
+            if d.kept == adapt::Way::Title { "title threads" } else { "translator threads" },
+            d.hold.as_secs(),
         );
     }
 }
@@ -619,6 +634,30 @@ impl ReadyQueue {
 
 static READY: Mutex<ReadyQueue> = Mutex::new(ReadyQueue::new());
 static WORK: Condvar = Condvar::new();
+/// How many translator threads take work; the others sleep on [`WIDER`], never
+/// on [`WORK`], so a wake for a list always reaches one that takes it.
+static WIDTH: AtomicUsize = AtomicUsize::new(MOST_THREADS);
+static WIDER: Condvar = Condvar::new();
+
+/// Lets as many translator threads take work as `way` has (the title's way
+/// leaves the count: only lists already handed over are left to translate).
+fn set_width(way: adapt::Way) {
+    let width = match way {
+        adapt::Way::Title => return,
+        adapt::Way::Narrow => widths().0,
+        adapt::Way::Wide => widths().1,
+    };
+    if WIDTH.load(Relaxed) == width {
+        return;
+    }
+    // Under the queue's lock, so no thread is between its check and its wait.
+    let _ready = held(&READY);
+    if WIDTH.swap(width, Release) < width {
+        WIDER.notify_all();
+    } else {
+        WORK.notify_all();
+    }
+}
 static SUBMITTING: AtomicUsize = AtomicUsize::new(0);
 
 fn default_on_flag(asked: Option<&str>) -> bool {
@@ -1460,19 +1499,87 @@ fn threads_for(logical: usize, explicit: Option<usize>) -> usize {
     }
 }
 
-fn threads() -> usize {
-    static COUNT: OnceLock<usize> = OnceLock::new();
-    *COUNT.get_or_init(|| {
-        let explicit = std::env::var("LARP_DEFER_THREADS")
-            .ok()
-            .or_else(|| std::env::var("LARP_THIN_THREADS").ok())
-            .and_then(|s| s.trim().parse::<usize>().ok());
-        threads_for(crate::host::effective_frame_threads(), explicit)
+/// The thread count of the wide way of `LARP_DEFER_LISTS=auto`
+/// ([`adapt::Way::Wide`]): two in five logical threads, at most 8, from 16
+/// logical threads up; `narrow` where there is no room for it.
+/// `LARP_DEFER_WIDE` sets it (`0`, or no more than `narrow`: no wide way); a
+/// count asked for with `LARP_DEFER_THREADS` is kept as it is.
+fn wide_for(logical: usize, narrow: usize, explicit: bool, wide: Option<usize>) -> usize {
+    match wide {
+        Some(n) => n.clamp(narrow, MOST_THREADS.max(narrow)),
+        None if explicit || logical < 16 => narrow,
+        None => (logical * 2 / 5).min(8).max(narrow),
+    }
+}
+
+/// Translator threads that take work in the narrow way, and in the wide way
+/// (equal where there is none).
+fn widths() -> (usize, usize) {
+    static WIDTHS: OnceLock<(usize, usize)> = OnceLock::new();
+    *WIDTHS.get_or_init(|| {
+        let count = |name: &str| std::env::var(name).ok().and_then(|s| s.trim().parse::<usize>().ok());
+        let explicit = count("LARP_DEFER_THREADS").or_else(|| count("LARP_THIN_THREADS"));
+        let logical = crate::host::effective_frame_threads();
+        let narrow = threads_for(logical, explicit);
+        if !AUTO.get().copied().unwrap_or(false) {
+            return (narrow, narrow);
+        }
+        (narrow, wide_for(logical, narrow, explicit.is_some_and(|n| n != 0), count("LARP_DEFER_WIDE")))
     })
+}
+
+/// Translator threads started.
+fn threads() -> usize {
+    widths().1
+}
+
+/// The queue translator threads take lists from, and what they sleep on.
+struct Line<'a> {
+    ready: &'a Mutex<ReadyQueue>,
+    work: &'a Condvar,
+    width: &'a AtomicUsize,
+    wider: &'a Condvar,
+}
+
+static LINE: Line<'static> = Line { ready: &READY, work: &WORK, width: &WIDTH, wider: &WIDER };
+
+/// Waits for the next list for the translator thread `slot`. A thread beyond
+/// the width sleeps on `wider` and is not counted idle.
+fn next_recording(line: &Line<'_>, slot: usize, worker: &WorkerSlot, prio_mode: PriorityMode, by_size: bool) -> Arc<Recording> {
+    let mut ready = held(line.ready);
+    let mut tried_restore = false;
+    loop {
+        let parked = slot >= line.width.load(Acquire);
+        if !parked {
+            let submitting = SUBMITTING.load(Acquire) != 0;
+            if let Some(r) = take_ready(&mut ready.queue, submitting, by_size) {
+                return r;
+            }
+        }
+        if !tried_restore && prio_mode.peak_priority() > 0 && worker.is_boosted() {
+            drop(ready);
+            worker.ensure_normal();
+            tried_restore = true;
+            ready = held(line.ready);
+            continue;
+        }
+        if parked {
+            // A wake this thread took was meant for a list.
+            if !ready.queue.is_empty() && ready.idle != 0 {
+                line.work.notify_one();
+            }
+            ready = line.wider.wait(ready).unwrap_or_else(|e| e.into_inner());
+        } else {
+            ready.idle += 1;
+            ready = line.work.wait(ready).unwrap_or_else(|e| e.into_inner());
+            ready.idle -= 1;
+        }
+    }
 }
 
 fn start() {
     let n = threads();
+    WIDTH.store(widths().0, Release);
     let prio_mode = priority_mode();
     let fast_cores = fast_cores_enabled();
     let by_size = largest_first();
@@ -1489,26 +1596,7 @@ fn start() {
             let _registration = (prio_mode.peak_priority() > 0)
                 .then(|| WORKER_SLOTS[slot].register_current_thread());
             loop {
-                let mut recording = {
-                    let mut ready = held(&READY);
-                    let mut tried_restore = false;
-                    loop {
-                        let submitting = SUBMITTING.load(Acquire) != 0;
-                        if let Some(r) = take_ready(&mut ready.queue, submitting, by_size) {
-                            break r;
-                        }
-                        if !tried_restore && prio_mode.peak_priority() > 0 && WORKER_SLOTS[slot].is_boosted() {
-                            drop(ready);
-                            WORKER_SLOTS[slot].ensure_normal();
-                            tried_restore = true;
-                            ready = held(&READY);
-                            continue;
-                        }
-                        ready.idle += 1;
-                        ready = WORK.wait(ready).unwrap_or_else(|e| e.into_inner());
-                        ready.idle -= 1;
-                    }
-                };
+                let mut recording = next_recording(&LINE, slot, &WORKER_SLOTS[slot], prio_mode, by_size);
                 loop {
                     if prio_mode == PriorityMode::Demand
                         && WORKER_SLOTS[slot].is_boosted()
@@ -1529,7 +1617,8 @@ fn start() {
         }
     }
     tracing::info!(
-        threads = n,
+        threads = widths().0,
+        threads_wide = n,
         chunk_pool_cap = CHUNK_POOL_CAP,
         early_priority = early_priority(),
         largest_first = by_size,
@@ -3108,6 +3197,87 @@ mod tests {
         assert_eq!(threads_for(16, Some(6)), 6);
         assert_eq!(threads_for(16, Some(8)), 8);
         assert_eq!(threads_for(16, Some(99)), MOST_THREADS);
+    }
+
+    #[test]
+    fn the_wide_way_needs_sixteen_threads_and_honours_its_switch() {
+        for (logical, wide) in [(4, 2), (8, 2), (12, 3), (16, 6), (20, 8), (24, 8), (64, 8)] {
+            assert_eq!(wide_for(logical, threads_for(logical, None), false, None), wide, "logical={logical}");
+        }
+        // A count asked for is the only one.
+        assert_eq!(wide_for(20, 6, true, None), 6);
+        assert_eq!(wide_for(20, 4, false, Some(0)), 4);
+        assert_eq!(wide_for(20, 4, false, Some(6)), 6);
+        assert_eq!(wide_for(8, 2, false, Some(4)), 4);
+        assert_eq!(wide_for(20, 4, false, Some(99)), MOST_THREADS);
+    }
+
+    #[test]
+    fn no_list_is_left_waiting_while_the_width_changes() {
+        // Threads beyond the width must not swallow a wake meant for a list:
+        // one list at a time, so a lost wake leaves it waiting for good.
+        const WORKERS: usize = 8;
+        let ready: &'static Mutex<ReadyQueue> = Box::leak(Box::new(Mutex::new(ReadyQueue::new())));
+        let work: &'static Condvar = Box::leak(Box::new(Condvar::new()));
+        let wider: &'static Condvar = Box::leak(Box::new(Condvar::new()));
+        let width: &'static AtomicUsize = Box::leak(Box::new(AtomicUsize::new(2)));
+        let taken: &'static AtomicUsize = Box::leak(Box::new(AtomicUsize::new(0)));
+        let slots: &'static [WorkerSlot; WORKERS] = Box::leak(Box::new([const { WorkerSlot::new() }; WORKERS]));
+        let resize = |to: usize| {
+            let _ready = held(ready);
+            if width.swap(to, Release) < to { wider.notify_all() } else { work.notify_all() }
+        };
+        let push = |stop: bool| {
+            let rec = Arc::new(Recording::new(0));
+            rec.abandoned.store(stop, Release);
+            let wake = {
+                let mut ready = held(ready);
+                ready.queue.push_back(rec);
+                ready.idle != 0
+            };
+            if wake {
+                work.notify_one();
+            }
+        };
+        let workers: Vec<_> = (0..WORKERS)
+            .map(|slot| {
+                std::thread::spawn(move || {
+                    let line = Line { ready, work, width, wider };
+                    loop {
+                        let rec = next_recording(&line, slot, &slots[slot], PriorityMode::Demand, true);
+                        if rec.abandoned.load(Acquire) {
+                            return;
+                        }
+                        taken.fetch_add(1, AcqRel);
+                    }
+                })
+            })
+            .collect();
+        let wait_for = |n: usize| {
+            let t0 = std::time::Instant::now();
+            while taken.load(Acquire) < n {
+                assert!(t0.elapsed().as_secs() < 20, "list {n} was never taken");
+                std::thread::yield_now();
+            }
+        };
+        for n in 1..=20_000usize {
+            if n % 3 == 0 {
+                resize(if n % 2 == 0 { 2 } else { WORKERS });
+            }
+            push(false);
+            if n % 5 == 0 {
+                resize(2);
+            }
+            wait_for(n);
+        }
+        assert_eq!(taken.load(Acquire), 20_000);
+        resize(WORKERS);
+        for _ in 0..WORKERS {
+            push(true);
+        }
+        for w in workers {
+            w.join().unwrap();
+        }
     }
 
     #[test]

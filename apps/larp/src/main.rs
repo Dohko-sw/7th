@@ -30,6 +30,10 @@ mod mips_budget;
 mod mods;
 #[cfg(windows)]
 pub mod nvprofile;
+#[cfg(feature = "online")]
+mod online;
+#[cfg(not(feature = "online"))]
+#[path = "online_off.rs"]
 mod online;
 mod pc_binds;
 mod phone_exposure;
@@ -686,7 +690,6 @@ fn main() -> Result<()> {
             #[cfg(windows)]
             {
                 let startup_heap = nvprofile::startup_shader_heap();
-                larp_hle::settings::shader_heap_is(startup_heap, nvprofile::running_heap_mb);
                 if execute {
                     match nvprofile::guard_startup_shader_heap(
                         real_exe.as_deref(),
@@ -1039,6 +1042,6 @@ pub(crate) fn seventh_version() -> &'static str {
     static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     VERSION.get_or_init(|| {
         let commit = env!("LARP_SOURCE_COMMIT");
-        format!("0.9.6-7th+{}", commit.get(..7).unwrap_or(commit))
+        format!("0.9.7-7th+{}", commit.get(..7).unwrap_or(commit))
     })
 }

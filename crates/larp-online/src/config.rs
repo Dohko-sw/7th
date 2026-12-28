@@ -5,11 +5,11 @@
 pub struct Config {
     /// `host:port` of the UDP endpoint.
     pub server: String,
-    /// The character's name (what HELLO carries; the server uses the selected character's).
+    /// A guest's name. With an account, the name is that of the character chosen in the game.
     pub name: String,
     /// The session token (32 bytes), or empty for a guest. Never logged.
     pub token: Vec<u8>,
-    /// The character's model key: the fallback for remote peds whose model cannot be made here.
+    /// A guest's model key: the fallback for remote peds whose model cannot be made here.
     pub model: u64,
     /// Script name hashes to end every frame once the player exists: the story's own
     /// ([`STORY_SCRIPTS`]) and `LARP_ONLINE_KILL`'s.
@@ -18,26 +18,56 @@ pub struct Config {
     /// [`Config::keep`] list (an empty world, VI:MP's "the world has only players"). Off: only
     /// the kill list is ended.
     pub only_kept: bool,
-    /// Script name hashes left alone in `only` mode: [`WORLD_SCRIPTS`] and `LARP_ONLINE_KEEP`'s.
+    /// Script name hashes left alone in `only` mode: [`WORLD_SCRIPTS`], [`ACTIVITY_SCRIPTS`] and
+    /// `LARP_ONLINE_KEEP`'s.
     pub keep: Vec<u32>,
-    /// Create peds for remote players (`LARP_ONLINE_PEDS`, off by default: the creation command's
-    /// argument layout is not verified on this build).
+    /// Create peds for remote players (`LARP_ONLINE_PEDS=0` turns it off).
     pub peds: bool,
+    /// Where the characters' photos go (`LARP_ONLINE_PHOTOS`): none without it.
+    pub photos: Option<std::path::PathBuf>,
+    /// The character the launcher shows (`LARP_ONLINE_CHARACTER`), chosen first in the menu; 0: none.
+    pub character: i64,
 }
+
+/// Until a character is chosen, and a guest who gave no name.
+const NAMELESS: &str = "Joueur";
+
+/// The game mode's main script (`story000`): it runs the world itself, and our tick runs in it.
+/// Never ended, whatever the settings say.
+pub const MAIN_SCRIPT: u32 = 0x5B5E_EFFE;
 
 /// The story's script threads, always ended online (as VI:MP does): `F024C932`, the prologue a
 /// new game starts, and `02FF4AE9`, the story's script of a game past it (a save). Both were
-/// seen running at arrival in the first test; ended every frame, the story never gets to run.
+/// seen running at arrival in the first test. Told to end once the world is up, then not started
+/// again ([`crate::gate`]).
 pub const STORY_SCRIPTS: [u32; 2] = [0xF024_C932, 0x02FF_4AE9];
 
 /// The game scripts a world needs, never ended in `only` mode: `5B5EEFFE`, the main script
-/// thread (VI:MP runs its pass in it, as our tick does), and `71BD9CF7`, the ambient script the
-/// game starts again and again (VI:MP's log shows a world running with just these two).
-pub const WORLD_SCRIPTS: [u32; 2] = [0x5B5E_EFFE, 0x71BD_9CF7];
+/// thread (VI:MP runs its pass in it, as our tick does), `71BD9CF7`, the ambient script the game
+/// starts again and again (VI:MP's log shows a world running with just these two), two that FasterMP keeps for its
+/// players: `9866AF61`, the shops, and `E1B6886F`, the photo mode, and `F2268CED`, the banks, which
+/// ViceLink keeps.
+pub const WORLD_SCRIPTS: [u32; 5] = [MAIN_SCRIPT, 0x71BD_9CF7, 0x9866_AF61, 0xE1B6_886F, 0xF226_8CED];
+
+/// The game scripts of what there is to do in the world, never ended either: the libraries they
+/// share (game modes: also the cash machines), the places' own controllers, each activity. No
+/// mission, no event, nothing of the story's characters or businesses. By name in
+/// `every_activity_is_named` below.
+pub const ACTIVITY_SCRIPTS: [u32; 26] = [
+    0x17CA_1D94, 0x31B2_2B23, 0x2F44_071A, 0x08D1_7348, 0xE435_BF6C, 0x33CD_097C, 0x530A_87AA, 0x26AE_A22E,
+    0x8AD3_7FC4, 0x9751_CAA8, 0x89AB_1741, 0x417E_172D, 0xBFBD_2D0C, 0xEDB4_03DF, 0x31E7_EC5F, 0xC8A2_CAC4,
+    0x5211_8BD8, 0x0E59_C2C1, 0x77F0_8DCA, 0xD8EA_D8ED, 0x0474_30EA, 0xDA95_6BAB, 0xFF99_2F08, 0xDAC4_0147,
+    0x3B87_E6A5, 0x77ED_AB43,
+];
 
 /// `LARP_ONLINE` means on: `1`, `true`, `on`, `yes` (any case).
 pub fn enabled(v: Option<&str>) -> bool {
     matches!(v.map(|s| s.trim().to_ascii_lowercase()).as_deref(), Some("1" | "true" | "on" | "yes"))
+}
+
+/// A switch that is on unless it says `0`, `false`, `off` or `no`.
+fn off(v: Option<&str>) -> bool {
+    matches!(v.map(|s| s.trim().to_ascii_lowercase()).as_deref(), Some("0" | "false" | "off" | "no"))
 }
 
 /// A session token: exactly 64 hex digits (32 bytes). Empty or unset is a guest (no token).
@@ -107,7 +137,7 @@ impl Config {
     ) -> Result<Config, String> {
         let server = server.map(str::trim).filter(|s| !s.is_empty()).ok_or("LARP_ONLINE_SERVER is not set")?;
         let server = if server.contains(':') { server.to_string() } else { format!("{server}:{}", seventh_proto::DEFAULT_PORT) };
-        let name = name.map(str::trim).filter(|s| !s.is_empty()).ok_or("LARP_ONLINE_NAME is not set")?;
+        let name = name.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(NAMELESS);
         let name = seventh_proto::clip(name).to_string();
         let token = parse_token(token)?;
         let model = match model.map(str::trim).filter(|s| !s.is_empty()) {
@@ -121,19 +151,20 @@ impl Config {
             }
         }
         let only_kept = matches!(scripts.map(|s| s.trim().to_ascii_lowercase()).as_deref(), Some("only"));
-        let mut keep: Vec<u32> = WORLD_SCRIPTS.to_vec();
+        let mut keep: Vec<u32> = [&WORLD_SCRIPTS[..], &ACTIVITY_SCRIPTS].concat();
         for h in parse_kill(keep_list) {
             if !keep.contains(&h) {
                 keep.push(h);
             }
         }
-        Ok(Config { server, name, token, model, kill, only_kept, keep, peds: enabled(peds) })
+        Ok(Config { server, name, token, model, kill, only_kept, keep, peds: !off(peds), photos: None, character: 0 })
     }
 
     /// From the process environment.
     pub fn from_env() -> Result<Config, String> {
         let get = |k: &str| std::env::var(k).ok();
-        Config::from_values(
+        let photos = std::env::var_os("LARP_ONLINE_PHOTOS").filter(|v| !v.is_empty()).map(Into::into);
+        let cfg = Config::from_values(
             get("LARP_ONLINE_SERVER").as_deref(),
             get("LARP_ONLINE_NAME").as_deref(),
             get("LARP_ONLINE_TOKEN").as_deref(),
@@ -142,7 +173,9 @@ impl Config {
             get("LARP_ONLINE_PEDS").as_deref(),
             get("LARP_ONLINE_SCRIPTS").as_deref(),
             get("LARP_ONLINE_KEEP").as_deref(),
-        )
+        )?;
+        let character = get("LARP_ONLINE_CHARACTER").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        Ok(Config { photos, character, ..cfg })
     }
 }
 
@@ -191,15 +224,27 @@ mod tests {
         assert_eq!(c.model, 0x10);
         assert_eq!(c.kill, vec![0xF024_C932, 0x02FF_4AE9, 1, 2], "the story's scripts first, extras once");
         assert!(!c.only_kept);
-        assert_eq!(c.keep, vec![0x5B5E_EFFE, 0x71BD_9CF7]);
-        assert!(!c.peds);
+        assert_eq!(c.keep, [&WORLD_SCRIPTS[..], &ACTIVITY_SCRIPTS].concat());
+        assert!(c.peds, "on unless turned off");
         assert!(Config::from_values(None, Some("x"), None, None, None, None, None, None).is_err());
-        assert!(Config::from_values(Some("h:1"), None, None, None, None, None, None, None).is_err());
+        assert_eq!(Config::from_values(Some("h:1"), None, None, None, None, None, None, None).unwrap().name, NAMELESS);
         assert!(Config::from_values(Some("h:1"), Some("x"), Some("abc"), None, None, None, None, None).is_err());
         assert!(Config::from_values(Some("h:1"), Some("x"), None, Some("nope"), None, None, None, None).is_err());
-        let c = Config::from_values(Some("h:1"), Some("x"), None, None, None, Some("1"), Some("ONLY"), Some("5B5EEFFE,abc1")).unwrap();
-        assert!(c.peds && c.model == 0);
+        let c = Config::from_values(Some("h:1"), Some("x"), None, None, None, Some("0"), Some("ONLY"), Some("5B5EEFFE,abc1")).unwrap();
+        assert!(!c.peds && c.model == 0);
         assert!(c.only_kept);
-        assert_eq!(c.keep, vec![0x5B5E_EFFE, 0x71BD_9CF7, 0xABC1]);
+        assert_eq!(c.keep[..], [&WORLD_SCRIPTS[..], &ACTIVITY_SCRIPTS, &[0xABC1]].concat());
+    }
+
+    #[test]
+    fn every_activity_is_named() {
+        let names = [
+            "gamemodes", "defaultgamemode", "regions", "shared", "scriptbase", "vehicletip", "discoverables", "acthub",
+            "activityhub", "activitypoint", "storepage", "gettattoo", "gtapgarage", "ambientgolf", "minigolf",
+            "arcadegamesurvivor", "basketballchallengedowntown", "bodybuilderworkout", "dronerace", "fightchallenge",
+            "gym", "pool", "shootingrange", "psychic", "vehicleracing", "gunnut",
+        ];
+        assert_eq!(names.map(crate::atlas::joaat), ACTIVITY_SCRIPTS);
+        assert!(ACTIVITY_SCRIPTS.iter().all(|h| !STORY_SCRIPTS.contains(h) && !WORLD_SCRIPTS.contains(h)));
     }
 }

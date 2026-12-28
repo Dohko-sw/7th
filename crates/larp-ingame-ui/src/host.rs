@@ -36,13 +36,10 @@ pub enum ToastKind {
     AutoFixed,
     Undone,
     SettingSaved(SettingId, When),
-    FgCameraWarning,
     StorageWarning,
     ApplyFailed(SettingId),
     SaveFailed(SettingId),
     BundleCapturing,
-    PresetExported(Line<192>),
-    ExportFailed,
     Bundle(BundleNotice),
     Screenshot(ScreenshotNotice),
     Achievement(AchievementNotice),
@@ -142,7 +139,7 @@ pub const MAX_BENCH_ROUTES: usize = 8;
 pub const SAVED_PRESET_SLOTS: usize = 4;
 
 /// The most rows the key-binding panel lists.
-pub const MAX_BINDING_ROWS: usize = 60;
+pub const MAX_BINDING_ROWS: usize = 72;
 
 /// The section a bindable action is listed under on the key-binding panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -230,11 +227,6 @@ pub trait OverlayHost {
     /// Names of the saved presets the Graphics Preset row offers after the five built in; empty slots are skipped.
     fn saved_preset_names(&self) -> [Option<Line<32>>; SAVED_PRESET_SLOTS] {
         [None; SAVED_PRESET_SLOTS]
-    }
-
-    /// Writes the current settings as a preset file and returns its name.
-    fn export_preset(&mut self) -> Result<Line<192>, HostError> {
-        Err(HostError::Unavailable)
     }
 
     /// Every value the host now holds, read again each time the sheet opens; `None` keeps the sheet's own.

@@ -316,23 +316,18 @@ impl App {
                 start = true;
             }
             let online = egui::Button::new(
-                egui::RichText::new(if crate::ONLINE {
-                    format!("{}   JOUER EN LIGNE", ph::GLOBE)
-                } else {
-                    format!("{}   EN LIGNE : BIENTÔT", ph::LOCK_SIMPLE)
-                })
+                egui::RichText::new(format!("{}   JOUER EN LIGNE", ph::GLOBE))
                 .size(18.0)
                 .family(theme::bold())
-                .color(if crate::ONLINE { theme::ACCENT } else { theme::MUTED }),
+                .color(theme::ACCENT),
             )
             .fill(theme::FIELD)
-            .stroke(Stroke::new(1.5, if crate::ONLINE { theme::ACCENT } else { theme::CARD_EDGE }))
+            .stroke(Stroke::new(1.5, theme::ACCENT))
             .corner_radius(CornerRadius::same(14))
             .min_size(egui::vec2(300.0, 64.0));
             if ui
-                .add_enabled(crate::ONLINE, online)
-                .on_hover_text("Serveur, compte et personnage : l'écran En ligne.")
-                .on_disabled_hover_text("Le mode en ligne s'ouvrira dans une prochaine version.")
+                .add(online)
+                .on_hover_text("Ouvre l'écran En ligne.")
                 .clicked()
             {
                 go_online = true;

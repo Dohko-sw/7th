@@ -1071,9 +1071,10 @@ fn scrub_lmb_config(cfg: &LmbConfig, redactor: &Redactor) -> LmbConfig {
             *v = redactor.text(v);
         }
     }
-    // `[online]` (docs/online.md): the session token never leaves the machine.
+    // `[online]` (docs/online.md): the session token never leaves the machine,
+    // nor the invite, nor where the server is.
     if let Some(online) = scrubbed.extra_sections.get_mut("online") {
-        for key in ["token", "login"] {
+        for key in ["token", "login", "invite", "api", "server"] {
             if let Some(v) = online.get_mut(key) {
                 *v = larp_settings::lmb_config::TomlValue::Str("<redacted>".into());
             }

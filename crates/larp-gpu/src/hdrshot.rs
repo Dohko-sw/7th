@@ -34,7 +34,8 @@ const MAX_WIDTH: u32 = 1280;
 const PATIENCE: u32 = 30;
 
 /// 0 none, 3 the frame as shown wanted (the screenshot), 1 the ungraded marked scene,
-/// 2 the graded marked scene, 4 a direct unmarked HDR10 HUD-less calibration capture.
+/// 2 the graded marked scene, 4 a direct unmarked HDR10 HUD-less calibration capture,
+/// 5 the frame as shown wanted for a [`Portrait`].
 static STAGE: AtomicU8 = AtomicU8::new(0);
 static WAITED: AtomicU32 = AtomicU32::new(0);
 /// The ungraded scene, read (width, height, RGB).
@@ -174,6 +175,78 @@ pub fn key() {
     STAGE.store(3, Relaxed);
 }
 
+/// A part of the picture as shown, saved small as a PNG. Lengths are in heights of the picture,
+/// across from its middle and down from its top.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Portrait {
+    pub path: std::path::PathBuf,
+    pub centre: f32,
+    pub width: f32,
+    pub top: f32,
+    pub bottom: f32,
+}
+
+/// The widest a portrait is saved.
+const PORTRAIT_WIDTH: usize = 512;
+
+static PORTRAIT: Mutex<Option<Portrait>> = Mutex::new(None);
+
+/// Takes `wanted` at the next present, unless another picture is being taken.
+pub fn portrait(wanted: Portrait) -> bool {
+    let mut waiting = PORTRAIT.lock().unwrap_or_else(|e| e.into_inner());
+    if STAGE.load(Relaxed) != 0 {
+        return false;
+    }
+    *waiting = Some(wanted);
+    STAGE.store(5, Relaxed);
+    true
+}
+
+impl Portrait {
+    /// Left, top, width and height in a picture of `w` x `h` pixels; `None` when nothing is left.
+    fn cut(&self, w: usize, h: usize) -> Option<(usize, usize, usize, usize)> {
+        let (wf, hf) = (w as f32, h as f32);
+        let across = |at: f32| (wf * 0.5 + at * hf).round().clamp(0.0, wf) as usize;
+        let down = |at: f32| (at * hf).round().clamp(0.0, hf) as usize;
+        let (left, right) = (across(self.centre - self.width * 0.5), across(self.centre + self.width * 0.5));
+        let (top, bottom) = (down(self.top), down(self.bottom));
+        (right > left && bottom > top).then(|| (left, top, right - left, bottom - top))
+    }
+
+    fn save(&self, rows: &[u8], f: &D3D12_SUBRESOURCE_FOOTPRINT, paper: f32, peak: f32) -> Result<(), String> {
+        let pitch = f.RowPitch as usize;
+        let (x, y, w, h) = self.cut(f.Width as usize, f.Height as usize).ok_or("outside the picture")?;
+        let from = rows.get(y * pitch + x * 4..).ok_or("outside the picture")?;
+        let (w, h, mut rgb) =
+            sdr_picture(from, w, h, pitch, f.Format, paper, peak, PORTRAIT_WIDTH).ok_or("unsupported frame format")?;
+        lighten(&mut rgb);
+        if let Some(dir) = self.path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        // Whoever reads the folder never sees half a picture.
+        let part = self.path.with_extension("part");
+        crate::capture::write_png(&part, w, h, rgb).map_err(|e| e.to_string())?;
+        std::fs::rename(&part, &self.path).map_err(|e| e.to_string())
+    }
+}
+
+/// A picture taken at night is made lighter, its brightest tenth no more than bright.
+fn lighten(rgb: &mut [u8]) {
+    let mut of = [0usize; 256];
+    for p in rgb.chunks_exact(3) {
+        of[(p[0] as usize * 2 + p[1] as usize * 5 + p[2] as usize) / 8] += 1;
+    }
+    let (tenth, mut seen) = (rgb.len() / 30, 0);
+    let bright = (0..256).rev().find(|&v| {
+        seen += of[v];
+        seen > tenth
+    });
+    let gain = (170.0 / bright.unwrap_or(255).max(1) as f32).clamp(1.0, 2.5);
+    if gain > 1.0 {
+        rgb.iter_mut().for_each(|v| *v = (*v as f32 * gain).min(255.0) as u8);
+    }
+}
+
 /// After the screenshot: arm the calibration capture whenever HDR or tone mapping
 /// is active and a calibration folder can be resolved (#94).
 fn calibration_next() {
@@ -238,7 +311,7 @@ pub(crate) fn decide(stage: u8, wanted: bool, arm: &crate::bug_bundle::Arm) -> R
     Reads {
         now: wanted || stage != 0,
         scene: matches!(stage, 1 | 2 | 4),
-        shot: stage == 3,
+        shot: matches!(stage, 3 | 5),
         bundle_gen,
         bundle_slot,
     }
@@ -592,6 +665,27 @@ pub(crate) fn sdr_picture(
     Some((w as u32, h as u32, out))
 }
 
+fn take_portrait(portrait: Portrait, buffer: &ID3D12Resource, f: D3D12_SUBRESOURCE_FOOTPRINT) {
+    let mut data = std::ptr::null_mut();
+    // SAFETY: the copy finished (the present's list is waited for when read back); the mapping spans the rows.
+    let rows: Vec<u8> = unsafe {
+        if buffer.Map(0, None, Some(&mut data)).is_err() {
+            tracing::warn!("portrait: could not read the frame");
+            return;
+        }
+        let v = std::slice::from_raw_parts(data.cast::<u8>(), f.RowPitch as usize * f.Height as usize).to_vec();
+        buffer.Unmap(0, None);
+        v
+    };
+    let (paper, peak) = active_hdr_nits();
+    let _ = std::thread::Builder::new().name("portrait".into()).spawn(move || {
+        match portrait.save(&rows, &f, paper, peak) {
+            Ok(()) => tracing::info!("portrait: saved"),
+            Err(why) => tracing::warn!("portrait: not saved: {why}"),
+        }
+    });
+}
+
 /// Takes the frame as shown, read back at a present (the copy done): saved, and the calibration next.
 #[inline(never)]
 pub(crate) fn take_final(buffer: &ID3D12Resource, footprint: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT, reads: Reads) {
@@ -600,8 +694,13 @@ pub(crate) fn take_final(buffer: &ID3D12Resource, footprint: &D3D12_PLACED_SUBRE
     if !reads.shot {
         return;
     }
-    calibration_next();
     let f = footprint.Footprint;
+    if let Some(portrait) = PORTRAIT.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        STAGE.store(0, Relaxed);
+        take_portrait(portrait, buffer, f);
+        return;
+    }
+    calibration_next();
     let (w, h, pitch) = (f.Width as usize, f.Height as usize, f.RowPitch as usize);
     let hdr = is_hdr10_format(f.Format);
     let sdr8 = is_sdr8_format(f.Format);
@@ -733,6 +832,33 @@ mod tests {
     use super::*;
     use std::ffi::OsString;
     use std::path::PathBuf;
+
+    #[test]
+    fn a_portrait_is_its_part_of_the_picture_and_lightened_at_night() {
+        let dir = std::env::temp_dir().join(format!("larp-portrait-{}", std::process::id()));
+        let p = Portrait { path: dir.join("1.png"), centre: 0.25, width: 0.5, top: 0.0, bottom: 1.0 };
+        assert_eq!(p.cut(16, 8), Some((8, 0, 4, 8)));
+        assert_eq!(p.cut(4, 8), Some((2, 0, 2, 8)), "a narrow window: what there is of it");
+        assert_eq!(Portrait { centre: 3.0, ..p.clone() }.cut(16, 8), None);
+        let f = D3D12_SUBRESOURCE_FOOTPRINT { Format: DXGI_FORMAT_B8G8R8A8_UNORM, Width: 16, Height: 8, Depth: 1, RowPitch: 80 };
+        let mut rows = vec![9u8; 80 * 8];
+        for y in 0..8 {
+            for x in 8..12 {
+                rows[y * 80 + x * 4..][..4].copy_from_slice(&[10, 20, 40, 255]);
+            }
+        }
+        p.save(&rows, &f, 203.0, 1000.0).unwrap();
+        let png = std::fs::read(&p.path).unwrap();
+        assert_eq!((&png[1..4], &png[16..24]), (&b"PNG"[..], &[0, 0, 0, 4, 0, 0, 0, 8][..]));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let mut dark = vec![40u8; 300];
+        lighten(&mut dark);
+        assert_eq!(dark[0], 100);
+        let mut day = vec![200u8; 300];
+        lighten(&mut day);
+        assert_eq!(day[0], 200);
+    }
 
     #[test]
     fn f11_accepts_both_sdr8_and_hdr10_formats() {

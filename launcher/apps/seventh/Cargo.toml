@@ -1,6 +1,6 @@
 [package]
 name = "seventh-launcher"
-version = "0.9.6"
+version = "0.9.7"
 edition = "2024"
 publish = false
 description = "7th launcher: the private fork's launcher, a new interface on the larp-launcher library"
@@ -10,8 +10,8 @@ name = "7th-launcher"
 path = "src/main.rs"
 
 [features]
-# The online mode. Off by default: a public build shows it as "Bientôt" and
-# refuses `--online`. The private install is built with `--features online`.
+# The private install: its engine always has the online mode, and it is not
+# updated from GitHub. A public build installs the online files on demand.
 online = []
 
 [dependencies]
@@ -21,6 +21,7 @@ larp-settings-core.workspace = true
 seventh-proto = { path = "../../../crates/seventh-proto" }
 larp-bench = { path = "../../../crates/larp-bench" }
 anyhow.workspace = true
+sha2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "links"] }
@@ -36,4 +37,5 @@ windows = { workspace = true, features = ["Win32_Foundation", "Win32_Security", 
 [dev-dependencies]
 tempfile = "3"
 zip = { version = "4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-sha2.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }

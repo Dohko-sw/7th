@@ -13,69 +13,57 @@ pub enum When {
     Start,
 }
 
-impl When {
-    pub fn badge(self) -> &'static str {
-        match self {
-            When::Now => "En direct",
-            When::Reset => "Réinitialise l'image",
-            When::Start => "Redémarrage requis",
-        }
-    }
-}
-
+/// The categories of the F10 panel, in the order of its side rail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tab {
-    Graphics,
-    DisplayHdr,
+    Image,
+    Fluidity,
+    Effects,
+    Screen,
     Controls,
-    OverlayHud,
-    Experimental,
+    General,
     Achievements,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 6] = [
-        Tab::Graphics,
-        Tab::DisplayHdr,
+    pub const ALL: [Tab; 7] = [
+        Tab::Image,
+        Tab::Fluidity,
+        Tab::Effects,
+        Tab::Screen,
         Tab::Controls,
-        Tab::OverlayHud,
-        Tab::Experimental,
+        Tab::General,
         Tab::Achievements,
-    ];
-
-    /// The tabs offered while the achievements tab is hidden.
-    pub const WITHOUT_ACHIEVEMENTS: [Tab; 5] = [
-        Tab::Graphics,
-        Tab::DisplayHdr,
-        Tab::Controls,
-        Tab::OverlayHud,
-        Tab::Experimental,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
-            Tab::Graphics => "Graphismes",
-            Tab::DisplayHdr => "Affichage et HDR",
+            Tab::Image => "Image",
+            Tab::Fluidity => "Fluidité",
+            Tab::Effects => "Effets",
+            Tab::Screen => "Écran",
             Tab::Controls => "Commandes",
-            Tab::OverlayHud => "Overlay et HUD",
-            Tab::Experimental => "Expérimental",
+            Tab::General => "Général",
             Tab::Achievements => "Succès",
         }
     }
 
-    pub(crate) fn short_label(self) -> &'static str {
+    /// The sentence under the category's title.
+    pub fn about(self) -> &'static str {
         match self {
-            Tab::Graphics => "Graphismes",
-            Tab::DisplayHdr => "Affichage",
-            Tab::Controls => "Commandes",
-            Tab::OverlayHud => "Overlay",
-            Tab::Experimental => "Labo",
-            Tab::Achievements => "Succès",
+            Tab::Image => "La qualité et la netteté de l'image.",
+            Tab::Fluidity => "Le nombre d'images par seconde et la réactivité.",
+            Tab::Effects => "Les effets ajoutés à l'image.",
+            Tab::Screen => "La fenêtre, la résolution et le HDR.",
+            Tab::Controls => "Le clavier, la souris et la manette.",
+            Tab::General => "Le compteur de FPS, le menu et le jeu.",
+            Tab::Achievements => "Les succès que tu as débloqués.",
         }
     }
 
+    /// The categories listed, Achievements (the last) only while they are on.
     pub(crate) fn shown(achievements_enabled: bool) -> &'static [Tab] {
-        if achievements_enabled { &Tab::ALL } else { &Tab::WITHOUT_ACHIEVEMENTS }
+        if achievements_enabled { &Tab::ALL } else { &Tab::ALL[..Tab::ALL.len() - 1] }
     }
 
     pub fn index(self) -> usize {
@@ -87,6 +75,50 @@ impl Tab {
         Tab::ALL[(self.index() as i32 + delta).rem_euclid(n) as usize]
     }
 }
+
+/// A row of the panel: its category, its setting and the line of help under its title.
+pub struct PanelRow {
+    pub tab: Tab,
+    pub id: SettingId,
+    pub help: &'static str,
+}
+
+const fn row(tab: Tab, id: SettingId, help: &'static str) -> PanelRow {
+    PanelRow { tab, id, help }
+}
+
+/// Everything the panel lists, in display order. The other settings are the launcher's.
+pub const PANEL: &[PanelRow] = &[
+    row(Tab::Image, SettingId::GraphicsPreset, "Règle toute l'image d'un coup."),
+    row(Tab::Image, SettingId::Upscaler, "Gagne des FPS. DLSS pour NVIDIA."),
+    row(Tab::Image, SettingId::UpscaleQuality, "Performance donne plus de FPS."),
+    row(Tab::Image, SettingId::RayReconstruction, "Nettoie la lumière et les reflets. NVIDIA RTX."),
+    row(Tab::Image, SettingId::RtQuality, "La finesse des lumières et des reflets."),
+    row(Tab::Image, SettingId::TextureDetail, "À baisser si la carte manque de mémoire."),
+    row(Tab::Image, SettingId::Sharpening, "Rend l'image plus nette."),
+    row(Tab::Fluidity, SettingId::FrameGen, "Ajoute des images entre les vraies."),
+    row(Tab::Fluidity, SettingId::Refresh, "Illimité donne le plus de FPS."),
+    row(Tab::Fluidity, SettingId::Vsync, "Évite les coupures horizontales à l'image."),
+    row(Tab::Fluidity, SettingId::Reflex, "Le jeu répond plus vite."),
+    row(Tab::Effects, SettingId::MotionBlur, "Floute les mouvements rapides."),
+    row(Tab::Effects, SettingId::DepthOfField, "Floute ce qui est loin du regard."),
+    row(Tab::Effects, SettingId::Vignette, "Assombrit les bords de l'écran."),
+    row(Tab::Effects, SettingId::HeatHaze, "L'air qui ondule quand il fait chaud."),
+    row(Tab::Screen, SettingId::WindowMode, "La façon dont le jeu remplit l'écran."),
+    row(Tab::Screen, SettingId::Resolution, "La taille de l'image du jeu."),
+    row(Tab::Screen, SettingId::Hdr, "Seulement si ton écran est HDR."),
+    row(Tab::Screen, SettingId::HdrPeak, "Le maximum que ton écran peut afficher."),
+    row(Tab::Screen, SettingId::HdrPaperWhite, "À baisser si l'image est trop claire."),
+    row(Tab::Controls, SettingId::OpenBindings, "Tes touches et la vitesse de la souris."),
+    row(Tab::Controls, SettingId::InvertY, "Pousser la souris fait regarder vers le bas."),
+    row(Tab::Controls, SettingId::FirstPerson, "La touche F7 la change aussi."),
+    row(Tab::Controls, SettingId::KeyboardDriving, "Avancer, freiner et frein à main au clavier."),
+    row(Tab::Controls, SettingId::DsHaptics, "Les vibrations fines de la DualSense."),
+    row(Tab::Controls, SettingId::DsTriggers, "La résistance des gâchettes de la DualSense."),
+    row(Tab::General, SettingId::PerfHud, "La touche F9 le change aussi."),
+    row(Tab::General, SettingId::PerfCorner, "Le coin de l'écran où il s'affiche."),
+    row(Tab::General, SettingId::PadChord, "Start et Select ensemble ouvrent ce menu."),
+];
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -561,17 +593,16 @@ impl SettingId {
         }
     }
 
-    pub fn listed(self) -> bool {
-        !UNLISTED.contains(&self)
+    /// The panel's row for this setting; none for the settings only the launcher shows.
+    pub fn panel_row(self) -> Option<&'static PanelRow> {
+        PANEL.iter().find(|r| r.id == self)
     }
 
-    /// True for a field of the game's settings block offered by Raw Engine Tweaks.
+    /// True for a field of the game's settings block (`raw_block`).
     pub fn is_raw(self) -> bool {
         self.canon().is_some_and(|canon| canon.section == "raw_block")
     }
 }
-
-pub const UNLISTED: [SettingId; 1] = [SettingId::DlssNr];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
@@ -594,13 +625,10 @@ pub struct Canon {
 pub struct SettingSpec {
     pub id: SettingId,
     pub label: &'static str,
-    pub home: Tab,
-    pub advanced: bool,
     pub when: When,
     pub control: Control,
     pub options: &'static [&'static str],
     pub default: u16,
-    pub blurb: [&'static str; 2],
 }
 
 pub mod value {
@@ -735,12 +763,10 @@ const fn game_choices<const N: usize>(id: SettingId) -> [&'static str; N] {
 }
 
 macro_rules! game_row {
-    ($id:ident, $home:ident, $control:ident, $label:literal, $first:literal, $second:literal) => {
+    ($id:ident, $control:ident, $label:literal) => {
         SettingSpec {
             id: SettingId::$id,
             label: $label,
-            home: Tab::$home,
-            advanced: true,
             when: match game_def(SettingId::$id).when {
                 game_settings::When::Now => When::Now,
                 game_settings::When::Reset => When::Reset,
@@ -751,7 +777,6 @@ macro_rules! game_row {
                 SettingId::$id,
             ),
             default: 0,
-            blurb: [$first, $second],
         }
     };
 }
@@ -760,156 +785,87 @@ pub const CATALOG: [SettingSpec; SETTING_COUNT] = [
     SettingSpec {
         id: SettingId::Upscaler,
         label: "Upscaler",
-        home: Tab::Graphics,
-        advanced: false,
         when: When::Reset,
         control: Control::Choice,
         options: &["DLSS", "FSR", "XeSS", "Désactivé", "DLSS RR", "DittoSR"],
         default: 0,
-        blurb: [
-            "Dessine moins de pixels, puis reconstruit une image nette.",
-            "Désactivé garde le scaler du jeu, DLSS convient à NVIDIA.",
-        ],
     },
     SettingSpec {
         id: SettingId::UpscaleQuality,
         label: "Qualité d'upscaling",
-        home: Tab::Graphics,
-        advanced: false,
         when: When::Reset,
         control: Control::Choice,
         options: &["Performance", "Équilibré", "Qualité", "Ultra qualité", "DLAA", "Ultra performance"],
         default: 2,
-        blurb: [
-            "À quel point le jeu est rendu sous la résolution de l'écran.",
-            "Performance donne le plus d'images, DLAA garde chaque pixel.",
-        ],
     },
     SettingSpec {
         id: SettingId::DlssPreset,
         label: "Préréglage DLSS",
-        home: Tab::Graphics,
-        advanced: true,
         when: When::Reset,
         control: Control::Choice,
         options: &["Auto", "Préréglage J", "Préréglage K", "Préréglage L", "Préréglage M"],
         default: 0,
-        blurb: [
-            "Choisit le modèle d'image NVIDIA qui nettoie le rendu.",
-            "Auto choisit un préréglage selon le mode de qualité DLSS.",
-        ],
     },
     SettingSpec {
         id: SettingId::RayReconstruction,
         label: "Ray Reconstruction",
-        home: Tab::Graphics,
-        advanced: false,
         when: When::Reset,
         control: Control::Toggle,
         options: OFF_ON,
         default: 0,
-        blurb: [
-            "L'IA NVIDIA nettoie la lumière et les reflets en ray tracing.",
-            "Nécessite DLSS comme upscaler.",
-        ],
     },
     SettingSpec {
         id: SettingId::RtQuality,
         label: "Qualité du ray tracing",
-        home: Tab::Graphics,
-        advanced: false,
         when: When::Reset,
         control: Control::Choice,
         options: &["Par défaut (origine)", "Net", "Max", "Auto", "Brut", "RR"],
         default: 0,
-        blurb: [
-            "Affine le nettoyage de l'éclairage ray tracing à chaque image.",
-            "Par défaut garde le rendu d'origine, Net et Max sont plus nets.",
-        ],
     },
     SettingSpec {
         id: SettingId::PathTracing,
         label: "Path tracing",
-        home: Tab::Experimental,
-        advanced: false,
         when: When::Reset,
         control: Control::Choice,
         options: &["Désactivé", "Allégé", "Complet"],
         default: 0,
-        blurb: [
-            "Expérimental : lumière indirecte, ombres du soleil en Complet.",
-            "Prochaine réinitialisation d'image, avec DLSS RR et GI Ultra.",
-        ],
     },
     SettingSpec {
         id: SettingId::StandaloneRtao,
         label: "RTAO autonome",
-        home: Tab::Experimental,
-        advanced: false,
         when: When::Reset,
         control: Control::Toggle,
         options: OFF_ON,
         default: 0,
-        blurb: [
-            "Expérimental : ombrage de contact ray tracing sans path tracing.",
-            "Avec DLSS, DLAA, FSR et XeSS, le path tracing le remplace.",
-        ],
     },
     SettingSpec {
         id: SettingId::RtDistantFull,
         label: "Ombres RT lointaines pleine résolution",
-        home: Tab::Experimental,
-        advanced: false,
         when: When::Now,
         control: Control::Toggle,
         options: OFF_ON,
         default: 0,
-        blurb: [
-            "Expérimental : trace les ombres RT lointaines à chaque pixel.",
-            "Les changements s'appliquent immédiatement.",
-        ],
     },
-    game_row!(
-        RrPreset,
-        Graphics,
-        Choice,
-        "Préréglage Ray Reconstruction",
-        "Choisit le modèle DLSS Ray Reconstruction.",
-        "Par défaut suit le préréglage du moteur."
-    ),
+    game_row!(RrPreset, Choice, "Préréglage Ray Reconstruction"),
     SettingSpec {
         id: SettingId::RrMode,
         label: "Mode Ray Reconstruction",
-        home: Tab::Graphics,
-        advanced: true,
         when: When::Reset,
         control: Control::Choice,
         options: &["Auto", "DLAA", "Qualité", "Équilibré", "Performance", "Ultra performance"],
         default: 0,
-        blurb: [
-            "Netteté de l'image quand Ray Reconstruction est actif.",
-            "Auto suit la qualité d'upscaling.",
-        ],
     },
     SettingSpec {
         id: SettingId::FrameGen,
         label: "Génération d'images",
-        home: Tab::Graphics,
-        advanced: false,
         when: When::Reset,
         control: Control::Choice,
         options: &["Désactivé", "2×", "3×", "4×", "5×", "6×"],
         default: 0,
-        blurb: [
-            "Insère des images entre les vraies pour fluidifier le mouvement.",
-            "Ajoute un peu de latence, idéal au-dessus de 60 FPS.",
-        ],
     },
     SettingSpec {
         id: SettingId::StreamlineFg,
         label: "Moteur de génération d'images",
-        home: Tab::Graphics,
-        advanced: false,
         when: When::Start,
         control: Control::Choice,
         options: &[
@@ -922,77 +878,43 @@ pub const CATALOG: [SettingSpec; SETTING_COUNT] = [
             FgBackend::Mvfg.label(),
         ],
         default: 0,
-        blurb: [
-            "Auto choisit un moteur selon l'upscaler et le matériel.",
-            "Même fournisseur : réinitialisation. Sinon : redémarrage.",
-        ],
     },
     SettingSpec {
         id: SettingId::FgCamera,
         label: "Mode caméra FG",
-        home: Tab::Graphics,
-        advanced: false,
         when: When::Now,
         control: Control::Choice,
         options: &["Projection", "Réelle (par défaut)"],
         default: 1,
-        blurb: ["", ""],
     },
     SettingSpec {
         id: SettingId::Reflex,
-        label: "NVIDIA Reflex",
-        home: Tab::Graphics,
-        advanced: false,
+        label: "Réduction de latence",
         when: When::Now,
         control: Control::Choice,
         options: &["Désactivé", "Activé", "Activé + Boost", "Frame Warp"],
         default: 1,
-        blurb: [
-            "Réduit le délai entre l'appui sur une touche et son effet.",
-            "Boost va un peu plus loin au prix d'un peu plus d'énergie.",
-        ],
     },
     SettingSpec {
         id: SettingId::Refresh,
         label: "Limite d'images par seconde",
-        home: Tab::DisplayHdr,
-        advanced: false,
         when: When::Now,
         control: Control::Choice,
         options: &["Illimité", "30 FPS", "40 FPS", "60 FPS", "120 FPS", "240 FPS"],
         default: 0,
-        blurb: [
-            "Plafonne le nombre d'images dessinées par seconde.",
-            "Un plafond stabilise le mouvement et calme les ventilateurs.",
-        ],
     },
     SettingSpec {
         id: SettingId::Hdr,
         label: "Sortie HDR",
-        home: Tab::DisplayHdr,
-        advanced: false,
         when: When::Start,
         control: Control::Toggle,
         options: OFF_ON,
         default: 0,
-        blurb: [
-            "Hautes lumières plus vives et couleurs riches sur écran HDR.",
-            "À activer seulement si votre écran prend en charge le HDR.",
-        ],
     },
-    game_row!(
-        Exposure,
-        DisplayHdr,
-        Slider,
-        "Exposition (EV)",
-        "Éclaircit ou assombrit l'image finale.",
-        "Zéro garde la luminosité d'origine."
-    ),
+    game_row!(Exposure, Slider, "Exposition (EV)"),
     SettingSpec {
         id: SettingId::HdrPeak,
-        label: "Luminosité max HDR",
-        home: Tab::DisplayHdr,
-        advanced: false,
+        label: "Luminosité maximale",
         when: When::Now,
         control: Control::Slider,
         options: &[
@@ -1012,194 +934,101 @@ pub const CATALOG: [SettingSpec; SETTING_COUNT] = [
             "Écran",
         ],
         default: 97,
-        blurb: [
-            "Indique au jeu la luminosité maximale de votre écran.",
-            "Réglez selon l'écran : ni écrêtage ni hautes lumières ternes.",
-        ],
     },
     SettingSpec {
         id: SettingId::Sharpening,
         label: "Netteté",
-        home: Tab::Graphics,
-        advanced: false,
         when: When::Now,
         control: Control::Slider,
         options: &["Désactivé", "0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1.0"],
         default: 0,
-        blurb: [
-            "Rend l'image upscalée plus nette.",
-            "Trop forte, elle durcit les contours.",
-        ],
     },
     SettingSpec {
         id: SettingId::TextureDetail,
         label: "Détail des textures",
-        home: Tab::Graphics,
-        advanced: false,
         when: When::Now,
         control: Control::Choice,
         options: &["Complet", "1 niveau en moins", "2 niveaux en moins"],
         default: 0,
-        blurb: [
-            "Moins de détail libère la VRAM et stabilise la fluidité.",
-            "Complet garde le détail de texture maximal.",
-        ],
     },
     SettingSpec {
         id: SettingId::MotionBlur,
         label: "Flou de mouvement",
-        home: Tab::Graphics,
-        advanced: false,
         when: When::Reset,
         control: Control::Choice,
         options: &["Désactivé", "25%", "50%", "75%", "100%", "150%", "200%"],
         default: 4,
-        blurb: [
-            "Règle le flou des mouvements rapides.",
-            "100% est l'intensité standard du jeu.",
-        ],
     },
-    game_row!(
-        HudPlacement,
-        OverlayHud,
-        Choice,
-        "Position du HUD",
-        "Déplace le radar vers les bords d'un écran ultra-large.",
-        "Centré garde la position d'origine."
-    ),
-    game_row!(
-        HudScale,
-        OverlayHud,
-        Slider,
-        "Échelle du HUD",
-        "Change la taille du radar en bas à gauche.",
-        "100% garde sa taille d'origine."
-    ),
-    game_row!(
-        Language,
-        OverlayHud,
-        Choice,
-        "Langue",
-        "Définit la langue du menu et du HUD de performance.",
-        "Par défaut suit la langue du système."
-    ),
+    game_row!(HudPlacement, Choice, "Position du HUD"),
+    game_row!(HudScale, Slider, "Échelle du HUD"),
+    game_row!(Language, Choice, "Langue"),
     SettingSpec {
         id: SettingId::PerfHud,
-        label: "Overlay de performance",
-        home: Tab::OverlayHud,
-        advanced: false,
+        label: "Compteur de FPS",
         when: When::Now,
         control: Control::Choice,
         options: &["Désactivé", "Compact", "Détaillé"],
         default: value::HUD_COMPACT,
-        blurb: [
-            "Affiche la fluidité et le temps d'image pendant le jeu.",
-            "Appuyez sur F9 pour en changer à tout moment.",
-        ],
     },
     SettingSpec {
         id: SettingId::OpenBindings,
         label: OPEN_BINDINGS_LABEL,
-        home: Tab::Controls,
-        advanced: false,
         when: When::Now,
         control: Control::Button,
         options: &[""],
         default: 0,
-        blurb: [
-            "Lie chaque action à une touche du clavier ou de la souris.",
-            "Entrée ou un clic ouvre le panneau des touches.",
-        ],
     },
     SettingSpec {
         id: SettingId::Prompts,
         label: "Icônes des boutons",
-        home: Tab::Controls,
-        advanced: false,
         when: When::Now,
         control: Control::Choice,
         options: &["Auto", "Xbox", "PlayStation", "Clavier", "Steam"],
         default: 0,
-        blurb: [
-            "Choisit les icônes de boutons affichées par le jeu.",
-            "Auto suit la dernière manette ou le clavier utilisé.",
-        ],
     },
     SettingSpec {
         id: SettingId::ReduceMotion,
         label: "Réduire les animations",
-        home: Tab::OverlayHud,
-        advanced: false,
         when: When::Now,
         control: Control::Toggle,
         options: OFF_ON,
         default: 0,
-        blurb: [
-            "Désactive les glissements et fondus de ce menu.",
-            "Les changements s'appliquent immédiatement.",
-        ],
     },
     SettingSpec {
         id: SettingId::BootHint,
         label: "Rappel au démarrage",
-        home: Tab::OverlayHud,
-        advanced: true,
         when: When::Now,
         control: Control::Toggle,
         options: OFF_ON,
         default: 1,
-        blurb: [
-            "Affiche un bref rappel des touches du menu au lancement du jeu.",
-            "Il disparaît de lui-même après quelques secondes.",
-        ],
     },
     SettingSpec {
         id: SettingId::PadChord,
-        label: "Combinaison manette du menu",
-        home: Tab::OverlayHud,
-        advanced: false,
+        label: "Ouvrir à la manette",
         when: When::Now,
         control: Control::Toggle,
         options: OFF_ON,
         default: 1,
-        blurb: [
-            "Désactivé : Start/Select agissent de suite, F10 ouvre le menu.",
-            "Activé : Start+Select l'ouvre aussi, après un court délai.",
-        ],
     },
     SettingSpec {
         id: SettingId::FrameWarp,
         label: "Reflex 2 Frame Warp (Exp.)",
-        home: Tab::Graphics,
-        advanced: true,
         when: When::Start,
         control: Control::Toggle,
         options: OFF_ON,
         default: 0,
-        blurb: [
-            "Expérimental : recale la vue sur l'entrée avant l'affichage.",
-            "Présenteur natif (sans FG Streamline/XeSS). Redémarrage requis.",
-        ],
     },
     SettingSpec {
         id: SettingId::DlssNr,
         label: "DLSS 5 Rendu neuronal (Exp.)",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Start,
         control: Control::Toggle,
         options: OFF_ON,
         default: 0,
-        blurb: [
-            "Expérimental : rééclaire les images upscalées avec DLSS 5.",
-            "Nécessite DLSS ou RR et un pilote compatible, sinon repli.",
-        ],
     },
     SettingSpec {
         id: SettingId::HdrPaperWhite,
-        label: "Blanc de référence HDR",
-        home: Tab::DisplayHdr,
-        advanced: false,
+        label: "Luminosité générale",
         when: When::Now,
         control: Control::Slider,
         options: &[
@@ -1207,184 +1036,116 @@ pub const CATALOG: [SettingSpec; SETTING_COUNT] = [
             "220 nits", "250 nits", "300 nits", "350 nits", "400 nits", "450 nits", "500 nits",
         ],
         default: 6,
-        blurb: [
-            "Règle la luminosité des tons moyens hors pics en HDR.",
-            "200 nits est la référence, ajustez selon l'éclairage ambiant.",
-        ],
     },
     SettingSpec {
         id: SettingId::KbmEnabled,
         label: "Souris et clavier",
-        home: Tab::Controls,
-        advanced: false,
         when: When::Now,
         control: Control::Toggle,
         options: OFF_ON,
         default: 1,
-        blurb: [
-            "Active la souris et le clavier PC en plus des manettes.",
-            "S'applique en direct sans redémarrer le jeu.",
-        ],
     },
     SettingSpec {
         id: SettingId::KeyboardDriving,
         label: "Conduite au clavier",
-        home: Tab::Controls,
-        advanced: false,
         when: When::Now,
         control: Control::Toggle,
         options: OFF_ON,
         default: 0,
-        blurb: [
-            "W/S pour accélérer/freiner, Espace pour le frein à main.",
-            "S'applique en direct sans redémarrer le jeu.",
-        ],
     },
     SettingSpec {
         id: SettingId::HeatHaze,
-        label: "Brume de chaleur",
-        home: Tab::Graphics,
-        advanced: false,
+        label: "Ondes de chaleur",
         when: When::Now,
         control: Control::Toggle,
         options: OFF_ON,
         default: 1,
-        blurb: ["Active l'effet de distorsion thermique.", "Concerne les ondes de chaleur des véhicules et du décor."],
     },
     SettingSpec {
         id: SettingId::DepthOfField,
         label: "Profondeur de champ",
-        home: Tab::Graphics,
-        advanced: false,
         when: When::Now,
         control: Control::Toggle,
         options: OFF_ON,
         default: 1,
-        blurb: ["Active le flou de profondeur de champ.", "Peut modifier la mise au point en cinématique et en jeu."],
     },
     SettingSpec {
         id: SettingId::Vignette,
-        label: "Vignettage (bords sombres)",
-        home: Tab::Graphics,
-        advanced: false,
+        label: "Vignettage",
         when: When::Now,
         control: Control::Toggle,
         options: OFF_ON,
         default: 1,
-        blurb: ["Active l'assombrissement des bords de l'écran.", "Désactivez-le pour enlever les bords sombres en direct."],
     },
     SettingSpec {
         id: SettingId::Resolution,
         label: "Résolution",
-        home: Tab::DisplayHdr,
-        advanced: false,
         when: When::Start,
         control: Control::Choice,
         options: &["Comme l'écran", "5120x2160", "3840x2160", "5120x1440", "3840x1600", "3440x1440", "2560x1600", "2560x1440", "2560x1080", "1920x1200", "1920x1080", "1664x936", "1280x720"],
         default: 0,
-        blurb: ["Définit la taille d'affichage du jeu au démarrage.", "Comme l'écran reprend la taille d'écran du lanceur."],
     },
     SettingSpec {
         id: SettingId::Vsync,
-        label: "VSync",
-        home: Tab::DisplayHdr,
-        advanced: false,
+        label: "Synchronisation verticale",
         when: When::Now,
         control: Control::Toggle,
         options: OFF_ON,
         default: 0,
-        blurb: ["Synchronise l'affichage avec le rafraîchissement de l'écran.", "Les changements s'appliquent immédiatement."],
     },
-    game_row!(
-        VramLimit,
-        Experimental,
-        Choice,
-        "Limite de mémoire vidéo",
-        "Plafonne textures et réserves à une part de la mémoire GPU.",
-        "Désactivé utilise le budget normal du moteur."
-    ),
-    game_row!(
-        NvapiCvv,
-        Experimental,
-        Choice,
-        "VRAM visible par le CPU (NVAPI CVV)",
-        "VRAM visible par le CPU sur les cartes NVIDIA compatibles.",
-        "Nécessite Resizable BAR. Redémarrage requis pour appliquer."
-    ),
+    game_row!(VramLimit, Choice, "Limite de mémoire vidéo"),
+    game_row!(NvapiCvv, Choice, "VRAM visible par le CPU (NVAPI CVV)"),
     SettingSpec {
         id: SettingId::RtGiUltra,
         label: "GI ray tracing Ultra",
-        home: Tab::Experimental,
-        advanced: false,
         when: When::Reset,
         control: Control::Toggle,
         options: OFF_ON,
         default: 0,
-        blurb: [
-            "Améliore la qualité de la lumière indirecte en ray tracing.",
-            "Consomme plus de temps GPU et de mémoire vidéo.",
-        ],
     },
     SettingSpec {
         id: SettingId::ControlPreset,
         label: "Préréglage clavier et souris",
-        home: Tab::Controls,
-        advanced: false,
         when: When::Now,
         control: Control::Choice,
         options: &["D'origine", "Vodka", "Classique", "Personnalisé"],
         default: 0,
-        blurb: ["Choisit la disposition clavier et souris.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::FirstPerson,
-        label: "Vue à la première personne",
-        home: Tab::Controls,
-        advanced: false,
+        label: "Première personne",
         when: When::Now,
         control: Control::Toggle,
         options: OFF_ON,
         default: 0,
-        blurb: ["Change la caméra du jeu. F7 la bascule aussi.", "S'applique à pied et au volant."],
     },
     SettingSpec {
         id: SettingId::TouchpadMap,
         label: "Gestes DualSense sur la carte",
-        home: Tab::Controls,
-        advanced: false,
         when: When::Now,
         control: Control::Toggle,
         options: OFF_ON,
         default: 1,
-        blurb: ["Glissez pour déplacer la carte, pincez pour zoomer.", "Les clics du pavé tactile gardent leur fonction."],
     },
     SettingSpec {
         id: SettingId::PadFirstPerson,
         label: "Raccourci première personne",
-        home: Tab::Controls,
-        advanced: false,
         when: When::Now,
         control: Control::Choice,
         options: &["Désactivé", "Carré / X + croix bas", "L3 + R3", "Poignée droite Steam"],
         default: value::PAD_FIRST_PERSON_OFF,
-        blurb: ["Bascule entre première et troisième personne à la manette.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::WindowMode,
-        label: "Mode fenêtre",
-        home: Tab::DisplayHdr,
-        advanced: false,
+        label: "Mode de fenêtre",
         when: When::Now,
         control: Control::Choice,
         options: &["Fenêtre sans bordure", "Plein écran", "Fenêtré"],
         default: value::WINDOW_BORDERLESS,
-        blurb: ["Choisit comment la fenêtre du jeu remplit l'écran.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::HdrBrightness,
         label: "Luminosité HDR",
-        home: Tab::DisplayHdr,
-        advanced: false,
         when: When::Now,
         control: Control::Slider,
         options: &[
@@ -1394,1732 +1155,1138 @@ pub const CATALOG: [SettingSpec; SETTING_COUNT] = [
             "3.00", "4.00",
         ],
         default: value::HDR_BRIGHTNESS_NEUTRAL,
-        blurb: [
-            "Ajuste la luminosité HDR sous le pic.",
-            "Les changements s'appliquent immédiatement.",
-        ],
     },
     SettingSpec {
         id: SettingId::SharpenMode,
         label: "Mode de netteté",
-        home: Tab::Graphics,
-        advanced: false,
         when: When::Now,
         control: Control::Choice,
         options: &["NVIDIA NIS", "FidelityFX CAS"],
         default: value::SHARPEN_CAS,
-        blurb: ["Choisit le filtre qui accentue la netteté de l'image.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::DsTriggers,
-        label: "Gâchettes adaptatives DualSense",
-        home: Tab::Controls,
-        advanced: false,
+        label: "Gâchettes adaptatives",
         when: When::Now,
         control: Control::Toggle,
         options: OFF_ON,
         default: 1,
-        blurb: ["Ajoute résistance et effets aux gâchettes DualSense.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::DsHaptics,
-        label: "Retour haptique DualSense",
-        home: Tab::Controls,
-        advanced: false,
+        label: "Retour haptique",
         when: When::Now,
         control: Control::Toggle,
         options: OFF_ON,
         default: 1,
-        blurb: ["Joue l'audio du jeu via les moteurs haptiques DualSense.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::DsPs5Feel,
         label: "Sensations PS5 DualSense",
-        home: Tab::Controls,
-        advanced: false,
         when: When::Start,
         control: Control::Choice,
         options: &["Auto", "Activé", "Désactivé"],
         default: 0,
-        blurb: [
-            "Applique les réglages de vibration PS5 aux manettes DualSense",
-            "uniquement. Auto le désactive pour les manettes Xbox.",
-        ],
     },
     SettingSpec {
         id: SettingId::Achievements,
         label: "Succès",
-        home: Tab::OverlayHud,
-        advanced: false,
         when: When::Now,
         control: Control::Toggle,
         options: OFF_ON,
         default: 1,
-        blurb: [
-            "Suit les succès hors ligne et affiche l'onglet Succès.",
-            "Désactivé : plus de capture de succès ni d'écriture disque.",
-        ],
     },
     SettingSpec {
         id: SettingId::AimVignette,
         label: "Vignettage visée et vitesse",
-        home: Tab::Graphics,
-        advanced: false,
         when: When::Start,
         control: Control::Toggle,
         options: OFF_ON,
         default: 1,
-        blurb: [
-            "Assombrit les bords en visant ou à grande vitesse.",
-            "Aussi coupé si Vignettage est désactivé. Prochain démarrage.",
-        ],
     },
     SettingSpec {
         id: SettingId::PerfOverlayStyle,
         label: "Style du moniteur FPS",
-        home: Tab::OverlayHud,
-        advanced: false,
         when: When::Now,
         control: Control::Choice,
         options: &["Moderne", "Classique (v0.6.3)"],
         default: value::PERF_STYLE_MODERN,
-        blurb: [
-            "Barre moderne ou HUD verre dépoli de la v0.6.3.",
-            "Classique montre les puces de fonctions et un graphe étendu.",
-        ],
     },
     SettingSpec {
         id: SettingId::OverlayStyle,
         label: "Style du menu F10",
-        home: Tab::OverlayHud,
-        advanced: false,
         when: When::Now,
         control: Control::Choice,
         options: &["Moderne (v0.8)", "Classique (ancien OG)"],
         default: value::OVERLAY_STYLE_MODERN,
-        blurb: [
-            "Classique rétablit le menu F10 d'origine et toutes ses options.",
-            "Appuyez sur M dedans pour le panneau compact.",
-        ],
     },
     SettingSpec {
         id: SettingId::PerfCorner,
-        label: "Coin de l'overlay",
-        home: Tab::OverlayHud,
-        advanced: false,
+        label: "Position du compteur",
         when: When::Now,
         control: Control::Choice,
         options: &["Haut droite", "Haut centre", "Haut gauche", "Bas droite", "Bas gauche"],
         default: value::CORNER_TOP_RIGHT,
-        blurb: [
-            "Définit où le moniteur FPS se place à l'écran.",
-            "Les changements s'appliquent immédiatement.",
-        ],
     },
     SettingSpec {
         id: SettingId::ShaderToast,
-        label: "Notification compilation shaders",
-        home: Tab::OverlayHud,
-        advanced: false,
+        label: "Message des shaders",
         when: When::Now,
         control: Control::Toggle,
         options: OFF_ON,
         default: value::ON,
-        blurb: [
-            "Affiche l'état de compilation des shaders pendant le jeu.",
-            "Désactivez pour masquer ces notifications en jeu.",
-        ],
     },
     SettingSpec {
         id: SettingId::WeatherFix,
         label: "Correctif météo saisonnière",
-        home: Tab::Experimental,
-        advanced: false,
         when: When::Start,
         control: Control::Toggle,
         options: OFF_ON,
         default: 1,
-        blurb: [
-            "Corrige la météo saisonnière en gardant celle de l'histoire.",
-            "Chapitres 1-3 secs par nature. Effet au prochain démarrage.",
-        ],
     },
     SettingSpec {
         id: SettingId::RainFix,
         label: "Correctif pluie en exploration",
-        home: Tab::Experimental,
-        advanced: false,
         when: When::Now,
         control: Control::Toggle,
         options: OFF_ON,
         default: 1,
-        blurb: [
-            "Rétablit la pluie en exploration libre hors missions.",
-            "Chapitres 1-3 secs par nature. S'applique en direct.",
-        ],
     },
     SettingSpec {
         id: SettingId::FirstPersonFov,
         label: "FOV première personne (Expérimental)",
-        home: Tab::Experimental,
-        advanced: false,
         when: When::Now,
         control: Control::Slider,
         options: &["Désactivé", "60°", "61°", "62°", "63°", "64°", "65°", "66°", "67°", "68°", "69°", "70°", "71°", "72°", "73°", "74°", "75°", "76°", "77°", "78°", "79°", "80°", "81°", "82°", "83°", "84°", "85°", "86°", "87°", "88°", "89°", "90°", "91°", "92°", "93°", "94°", "95°", "96°", "97°", "98°", "99°", "100°", "101°", "102°", "103°", "104°", "105°", "106°", "107°", "108°", "109°", "110°", "111°", "112°", "113°", "114°", "115°", "116°", "117°", "118°", "119°", "120°"],
         default: 0,
-        blurb: [
-            "Expérimental : champ de vision horizontal de base en 16:9.",
-            "Désactivé garde la vue du jeu. Version 1.0.2.1 uniquement.",
-        ],
     },
     SettingSpec {
         id: SettingId::LookSensitivity,
         label: "Sensibilité de la souris",
-        home: Tab::Controls,
-        advanced: false,
         when: When::Now,
         control: Control::Choice,
         options: &["0.25", "0.5", "0.75", "1.0", "1.25", "1.5", "2.0", "3.0"],
         default: 3,
-        blurb: ["Rotation de la caméra par pouce de déplacement de la souris.", "Enregistré dans controls.ini et appliqué en direct."],
     },
     SettingSpec {
         id: SettingId::InvertY,
-        label: "Inverser l'axe Y souris",
-        home: Tab::Controls,
-        advanced: false,
+        label: "Inverser l'axe vertical",
         when: When::Now,
         control: Control::Toggle,
         options: OFF_ON,
         default: 0,
-        blurb: ["Pousser la souris regarde vers le bas au lieu du haut.", "Enregistré dans controls.ini et appliqué en direct."],
     },
     SettingSpec {
         id: SettingId::WheelInvert,
         label: "Inverser la molette",
-        home: Tab::Controls,
-        advanced: false,
         when: When::Now,
         control: Control::Toggle,
         options: OFF_ON,
         default: 0,
-        blurb: ["Inverse le sens de défilement des roues d'armes et radio.", "Enregistré dans controls.ini et appliqué en direct."],
     },
     SettingSpec {
         id: SettingId::VehicleAutoCenter,
         label: "Recentrage caméra véhicule",
-        home: Tab::Controls,
-        advanced: false,
         when: When::Now,
         control: Control::Choice,
         options: &["Activé", "Auto (1.5 s)", "Désactivé"],
         default: 0,
-        blurb: ["Si la caméra de conduite revient derrière la voiture.", "Auto attend 1,5 s après un mouvement de la souris."],
     },
     SettingSpec {
         id: SettingId::MixedInput,
         label: "Entrées mixtes",
-        home: Tab::Controls,
-        advanced: false,
         when: When::Now,
         control: Control::Toggle,
         options: OFF_ON,
         default: 1,
-        blurb: ["Permet de jouer manette, souris et clavier en même temps.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::TextureBias,
         label: "Biais LOD des textures",
-        home: Tab::Graphics,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Auto", "0", "0.25", "0.5", "0.75", "1", "1.25", "1.5", "2"],
         default: 0,
-        blurb: ["Plus haut, des textures plus nettes sont choisies plus tôt.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::ViewDistance,
         label: "Distance d'affichage",
-        home: Tab::Graphics,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["75%", "100%", "125%", "150%"],
         default: 1,
-        blurb: ["Jusqu'où le jeu garde le détail complet du décor.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::SoftShadows,
         label: "Ombres douces",
-        home: Tab::Graphics,
-        advanced: true,
         when: When::Reset,
         control: Control::Choice,
         options: &["Par défaut", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Douceur des bords d'ombre, Par défaut garde celle du jeu.", "S'applique à la prochaine réinitialisation d'image."],
     },
     SettingSpec {
         id: SettingId::LodScale,
         label: "Échelle du niveau de détail",
-        home: Tab::Graphics,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Par défaut", "0.25", "0.5", "0.75", "1", "1.5", "2", "4"],
         default: 0,
-        blurb: ["Règle quand les modèles lointains changent de détail.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::Aniso16,
         label: "Filtrage anisotrope 16x",
-        home: Tab::Graphics,
-        advanced: true,
         when: When::Start,
         control: Control::Toggle,
         options: OFF_ON,
         default: 1,
-        blurb: ["Garde les textures nettes sous les angles rasants.", "Prend effet au prochain démarrage du jeu."],
     },
     SettingSpec {
         id: SettingId::HairTileShadows,
         label: "Ombres des cheveux",
-        home: Tab::Graphics,
-        advanced: true,
         when: When::Start,
         control: Control::Toggle,
         options: OFF_ON,
         default: 1,
-        blurb: ["Auto-ombrage des cheveux des personnages.", "Prend effet au prochain démarrage du jeu."],
     },
     SettingSpec {
         id: SettingId::TreeTessellation,
         label: "Tessellation des arbres",
-        home: Tab::Graphics,
-        advanced: true,
         when: When::Start,
         control: Control::Toggle,
         options: OFF_ON,
         default: 0,
-        blurb: ["Ajoute de la géométrie aux troncs et aux branches.", "Prend effet au prochain démarrage du jeu."],
     },
     SettingSpec {
         id: SettingId::DirectionalShadowQuality,
         label: "Qualité des ombres du soleil",
-        home: Tab::Graphics,
-        advanced: true,
         when: When::Reset,
         control: Control::Choice,
         options: &["Par défaut", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Résolution des ombres projetées par le soleil et la lune.", "S'applique à la prochaine réinitialisation d'image."],
     },
     SettingSpec {
         id: SettingId::SunShadowSharpness,
         label: "Netteté des ombres du soleil",
-        home: Tab::Graphics,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["100%", "150%", "200%", "300%", "400%", "500%", "700%", "1000%", "2000%"],
         default: 0,
-        blurb: ["Plus haut, le flou des bords d'ombre du soleil se resserre.", "Idéal avec ombres du soleil en Ultra. Effet immédiat."],
     },
     SettingSpec {
         id: SettingId::LocalShadowQuality,
         label: "Qualité des ombres locales",
-        home: Tab::Graphics,
-        advanced: true,
         when: When::Reset,
         control: Control::Choice,
         options: &["Par défaut", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Résolution des ombres des lampes et des phares.", "S'applique à la prochaine réinitialisation d'image."],
     },
     SettingSpec {
         id: SettingId::VolumetricsQuality,
         label: "Qualité des volumétriques",
-        home: Tab::Graphics,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Par défaut", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Détail du brouillard, de la brume et des rais de lumière.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::ReflectionQuality,
         label: "Qualité des reflets",
-        home: Tab::Graphics,
-        advanced: true,
         when: When::Reset,
         control: Control::Choice,
         options: &["Par défaut", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Détail des reflets sur le verre, les voitures et l'eau.", "S'applique à la prochaine réinitialisation d'image."],
     },
     SettingSpec {
         id: SettingId::WaterQuality,
         label: "Qualité de l'eau",
-        home: Tab::Graphics,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Par défaut", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Détail des surfaces d'eau et des vagues.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::CardBudget,
         label: "Budget mémoire graphique",
-        home: Tab::Graphics,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Par défaut", "4096 Mo", "6144 Mo", "8192 Mo", "10240 Mo", "12288 Mo"],
         default: 0,
-        blurb: ["Mémoire vidéo que le jeu peut utiliser pour ses ressources.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::ScalingMode,
         label: "Échelle de rendu du jeu",
-        home: Tab::Graphics,
-        advanced: true,
         when: When::Reset,
         control: Control::Choice,
         options: &["Par défaut", "1/1", "1/2", "2/3", "3/4", "4/5", "5/6", "7/8", "9/10", "11/12", "14/15", "29/30"],
         default: 0,
-        blurb: ["L'échelle de rendu propre au jeu avant upscaling.", "S'applique à la prochaine réinitialisation d'image."],
     },
     SettingSpec {
         id: SettingId::Taa,
         label: "Anticrénelage temporel (TAA)",
-        home: Tab::Graphics,
-        advanced: true,
         when: When::Reset,
         control: Control::Choice,
         options: &["Par défaut", "Désactivé", "Bas", "Élevé"],
         default: 0,
-        blurb: ["Le TAA propre au jeu, les upscalers le remplacent.", "S'applique à la prochaine réinitialisation d'image."],
     },
     SettingSpec {
         id: SettingId::Gamma,
         label: "Gamma",
-        home: Tab::Graphics,
-        advanced: true,
         when: When::Now,
         control: Control::Slider,
         options: &["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30"],
         default: 15,
-        blurb: ["Luminosité des zones sombres, 15 est la valeur du jeu.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::StreamBudget,
         label: "Budget de streaming",
-        home: Tab::Graphics,
-        advanced: true,
         when: When::Start,
         control: Control::Choice,
         options: &["Par défaut", "2000 Mo", "3000 Mo", "4000 Mo", "5000 Mo", "6000 Mo"],
         default: 0,
-        blurb: ["Mémoire réservée au chargement du monde en déplacement.", "Prend effet au prochain démarrage du jeu."],
     },
     SettingSpec {
         id: SettingId::MotionBlurLimit,
         label: "Limite du flou de mouvement",
-        home: Tab::Graphics,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["4", "8", "12", "16", "24", "32"],
         default: 3,
-        blurb: ["Plus longue traînée de flou dessinée par le jeu.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::FramePacing,
         label: "Cadencement des images",
-        home: Tab::DisplayHdr,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Manuel", "Auto (VRR)"],
         default: 0,
-        blurb: ["Auto (VRR) plafonne juste sous la plage de rafraîchissement.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::NoTearing,
         label: "Sans déchirure",
-        home: Tab::DisplayHdr,
-        advanced: true,
         when: When::Now,
         control: Control::Toggle,
         options: OFF_ON,
         default: 0,
-        blurb: ["Attend l'écran pour que les images ne se déchirent jamais.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::SyncInterval,
         label: "Intervalle de synchro",
-        home: Tab::DisplayHdr,
-        advanced: true,
         when: When::Reset,
         control: Control::Choice,
         options: &["Par défaut", "1", "2", "3", "4"],
         default: 0,
-        blurb: ["Rafraîchissements attendus par le jeu entre deux images.", "S'applique à la prochaine réinitialisation d'image."],
     },
     SettingSpec {
         id: SettingId::BackgroundFps,
         label: "FPS en arrière-plan",
-        home: Tab::DisplayHdr,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Sans limite", "10", "15", "20", "30", "40", "45", "60", "90", "120", "144", "165", "240"],
         default: 4,
-        blurb: ["Plafond d'images quand la fenêtre du jeu est en arrière-plan.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::HdrAuto,
         label: "HDR automatique",
-        home: Tab::DisplayHdr,
-        advanced: true,
         when: When::Start,
         control: Control::Toggle,
         options: OFF_ON,
         default: 1,
-        blurb: ["Active le HDR quand Windows l'a activé pour l'écran.", "Prend effet au prochain démarrage du jeu."],
     },
     SettingSpec {
         id: SettingId::HdrTonemap,
         label: "Mappage tonal HDR",
-        home: Tab::DisplayHdr,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Jeu", "Désactivé", "RenoDRT", "RenoDX", "PsychoV", "ACES", "DICE", "Reinhard"],
         default: 0,
-        blurb: ["Comment les hautes lumières HDR sont adaptées à l'écran.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::DsHapticsGain,
         label: "Gain haptique DualSense",
-        home: Tab::Controls,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["-12 dB", "-11 dB", "-10 dB", "-9 dB", "-8 dB", "-7 dB", "-6 dB", "-5 dB", "-4 dB", "-3 dB", "-2 dB", "-1 dB", "0 dB", "+1 dB", "+2 dB", "+3 dB", "+4 dB", "+5 dB", "+6 dB", "+7 dB", "+8 dB", "+9 dB", "+10 dB", "+11 dB", "+12 dB"],
         default: 12,
-        blurb: ["Intensité du retour haptique DualSense.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::DsTriggerStrength,
         label: "Force des gâchettes DualSense",
-        home: Tab::Controls,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["0%", "5%", "10%", "15%", "20%", "25%", "30%", "35%", "40%", "45%", "50%", "55%", "60%", "65%", "70%", "75%", "80%", "85%", "90%", "95%", "100%"],
         default: 20,
-        blurb: ["Résistance des gâchettes adaptatives.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::DsTriggerRumble,
         label: "Vibration gâchettes DualSense",
-        home: Tab::Controls,
-        advanced: true,
         when: When::Now,
         control: Control::Toggle,
         options: OFF_ON,
         default: 1,
-        blurb: ["Vibration dans les gâchettes adaptatives.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::DsSpeaker,
         label: "Haut-parleur DualSense",
-        home: Tab::Controls,
-        advanced: true,
         when: When::Now,
         control: Control::Toggle,
         options: OFF_ON,
         default: 1,
-        blurb: ["Joue les sons du jeu sur le haut-parleur de la manette.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::DsSpeakerGain,
         label: "Gain haut-parleur DualSense",
-        home: Tab::Controls,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["-12 dB", "-11 dB", "-10 dB", "-9 dB", "-8 dB", "-7 dB", "-6 dB", "-5 dB", "-4 dB", "-3 dB", "-2 dB", "-1 dB", "0 dB", "+1 dB", "+2 dB", "+3 dB", "+4 dB", "+5 dB", "+6 dB", "+7 dB", "+8 dB", "+9 dB", "+10 dB", "+11 dB", "+12 dB"],
         default: 12,
-        blurb: ["Volume du haut-parleur de la manette.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::DsPoliceRadio,
         label: "Radio police DualSense",
-        home: Tab::Controls,
-        advanced: true,
         when: When::Now,
         control: Control::Toggle,
         options: OFF_ON,
         default: 1,
-        blurb: ["Diffuse la radio de la police sur la manette.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::DsLightbar,
         label: "Barre lumineuse DualSense",
-        home: Tab::Controls,
-        advanced: true,
         when: When::Now,
         control: Control::Toggle,
         options: OFF_ON,
         default: 1,
-        blurb: ["Éclaire la barre de la manette selon le jeu.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::HudSpecs,
         label: "Config système dans le HUD",
-        home: Tab::OverlayHud,
-        advanced: true,
         when: When::Now,
         control: Control::Toggle,
         options: OFF_ON,
         default: 0,
-        blurb: ["Affiche les noms du CPU et du GPU dans le HUD étendu.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::DlssNrIntensity,
         label: "Intensité DLSS 5",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["0%", "5%", "10%", "15%", "20%", "25%", "30%", "35%", "40%", "45%", "50%", "55%", "60%", "65%", "70%", "75%", "80%", "85%", "90%", "95%", "100%"],
         default: 20,
-        blurb: ["Force globale du rendu neuronal DLSS 5.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::DlssNrStructure,
         label: "Structure DLSS 5",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["0%", "5%", "10%", "15%", "20%", "25%", "30%", "35%", "40%", "45%", "50%", "55%", "60%", "65%", "70%", "75%", "80%", "85%", "90%", "95%", "100%"],
         default: 10,
-        blurb: ["À quel point DLSS 5 remodèle le détail des surfaces.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::DlssNrTone,
         label: "Tonalité DLSS 5",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["0%", "5%", "10%", "15%", "20%", "25%", "30%", "35%", "40%", "45%", "50%", "55%", "60%", "65%", "70%", "75%", "80%", "85%", "90%", "95%", "100%"],
         default: 10,
-        blurb: ["À quel point DLSS 5 modifie couleur et contraste.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::DlssNrSkin,
         label: "Peau DLSS 5",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["0%", "5%", "10%", "15%", "20%", "25%", "30%", "35%", "40%", "45%", "50%", "55%", "60%", "65%", "70%", "75%", "80%", "85%", "90%", "95%", "100%"],
         default: 10,
-        blurb: ["À quel point DLSS 5 change le rendu de la peau.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::DlssNrBuild,
         label: "Version du modèle DLSS 5",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Start,
         control: Control::Choice,
         options: &["Auto", "FP8", "FP16"],
         default: 0,
-        blurb: ["FP8 est plus rapide sur les cartes compatibles.", "Prend effet au prochain démarrage du jeu."],
     },
     SettingSpec {
         id: SettingId::FrameWarpWithFg,
         label: "Frame Warp avec génération",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Reset,
         control: Control::Toggle,
         options: OFF_ON,
         default: 0,
-        blurb: ["Garde Frame Warp actif avec la génération d'images.", "S'applique à la prochaine réinitialisation d'image."],
     },
     SettingSpec {
         id: SettingId::MfgUnlocker,
         label: "Déblocage multi-génération",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Start,
         control: Control::Choice,
         options: &["Auto", "Désactivé"],
         default: 0,
-        blurb: ["Permet la multi-génération d'images sur plus de cartes.", "Prend effet au prochain démarrage du jeu."],
     },
     SettingSpec {
         id: SettingId::WaterDisturberOrder,
         label: "Ordre des perturbations d'eau",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Start,
         control: Control::Toggle,
         options: OFF_ON,
         default: 1,
-        blurb: ["Garde sillages et éclaboussures dessinés dans le bon ordre.", "Prend effet au prochain démarrage du jeu."],
     },
     SettingSpec {
         id: SettingId::LegacyAudioClamp,
         label: "Tampon audio d'origine",
-        home: Tab::Experimental,
-        advanced: false,
         when: When::Start,
         control: Control::Toggle,
         options: OFF_ON,
         default: 0,
-        blurb: ["Utilise le tampon audio d'origine à 2 blocs en cas de souci.", "Prend effet au prochain démarrage du jeu."],
     },
     SettingSpec {
         id: SettingId::GraphicsPreset,
-        label: "Préréglage graphique",
-        home: Tab::Graphics,
-        advanced: false,
+        label: "Profil graphique",
         when: When::Reset,
         control: Control::Choice,
         options: PRESET_CHOICES,
         default: 0,
-        blurb: ["Charge un modèle complet, toute retouche le rend Personnalisé.", "S'applique à la prochaine réinitialisation d'image."],
     },
     SettingSpec {
         id: SettingId::RawTweaks,
         label: "Réglages moteur bruts",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Toggle,
         options: OFF_ON,
         default: 0,
-        blurb: ["Liste chaque champ du bloc de réglages du jeu.", "Des valeurs non prises en charge peuvent casser l'image."],
     },
     SettingSpec {
         id: SettingId::RawAmbientLightingQuality,
         label: "Qualité éclairage ambiant",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Reset,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x494, Défaut du jeu n'y touche pas.", "S'applique à la prochaine réinitialisation d'image."],
     },
     SettingSpec {
         id: SettingId::RawDesiredFps,
         label: "Fréquence d'images visée",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Start,
         control: Control::Choice,
         options: &["Défaut du jeu", "30", "40", "60"],
         default: 0,
-        blurb: ["Champ moteur 0x49c, Défaut du jeu n'y touche pas.", "Prend effet au prochain démarrage du jeu."],
     },
     SettingSpec {
         id: SettingId::RawGlobalIlluminationQuality,
         label: "Qualité illumination globale",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Reset,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x4a8, Défaut du jeu n'y touche pas.", "S'applique à la prochaine réinitialisation d'image."],
     },
     SettingSpec {
         id: SettingId::RawGraphicsQualityPreset,
         label: "Préréglage qualité graphique",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Reset,
         control: Control::Choice,
         options: &["Défaut du jeu", "0", "1", "2", "3"],
         default: 0,
-        blurb: ["Champ moteur 0x4ac, Défaut du jeu n'y touche pas.", "S'applique à la prochaine réinitialisation d'image."],
     },
     SettingSpec {
         id: SettingId::RawLightingQuality,
         label: "Qualité de l'éclairage",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x4b4, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawMirrorQuality,
         label: "Qualité des miroirs",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Reset,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x4bc, Défaut du jeu n'y touche pas.", "S'applique à la prochaine réinitialisation d'image."],
     },
     SettingSpec {
         id: SettingId::RawParticleQuality,
         label: "Qualité des particules",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x4c0, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawSubsurfaceScatterQuality,
         label: "Diffusion sous-surface",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Reset,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x4c8, Défaut du jeu n'y touche pas.", "S'applique à la prochaine réinitialisation d'image."],
     },
     SettingSpec {
         id: SettingId::RawTessellation,
         label: "Tessellation",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Start,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x4d0, Défaut du jeu n'y touche pas.", "Prend effet au prochain démarrage du jeu."],
     },
     SettingSpec {
         id: SettingId::RawTextureQuality,
         label: "Qualité des textures",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Start,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x4d4, Défaut du jeu n'y touche pas.", "Prend effet au prochain démarrage du jeu."],
     },
     SettingSpec {
         id: SettingId::RawAsyncComputeEnabled,
         label: "Calcul asynchrone",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Start,
         control: Control::Choice,
         options: &["Défaut du jeu", "Désactivé", "Activé"],
         default: 0,
-        blurb: ["Champ moteur 0x4f0, Défaut du jeu n'y touche pas.", "Prend effet au prochain démarrage du jeu."],
     },
     SettingSpec {
         id: SettingId::RawAlphaTransmission,
         label: "Lumière à travers surfaces fines",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x4f4, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawBvhQuality,
         label: "Qualité BVH RT",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Reset,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra", "Ultra+ (palier 4)"],
         default: 0,
-        blurb: ["Champ moteur 0x4f8, Défaut du jeu n'y touche pas.", "S'applique à la prochaine réinitialisation d'image."],
     },
     SettingSpec {
         id: SettingId::RawDamageModelsEnabled,
         label: "Modèles de dégâts",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "Désactivé", "Activé"],
         default: 0,
-        blurb: ["Champ moteur 0x4fc, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawDecalQuality,
         label: "Qualité des décalques",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x500, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawDecorationResolutionShift,
         label: "Décalage textures de décor",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Reset,
         control: Control::Choice,
         options: &["Défaut du jeu", "0", "1", "2", "3"],
         default: 0,
-        blurb: ["Champ moteur 0x504, Défaut du jeu n'y touche pas.", "S'applique à la prochaine réinitialisation d'image."],
     },
     SettingSpec {
         id: SettingId::RawDeepsurfaceQuality,
         label: "Qualité surfaces profondes",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Reset,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x508, Défaut du jeu n'y touche pas.", "S'applique à la prochaine réinitialisation d'image."],
     },
     SettingSpec {
         id: SettingId::RawDirectionalScreenSpaceShadowQuality,
         label: "Ombres écran du soleil",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "0", "1", "2", "3"],
         default: 0,
-        blurb: ["Champ moteur 0x50c, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawFurDisplayQuality,
         label: "Qualité d'affichage fourrure",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x514, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawGrassLod,
         label: "Distance de détail de l'herbe",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "0.25", "0.5", "0.75", "1", "1.5", "2", "4"],
         default: 0,
-        blurb: ["Champ moteur 0x518, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawHairGpuMemoryBudget,
         label: "Budget mémoire cheveux",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Start,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x51c, Défaut du jeu n'y touche pas.", "Prend effet au prochain démarrage du jeu."],
     },
     SettingSpec {
         id: SettingId::RawHairSimulationQuality,
         label: "Qualité simulation cheveux",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x520, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawTexLodScaleGlobal,
         label: "Distance textures, tout",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "0.25", "0.5", "0.75", "1", "1.5", "2", "4"],
         default: 0,
-        blurb: ["Champ moteur 0x528, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawTexLodScaleMatHigh,
         label: "Distance textures, mat. haut",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "0.0625", "0.125", "0.1875", "0.25", "0.375", "0.5", "1"],
         default: 0,
-        blurb: ["Champ moteur 0x52c, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawTexLodScaleMatMed,
         label: "Distance textures, mat. moyen",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "0.125", "0.25", "0.375", "0.5", "0.75", "1", "2"],
         default: 0,
-        blurb: ["Champ moteur 0x530, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawTexLodScaleMatLow,
         label: "Distance textures, mat. bas",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "0.25", "0.5", "0.75", "1", "1.5", "2", "4"],
         default: 0,
-        blurb: ["Champ moteur 0x534, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawTexLodScaleBuildings,
         label: "Distance textures, bâtiments",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "0.25", "0.5", "0.75", "1", "1.5", "2", "4"],
         default: 0,
-        blurb: ["Champ moteur 0x538, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawTexLodScaleObjects,
         label: "Distance textures, objets",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "0.25", "0.5", "0.75", "1", "1.5", "2", "4"],
         default: 0,
-        blurb: ["Champ moteur 0x53c, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawTexLodScaleHd,
         label: "Distance textures, modèles HD",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "0.25", "0.5", "0.75", "1", "1.5", "2", "4"],
         default: 0,
-        blurb: ["Champ moteur 0x540, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawTexLodScaleOrphanHd,
         label: "Distance textures, HD isolés",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "0.25", "0.5", "0.75", "1", "1.5", "2", "4"],
         default: 0,
-        blurb: ["Champ moteur 0x544, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawTexLodScaleLod,
         label: "Distance textures, lointain",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "0.5", "1", "1.5", "2", "3", "4", "8"],
         default: 0,
-        blurb: ["Champ moteur 0x548, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawTexLodScaleSlod1,
         label: "Distance textures, loin 1",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "1", "2", "3", "4", "6", "8", "16"],
         default: 0,
-        blurb: ["Champ moteur 0x54c, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawTexLodScaleSlod2,
         label: "Distance textures, loin 2",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "2", "4", "6", "8", "12", "16", "32"],
         default: 0,
-        blurb: ["Champ moteur 0x550, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawTexLodScaleSlod3,
         label: "Distance textures, loin 3",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "4", "8", "12", "16", "24", "32", "64"],
         default: 0,
-        blurb: ["Champ moteur 0x554, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawTexLodScaleSlod4,
         label: "Distance textures, loin 4",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "8", "16", "24", "32", "48", "64", "128"],
         default: 0,
-        blurb: ["Champ moteur 0x558, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawSmallCullThreshold,
         label: "Taille d'élagage petits objets",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "0", "0.5", "1", "2", "4"],
         default: 0,
-        blurb: ["Champ moteur 0x55c, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawMaxTexUpgradesPerFrame,
         label: "Mises à niveau texture/image",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "1", "2", "5", "10", "20", "40"],
         default: 0,
-        blurb: ["Champ moteur 0x560, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawTextureStreamingQuality,
         label: "Qualité streaming textures",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Reset,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x564, Défaut du jeu n'y touche pas.", "S'applique à la prochaine réinitialisation d'image."],
     },
     SettingSpec {
         id: SettingId::RawLensFlaresScreenResDivExponent,
         label: "Décalage résolution halos",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Reset,
         control: Control::Choice,
         options: &["Défaut du jeu", "0", "1", "2", "3", "4"],
         default: 0,
-        blurb: ["Champ moteur 0x568, Défaut du jeu n'y touche pas.", "S'applique à la prochaine réinitialisation d'image."],
     },
     SettingSpec {
         id: SettingId::RawParticleLightingQuality,
         label: "Qualité éclairage particules",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Reset,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x578, Défaut du jeu n'y touche pas.", "S'applique à la prochaine réinitialisation d'image."],
     },
     SettingSpec {
         id: SettingId::RawPedMaxTextureQuality,
         label: "Limite textures personnages",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x57c, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawPedPropMaxTextureQuality,
         label: "Limite textures accessoires",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x580, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawPomQuality,
         label: "Qualité occlusion parallaxe",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x584, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawRtDirectionalShadows,
         label: "Ombres du soleil ray tracing",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Start,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x588, Défaut du jeu n'y touche pas.", "Prend effet au prochain démarrage du jeu."],
     },
     SettingSpec {
         id: SettingId::RawRtLocalShadows,
         label: "Ombres locales ray tracing",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Start,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x58c, Défaut du jeu n'y touche pas.", "Prend effet au prochain démarrage du jeu."],
     },
     SettingSpec {
         id: SettingId::RawRtLodLightShadows,
         label: "Lumières lointaines ray tracing",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Start,
         control: Control::Choice,
         options: &["Défaut du jeu", "Désactivé", "Activé"],
         default: 0,
-        blurb: ["Champ moteur 0x590, Défaut du jeu n'y touche pas.", "Prend effet au prochain démarrage du jeu."],
     },
     SettingSpec {
         id: SettingId::RawRtDynamicShadows,
         label: "Ombres mobiles ray tracing",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Start,
         control: Control::Choice,
         options: &["Défaut du jeu", "Désactivé", "Activé"],
         default: 0,
-        blurb: ["Champ moteur 0x591, Défaut du jeu n'y touche pas.", "Prend effet au prochain démarrage du jeu."],
     },
     SettingSpec {
         id: SettingId::RawShadowAlphaShadowQuality,
         label: "Qualité ombres translucides",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x59c, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawShadowAlphaTintedShadows,
         label: "Ombres translucides teintées",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "Désactivé", "Activé"],
         default: 0,
-        blurb: ["Champ moteur 0x5a0, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawShadowGrassShadows,
         label: "Ombres de l'herbe",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x5a4, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawShadowLongShadows,
         label: "Ombres longues",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "Désactivé", "Activé"],
         default: 0,
-        blurb: ["Champ moteur 0x5a8, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawShadowParticleShadows,
         label: "Ombres des particules",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "Désactivé", "Activé"],
         default: 0,
-        blurb: ["Champ moteur 0x5a9, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawSharpenIntensity,
         label: "Force de netteté (av.)",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "0", "0.25", "0.5", "0.75", "1", "1.25", "1.5", "2"],
         default: 0,
-        blurb: ["Champ moteur 0x5b4, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawSsroSampleCount,
         label: "Échantillons espace écran",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "1", "2", "4", "8"],
         default: 0,
-        blurb: ["Champ moteur 0x5b8, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawTransferQueuesEnabled,
         label: "Files de transfert",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Start,
         control: Control::Choice,
         options: &["Défaut du jeu", "Désactivé", "Activé"],
         default: 0,
-        blurb: ["Champ moteur 0x5c4, Défaut du jeu n'y touche pas.", "Prend effet au prochain démarrage du jeu."],
     },
     SettingSpec {
         id: SettingId::RawTreeQuality,
         label: "Qualité des arbres",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x5c8, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawImposterQuality,
         label: "Qualité des imposteurs",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x5d0, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawVehicleLodBias,
         label: "Biais de détail véhicules",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "-1", "-0.5", "0", "0.5", "1"],
         default: 0,
-        blurb: ["Champ moteur 0x5d4, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawVehicleMaxTextureQuality,
         label: "Limite textures véhicules",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x5d8, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawVehicleHdCount,
         label: "Véhicules haute définition",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "0", "1", "2", "3", "4", "6", "8"],
         default: 0,
-        blurb: ["Champ moteur 0x5dc, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawVolumetricsLightingQuality,
         label: "Qualité éclairage volumétrique",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Reset,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x5e0, Défaut du jeu n'y touche pas.", "S'applique à la prochaine réinitialisation d'image."],
     },
     SettingSpec {
         id: SettingId::RawVolumetricsRaymarchQuality,
         label: "Qualité ray-march volumétrique",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Reset,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x5e4, Défaut du jeu n'y touche pas.", "S'applique à la prochaine réinitialisation d'image."],
     },
     SettingSpec {
         id: SettingId::RawVolumetricsRaymarchResolutionUnclamped,
         label: "Volumétrique pleine résolution",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Reset,
         control: Control::Choice,
         options: &["Défaut du jeu", "Désactivé", "Activé"],
         default: 0,
-        blurb: ["Champ moteur 0x5e8, Défaut du jeu n'y touche pas.", "S'applique à la prochaine réinitialisation d'image."],
     },
     SettingSpec {
         id: SettingId::RawWaterLightingQuality,
         label: "Qualité éclairage de l'eau",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Reset,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x5ec, Défaut du jeu n'y touche pas.", "S'applique à la prochaine réinitialisation d'image."],
     },
     SettingSpec {
         id: SettingId::RawWaterReflectionResX,
         label: "Largeur reflets de l'eau",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Reset,
         control: Control::Choice,
         options: &["Défaut du jeu", "256", "512", "1024", "2048"],
         default: 0,
-        blurb: ["Champ moteur 0x5f0, Défaut du jeu n'y touche pas.", "S'applique à la prochaine réinitialisation d'image."],
     },
     SettingSpec {
         id: SettingId::RawWaterReflectionResY,
         label: "Hauteur reflets de l'eau",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Reset,
         control: Control::Choice,
         options: &["Défaut du jeu", "128", "256", "512", "1024"],
         default: 0,
-        blurb: ["Champ moteur 0x5f4, Défaut du jeu n'y touche pas.", "S'applique à la prochaine réinitialisation d'image."],
     },
     SettingSpec {
         id: SettingId::RawWaterReflectionSsr,
         label: "Reflets écran de l'eau",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "Désactivé", "Activé"],
         default: 0,
-        blurb: ["Champ moteur 0x5f8, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawWaterSimulationQuality,
         label: "Qualité simulation de l'eau",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Reset,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x604, Défaut du jeu n'y touche pas.", "S'applique à la prochaine réinitialisation d'image."],
     },
     SettingSpec {
         id: SettingId::RawWaterSurfaceWaveSimQuality,
         label: "Simulation des vagues",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Reset,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x608, Défaut du jeu n'y touche pas.", "S'applique à la prochaine réinitialisation d'image."],
     },
     SettingSpec {
         id: SettingId::RawWaterTessellationQuality,
         label: "Tessellation de l'eau",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Start,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x60c, Défaut du jeu n'y touche pas.", "Prend effet au prochain démarrage du jeu."],
     },
     SettingSpec {
         id: SettingId::RawWeaponMaxTextureQuality,
         label: "Limite textures armes",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x610, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawWorldHeightShadowQuality,
         label: "Qualité ombres carte de hauteur",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "0", "1", "2", "3"],
         default: 0,
-        blurb: ["Champ moteur 0x614, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawMapMsaa,
         label: "Multi-échantillonnage carte",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Start,
         control: Control::Choice,
         options: &["Défaut du jeu", "Désactivé", "Activé"],
         default: 0,
-        blurb: ["Champ moteur 0x618, Défaut du jeu n'y touche pas.", "Prend effet au prochain démarrage du jeu."],
     },
     SettingSpec {
         id: SettingId::RawVrsEnabled,
         label: "Ombrage à taux variable (VRS)",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Start,
         control: Control::Choice,
         options: &["Défaut du jeu", "Désactivé", "Activé"],
         default: 0,
-        blurb: ["Champ moteur 0x619, Défaut du jeu n'y touche pas.", "Prend effet au prochain démarrage du jeu."],
     },
     SettingSpec {
         id: SettingId::RawTimecycleQuality,
         label: "Qualité du cycle jour/nuit",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "Bas", "Moyen", "Élevé", "Ultra"],
         default: 0,
-        blurb: ["Champ moteur 0x61c, Défaut du jeu n'y touche pas.", "Les changements s'appliquent immédiatement."],
     },
     SettingSpec {
         id: SettingId::RawManualMipBias,
         label: "Biais de niveau de texture",
-        home: Tab::Experimental,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["Défaut du jeu", "-2", "-1", "-0.5", "0", "0.5", "1"],
         default: 0,
-        blurb: ["S'ajoute au biais LOD de texture de l'upscaler.", "Négatif accentue. Positif adoucit."],
     },
-    game_row!(
-        HdrExposure,
-        DisplayHdr,
-        Slider,
-        "Exposition HDR",
-        "Ajuste la luminosité globale de la scène HDR.",
-        "S'applique en direct quand l'étalonnage HDR est actif."
-    ),
-    game_row!(
-        HdrHighlights,
-        DisplayHdr,
-        Slider,
-        "Hautes lumières HDR",
-        "Change la luminosité des zones les plus claires.",
-        "S'applique en direct quand l'étalonnage HDR est actif."
-    ),
-    game_row!(
-        HdrShadows,
-        DisplayHdr,
-        Slider,
-        "Ombres HDR",
-        "Change la luminosité des zones les plus sombres.",
-        "S'applique en direct quand l'étalonnage HDR est actif."
-    ),
-    game_row!(
-        HdrContrast,
-        DisplayHdr,
-        Slider,
-        "Contraste HDR",
-        "Change l'écart entre les tons clairs et sombres.",
-        "S'applique en direct quand l'étalonnage HDR est actif."
-    ),
-    game_row!(
-        HdrSaturation,
-        DisplayHdr,
-        Slider,
-        "Saturation HDR",
-        "Change l'intensité globale des couleurs en HDR.",
-        "S'applique en direct quand l'étalonnage HDR est actif."
-    ),
-    game_row!(
-        HdrHighlightSaturation,
-        DisplayHdr,
-        Slider,
-        "Saturation hautes lumières HDR",
-        "Change l'intensité des couleurs dans les hautes lumières.",
-        "S'applique en direct quand l'étalonnage HDR est actif."
-    ),
-    game_row!(
-        HdrBlowout,
-        DisplayHdr,
-        Slider,
-        "Blanchiment hautes lumières HDR",
-        "Ajuste le passage des couleurs vives vers le blanc.",
-        "S'applique en direct quand l'étalonnage HDR est actif."
-    ),
-    game_row!(
-        HdrBlackFloor,
-        DisplayHdr,
-        Slider,
-        "Niveau de noir HDR",
-        "Relève le niveau de noir le plus profond en HDR.",
-        "S'applique en direct quand l'étalonnage HDR est actif."
-    ),
-    game_row!(
-        HdrVignette,
-        DisplayHdr,
-        Slider,
-        "Vignettage HDR",
-        "Change l'assombrissement des bords de l'image.",
-        "S'applique en direct quand l'étalonnage HDR est actif."
-    ),
-    game_row!(
-        HdrDither,
-        DisplayHdr,
-        Slider,
-        "Tramage HDR",
-        "Ajoute un bruit fin pour réduire les bandes des dégradés.",
-        "S'applique en direct quand l'étalonnage HDR est actif."
-    ),
-    game_row!(
-        HdrHueCorrection,
-        DisplayHdr,
-        Slider,
-        "Correction de teinte HDR",
-        "Ajuste la fidélité de teinte des couleurs vives.",
-        "S'applique en direct quand l'étalonnage HDR est actif."
-    ),
-    game_row!(
-        HdrGradeStrength,
-        DisplayHdr,
-        Slider,
-        "Force de l'étalonnage HDR",
-        "Ajuste la force de l'étalonnage couleur du jeu.",
-        "S'applique en direct quand l'étalonnage HDR est actif."
-    ),
-    game_row!(
-        HdrWhiteClip,
-        DisplayHdr,
-        Slider,
-        "Écrêtage du blanc HDR",
-        "Ajuste où le mappage tonal écrête les blancs vifs.",
-        "S'applique en direct quand l'étalonnage HDR est actif."
-    ),
-    game_row!(
-        HdrGammaCorrection,
-        DisplayHdr,
-        Choice,
-        "Correction gamma HDR",
-        "Choisit la correction gamma appliquée à l'étalonnage.",
-        "S'applique en direct quand l'étalonnage HDR est actif."
-    ),
-    game_row!(
-        HdrHueProcessor,
-        DisplayHdr,
-        Choice,
-        "Processeur de teinte HDR",
-        "Choisit le modèle colorimétrique de correction de teinte.",
-        "S'applique en direct quand l'étalonnage HDR est actif."
-    ),
-    game_row!(
-        HdrPerChannel,
-        DisplayHdr,
-        Choice,
-        "Mappage tonal HDR par canal",
-        "Mappe chaque canal de couleur séparément si activé.",
-        "S'applique en direct quand l'étalonnage HDR est actif."
-    ),
-    game_row!(
-        HdrBlowoutRestoration,
-        DisplayHdr,
-        Slider,
-        "Restauration blanchiment HDR",
-        "Restaure la couleur des zones claires au mappage tonal.",
-        "S'applique en direct quand l'étalonnage HDR est actif."
-    ),
-    game_row!(
-        HdrSaturationCorrection,
-        DisplayHdr,
-        Slider,
-        "Correction saturation HDR",
-        "Ajuste la compensation de saturation de l'étalonnage HDR.",
-        "S'applique en direct quand l'étalonnage HDR est actif."
-    ),
-    game_row!(
-        HdrGradeHueCorrection,
-        DisplayHdr,
-        Slider,
-        "Teinte de l'étalonnage HDR",
-        "Réduit les dérives de teinte de l'étalonnage du jeu.",
-        "S'applique en direct quand l'étalonnage HDR est actif."
-    ),
-    game_row!(
-        HdrRenodxUpgrade,
-        DisplayHdr,
-        Choice,
-        "Étalonnage HDR (RenoDX)",
-        "RenoDX transpose l'étalonnage SDR du jeu en HDR.",
-        "S'applique en direct quand l'étalonnage HDR est actif."
-    ),
+    game_row!(HdrExposure, Slider, "Exposition HDR"),
+    game_row!(HdrHighlights, Slider, "Hautes lumières HDR"),
+    game_row!(HdrShadows, Slider, "Ombres HDR"),
+    game_row!(HdrContrast, Slider, "Contraste HDR"),
+    game_row!(HdrSaturation, Slider, "Saturation HDR"),
+    game_row!(HdrHighlightSaturation, Slider, "Saturation hautes lumières HDR"),
+    game_row!(HdrBlowout, Slider, "Blanchiment hautes lumières HDR"),
+    game_row!(HdrBlackFloor, Slider, "Niveau de noir HDR"),
+    game_row!(HdrVignette, Slider, "Vignettage HDR"),
+    game_row!(HdrDither, Slider, "Tramage HDR"),
+    game_row!(HdrHueCorrection, Slider, "Correction de teinte HDR"),
+    game_row!(HdrGradeStrength, Slider, "Force de l'étalonnage HDR"),
+    game_row!(HdrWhiteClip, Slider, "Écrêtage du blanc HDR"),
+    game_row!(HdrGammaCorrection, Choice, "Correction gamma HDR"),
+    game_row!(HdrHueProcessor, Choice, "Processeur de teinte HDR"),
+    game_row!(HdrPerChannel, Choice, "Mappage tonal HDR par canal"),
+    game_row!(HdrBlowoutRestoration, Slider, "Restauration blanchiment HDR"),
+    game_row!(HdrSaturationCorrection, Slider, "Correction saturation HDR"),
+    game_row!(HdrGradeHueCorrection, Slider, "Teinte de l'étalonnage HDR"),
+    game_row!(HdrRenodxUpgrade, Choice, "Étalonnage HDR (RenoDX)"),
     SettingSpec {
         id: SettingId::MotionBlurScale,
         label: "Force du flou de mouvement",
-        home: Tab::Graphics,
-        advanced: true,
         when: When::Now,
         control: Control::Choice,
         options: &["25%", "50%", "75%", "100%", "150%", "200%"],
         default: 3,
-        blurb: [
-            "Règle la durée d'obturation si le flou de mouvement est actif.",
-            "Les changements s'appliquent immédiatement.",
-        ],
     },
 ];
 
@@ -3267,55 +2434,6 @@ impl Settings {
         }
     }
 
-    pub(crate) fn blurb(&self, id: SettingId) -> &'static [&'static str] {
-        if id == SettingId::FgCamera {
-            return match self.known(id) {
-                Some(value::FG_CAMERA_PROJECTION) => &[
-                    "Attention : Projection cache le mouvement de la caméra",
-                    "à la génération d'images DLSS et peut flouter la route.",
-                    "Gardez Réelle (par défaut) sauf pour dépanner.",
-                ],
-                _ => &[
-                    "Données caméra envoyées à la génération d'images DLSS.",
-                    "Réelle est la valeur par défaut recommandée : elle utilise",
-                    "la caméra avec laquelle chaque image a été dessinée.",
-                ],
-            };
-        }
-        if id != SettingId::StreamlineFg {
-            return &id.spec().blurb;
-        }
-
-        let backend = self
-            .known(id)
-            .and_then(|index| id.canon()?.tokens.get(usize::from(index)))
-            .and_then(|token| FgBackend::from_token(token));
-        match backend {
-            Some(FgBackend::Off) => &["Désactive la génération d'images.", "Redémarrage requis pour appliquer."],
-            Some(FgBackend::DlssStreamline) => &[
-                "Skodar exécute la génération DLSS via NVIDIA Streamline.",
-                "Nécessite RTX et les fichiers Streamline. Redémarrage requis.",
-            ],
-            Some(FgBackend::DlssNgx) => &[
-                "Génération d'images NVIDIA DLSS directe, jusqu'à 2×.",
-                "Nécessite RTX 40 ou 50. Redémarrage requis pour appliquer.",
-            ],
-            Some(FgBackend::Fsr) => &[
-                "Génération d'images AMD sur GPU compatibles, jusqu'à 2×.",
-                "Redémarrage requis pour appliquer.",
-            ],
-            Some(FgBackend::Xess) => &[
-                "Génération d'images Intel. Intel Arc va jusqu'à 4×.",
-                "Redémarrage requis pour appliquer.",
-            ],
-            Some(FgBackend::Mvfg) => &[
-                "Génère des images à partir du mouvement du jeu, de 2× à 6×.",
-                "RTX 40/50 sans Streamline. Redémarrage requis pour appliquer.",
-            ],
-            Some(FgBackend::Auto) | None => &id.spec().blurb,
-        }
-    }
-
     pub fn stepped(&self, id: SettingId, delta: i32, wrap: bool) -> u16 {
         let n = id.spec().options.len() as i32;
         if !self.is_known(id) {
@@ -3330,7 +2448,8 @@ impl Settings {
     }
 }
 
-pub const MAX_ROWS: usize = SETTING_COUNT;
+/// The most rows one category lists: they all show at once, nothing scrolls.
+pub const MAX_ROWS: usize = 7;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rows {
@@ -3339,47 +2458,17 @@ pub struct Rows {
 }
 
 impl Rows {
-    pub fn for_tab(tab: Tab, advanced: bool) -> Self {
-        Self::for_view(tab, advanced, true)
-    }
-
-    /// The rows a tab lists, with the raw engine rows only while Raw Engine Tweaks is on.
-    pub fn for_view(tab: Tab, advanced: bool, raw: bool) -> Self {
+    /// The rows a category lists; the HDR ones only while HDR is on.
+    pub fn for_tab(tab: Tab, settings: &Settings) -> Self {
         let mut ids = [SettingId::Upscaler; MAX_ROWS];
         let mut len = 0;
-        for s in &CATALOG {
-            if s.home == tab && (advanced || !s.advanced) && s.id.listed() && (raw || !s.id.is_raw()) {
-                ids[len] = s.id;
-                len += 1;
+        let hdr = settings.is_on(SettingId::Hdr);
+        for row in PANEL.iter().filter(|r| r.tab == tab) {
+            if !hdr && matches!(row.id, SettingId::HdrPeak | SettingId::HdrPaperWhite) {
+                continue;
             }
-        }
-        Self { ids, len }
-    }
-
-    /// Every listed row, on any tab and at any tier, that the shared search or the row's own label matches.
-    pub fn search(query: &str, raw: bool) -> Self {
-        use larp_settings_core::registry::{SearchHit, SurfaceFilter, search_settings};
-        let hits = search_settings(query, raw, SurfaceFilter::F10);
-        let wanted = query.trim().trim_start_matches('/').to_lowercase();
-        let found = |id: SettingId| {
-            id.canon().is_some_and(|canon| {
-                hits.iter().any(|hit| match hit {
-                    SearchHit::Setting(def) => def.section == canon.section && def.key == canon.key,
-                    SearchHit::RawBlock(def) => canon.section == "raw_block" && def.key == canon.key,
-                })
-            })
-        };
-        let mut ids = [SettingId::Upscaler; MAX_ROWS];
-        let mut len = 0;
-        for s in &CATALOG {
-            let labelled = !wanted.is_empty() && s.label.to_lowercase().contains(&wanted);
-            let renodx = s.id.game_key().is_some_and(|key| {
-                key.starts_with("hdr_") && matches!(wanted.as_str(), "renodx" | "lut" | "grade")
-            });
-            if s.id.listed() && (raw || !s.id.is_raw()) && (labelled || renodx || found(s.id)) {
-                ids[len] = s.id;
-                len += 1;
-            }
+            ids[len] = row.id;
+            len += 1;
         }
         Self { ids, len }
     }
@@ -3405,7 +2494,7 @@ mod tests {
             (SettingId::StandaloneRtao, "standalone_rtao", When::Reset),
             (SettingId::RtDistantFull, "rt_distant_full", When::Now),
         ] {
-            assert!(Rows::for_tab(Tab::Experimental, false).as_slice().contains(&id));
+            assert!(id.panel_row().is_none());
             let spec = id.spec();
             assert_eq!((spec.id, spec.control, spec.when), (id, Control::Toggle, when));
             assert_eq!(spec.options[spec.default as usize], "Désactivé");
@@ -3415,45 +2504,20 @@ mod tests {
     }
 
     #[test]
-    fn no_tab_tier_or_search_offers_standalone_path_traced_gi() {
+    fn no_setting_offers_standalone_path_traced_gi() {
         let gi = |id: &SettingId| {
             let label = id.spec().label.to_lowercase().replace('-', " ");
             label.contains("gi path tracing") || id.canon().is_some_and(|canon| canon.key == "pt_gi_only")
         };
-        for tab in Tab::ALL {
-            for advanced in [false, true] {
-                for raw in [false, true] {
-                    let rows = Rows::for_view(tab, advanced, raw);
-                    assert_eq!(rows.as_slice().iter().find(|id| gi(id)), None, "{tab:?}");
-                }
-            }
-        }
-        for query in ["gi path tracing autonome", "gi path tracing", "pt_gi_only", "autonome"] {
-            for raw in [false, true] {
-                assert_eq!(Rows::search(query, raw).as_slice().iter().find(|id| gi(id)), None, "{query}");
-            }
-        }
-        assert!(Rows::search("autonome", false).as_slice().contains(&SettingId::StandaloneRtao));
+        assert_eq!(SettingId::ALL.iter().find(|id| gi(id)), None);
     }
 
     #[test]
-    fn path_tracing_is_an_experimental_choice_that_starts_off() {
-        assert!(Rows::for_tab(Tab::Experimental, false).as_slice().contains(&SettingId::PathTracing));
-        for advanced in [false, true] {
-            assert!(!Rows::for_tab(Tab::Graphics, advanced).as_slice().contains(&SettingId::PathTracing));
-        }
+    fn path_tracing_starts_off_and_is_left_to_the_launcher() {
+        assert!(SettingId::PathTracing.panel_row().is_none());
         let spec = &CATALOG[SettingId::PathTracing.index()];
         assert_eq!((spec.options[spec.default as usize], spec.when), ("Désactivé", When::Reset));
-        for query in ["path", "tracing", "path_tracing"] {
-            assert!(
-                Rows::search(query, false)
-                    .as_slice()
-                    .contains(&SettingId::PathTracing),
-                "query={query}"
-            );
-        }
     }
-
 
     use super::*;
 
@@ -3470,26 +2534,34 @@ mod tests {
     }
 
     #[test]
-    fn every_tab_has_rows_and_each_row_lives_on_one_tab() {
+    fn every_category_is_short_and_lists_each_setting_once() {
+        let hdr = Settings::defaults().with(SettingId::Hdr, value::ON);
         for tab in Tab::ALL {
+            let n = Rows::for_tab(tab, &hdr).len();
             // The achievements tab draws its own rows.
-            if tab == Tab::Achievements {
-                assert!(Rows::for_tab(tab, true).is_empty(), "{tab:?}");
-                continue;
-            }
-            for advanced in [false, true] {
-                let rows = Rows::for_tab(tab, advanced);
-                assert!(!rows.is_empty(), "{tab:?} {advanced}");
-                assert!(rows.len() <= MAX_ROWS, "{tab:?} {advanced}");
-            }
+            assert_eq!(n == 0, tab == Tab::Achievements, "{tab:?}");
+            assert!(n <= MAX_ROWS, "{tab:?}: {n}");
         }
-        let listed: usize = Tab::ALL.into_iter().map(|tab| Rows::for_tab(tab, true).len()).sum();
-        assert_eq!(listed, SETTING_COUNT - UNLISTED.len());
-        assert!(Rows::for_tab(Tab::Graphics, false).as_slice().contains(&SettingId::StreamlineFg));
-        assert!(Rows::for_tab(Tab::Graphics, false).as_slice().contains(&SettingId::RtQuality));
-        assert!(Rows::for_tab(Tab::Graphics, true).as_slice().contains(&SettingId::RrMode));
-        assert!(!Rows::for_tab(Tab::Graphics, false).as_slice().contains(&SettingId::RrMode));
-        assert_eq!(Tab::ALL.map(Tab::label), ["Graphismes", "Affichage et HDR", "Commandes", "Overlay et HUD", "Expérimental", "Succès"]);
+        assert!(Rows::for_tab(Tab::General, &hdr).len() + 2 <= MAX_ROWS, "its two buttons fit too");
+        assert_eq!(IdSet::from_iter(PANEL.iter().map(|r| r.id)).len() as usize, PANEL.len());
+        for row in PANEL {
+            let label = row.id.spec().label;
+            assert!(row.help.ends_with('.') && !row.help.starts_with(label), "{label}: {}", row.help);
+            assert!(!row.help.contains("LARP_"), "{label}: {}", row.help);
+        }
+        assert_eq!(Tab::ALL.map(Tab::label), ["Image", "Fluidité", "Effets", "Écran", "Commandes", "Général", "Succès"]);
+        assert!(SettingId::DlssNr.panel_row().is_none());
+        assert!(SettingId::OverlayStyle.panel_row().is_none());
+    }
+
+    #[test]
+    fn the_hdr_brightness_shows_only_while_hdr_is_on() {
+        let off = Settings::defaults().with(SettingId::Hdr, value::OFF);
+        let on = off.with(SettingId::Hdr, value::ON);
+        for id in [SettingId::HdrPeak, SettingId::HdrPaperWhite] {
+            assert!(!Rows::for_tab(Tab::Screen, &off).as_slice().contains(&id), "{id:?}");
+            assert!(Rows::for_tab(Tab::Screen, &on).as_slice().contains(&id), "{id:?}");
+        }
     }
 
     #[test]
@@ -3499,7 +2571,6 @@ mod tests {
         assert_eq!(SettingId::MotionBlur.spec().when, When::Reset);
         assert_eq!(SettingId::MotionBlur.spec().control, Control::Choice);
         assert_eq!(SettingId::RrMode.spec().options.len(), 6);
-        assert_eq!(SettingId::RrMode.spec().home, Tab::Graphics);
         assert_eq!(SettingId::Refresh.spec().when, When::Now);
         assert_eq!(SettingId::Reflex.spec().when, When::Now);
         assert_eq!(SettingId::UpscaleQuality.spec().when, When::Reset);
@@ -3519,16 +2590,6 @@ mod tests {
             .unwrap();
         let settings = settings.with(id, mvfg as u16);
         assert_eq!(settings.label(id), "MVFG");
-        assert!(settings.blurb(id)[1].contains("sans Streamline"));
-    }
-
-    #[test]
-    fn simple_mode_hides_only_advanced_rows() {
-        let simple = Rows::for_tab(Tab::Graphics, false);
-        let advanced = Rows::for_tab(Tab::Graphics, true);
-        assert!(!simple.as_slice().contains(&SettingId::DlssPreset));
-        assert!(advanced.as_slice().contains(&SettingId::DlssPreset));
-        assert!(simple.as_slice().contains(&SettingId::StreamlineFg));
     }
 
     #[test]
@@ -3624,7 +2685,7 @@ mod tests {
         assert_eq!(brightness.control, Control::Slider);
         assert_eq!((brightness.options.len(), brightness.options[0], brightness.options[30]), (35, "0.50", "2.00"));
         let fov = SettingId::FirstPersonFov.spec();
-        assert_eq!((fov.control, fov.home, fov.default), (Control::Slider, Tab::Experimental, value::OFF));
+        assert_eq!((fov.control, fov.default), (Control::Slider, value::OFF));
         assert!(fov.label.contains("Expérimental"));
         assert_eq!((fov.options.len(), fov.options[0], fov.options[1], fov.options[61]), (62, "Désactivé", "60°", "120°"));
         assert_eq!(Settings::defaults().label(SettingId::FirstPersonFov), "Désactivé");
@@ -3633,43 +2694,20 @@ mod tests {
     #[test]
     fn the_controller_chord_is_a_live_controls_toggle() {
         let spec = SettingId::PadChord.spec();
-        assert_eq!(spec.label, "Combinaison manette du menu");
-        assert_eq!((spec.home, spec.when, spec.control), (Tab::OverlayHud, When::Now, Control::Toggle));
-        assert!(Rows::for_tab(Tab::OverlayHud, false).as_slice().contains(&SettingId::PadChord));
-        assert!(spec.blurb[0].contains("F10") && spec.blurb[1].contains("Start+Select"));
+        assert_eq!(spec.label, "Ouvrir à la manette");
+        assert_eq!((spec.when, spec.control), (When::Now, Control::Toggle));
+        let row = SettingId::PadChord.panel_row().unwrap();
+        assert_eq!(row.tab, Tab::General);
+        assert!(row.help.contains("Start et Select"));
     }
 
     #[test]
-    fn badges_never_promise_instant_apply_for_reset_or_start() {
-        assert_eq!(When::Now.badge(), "En direct");
-        assert_eq!(When::Reset.badge(), "Réinitialise l'image");
-        assert_eq!(When::Start.badge(), "Redémarrage requis");
+    fn no_row_promises_an_instant_apply_for_reset_or_start() {
         assert_eq!(SettingId::StreamlineFg.spec().when, When::Start);
         assert_eq!(SettingId::RtQuality.spec().when, When::Reset);
         assert_eq!(SettingId::PathTracing.spec().when, When::Reset);
         assert_eq!(SettingId::FrameWarp.spec().when, When::Start);
         assert_eq!(SettingId::DlssNr.spec().when, When::Start);
-        assert!(Rows::for_tab(Tab::Graphics, true).as_slice().contains(&SettingId::FrameWarp));
-        assert!(!Rows::for_tab(Tab::Graphics, false).as_slice().contains(&SettingId::FrameWarp));
-    }
-
-    #[test]
-    fn hidden_settings_stay_out_of_tabs_and_search() {
-        let hidden = [SettingId::DlssNr];
-        assert_eq!(UNLISTED, hidden);
-        for tab in Tab::ALL {
-            for advanced in [false, true] {
-                let expected: Vec<SettingId> = CATALOG
-                    .iter()
-                    .filter(|s| s.home == tab)
-                    .filter(|s| advanced || !s.advanced)
-                    .map(|s| s.id)
-                    .filter(|id| !hidden.contains(id))
-                    .collect();
-                assert_eq!(Rows::for_tab(tab, advanced).as_slice(), expected.as_slice(), "{tab:?} {advanced}");
-            }
-        }
-        assert!(SettingId::ALL.into_iter().filter(|&id| !id.listed()).eq(hidden));
     }
 
     #[test]
@@ -3690,16 +2728,8 @@ mod tests {
     }
 
     #[test]
-    fn fg_camera_defaults_to_real_and_its_blurb_warns_on_projection() {
-        let base = Settings::defaults();
-        assert_eq!(base.get(SettingId::FgCamera), value::FG_CAMERA_REAL);
-        let real = base.blurb(SettingId::FgCamera).join(" ");
-        assert!(real.contains("par défaut recommandée"), "{real}");
-        assert!(!real.contains("Attention :"), "{real}");
-
-        let proj = base.with(SettingId::FgCamera, value::FG_CAMERA_PROJECTION).blurb(SettingId::FgCamera).join(" ");
-        assert!(proj.starts_with("Attention : Projection"), "{proj}");
-        assert!(proj.contains("Réelle (par défaut)"), "{proj}");
+    fn fg_camera_defaults_to_real() {
+        assert_eq!(Settings::defaults().get(SettingId::FgCamera), value::FG_CAMERA_REAL);
     }
 
 }

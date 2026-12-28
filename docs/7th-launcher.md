@@ -126,63 +126,81 @@ version`. Nothing is downloaded before `Installer`.
   never touched. The game must be closed.
 - The launcher then restarts; a cut update is finished or undone at the next
   start (`--finish-update` is that helper's own argument).
-- A build with the `online` feature only links to the release: the public one
-  has no online mode.
+- The private build (`online` feature) only links to the release.
 - `cargo test -p seventh-launcher real_release -- --ignored` installs the
   published release over a fake older install.
 
-## Online mode in a public build (2026-12-27)
+## Online mode in a public build (2026-12-28)
 
-The cargo feature `online` of `seventh-launcher` is off by default. Without it
-the "En ligne" screen says "Bientôt" and sends no request, the Accueil button
-is disabled and `--play --online` is refused; no `lmb.toml` key brings it back.
-The private install is built with
-`cargo build --release -p seventh-launcher --features online`.
+The published zip is the story mode alone: its engine is built without the
+`online` feature of `larp`, and it has no phone page. The "En ligne" screen
+offers to turn the mode on (`src/pack.rs`):
 
-## "En ligne" screen (2026-12-26)
+- "Activer" downloads `online-<version>-windows-x64.zip` from the release of
+  the installed version, checks it against `SHA256SUMS.txt` and puts it in place
+  through the updater. It holds `bin/7th.exe` with the online client,
+  `bin/phone/` and `bin/online.json` (version, SHA-256 of the engine, files).
+- The engine keeps its name, so the driver profile, the caches and every check
+  of a running game stay the same. The story engine waits in `story-engine/`.
+- `pack::state` reads the files: `Off`, `On`, or `Stale` when they are of
+  another version (an update of 7th puts a story engine back). Stale files are
+  fetched again by themselves once per start; joining waits for them.
+- "Désactiver" puts the story engine back and removes the files.
+- `--play --online` is refused unless the state is `On`.
 
-The online mode's panel (`src/online.rs`), designed in the online design notes (not published)
-("Launcher"). The sidebar order becomes Accueil, En ligne, Réglages,
-Performance, Logs, Outils (Benchmark joined between Performance and Logs on
-2026-12-27, and Mods at the end); the home button "Jouer en ligne" opens it.
+The server's address, certificate and invite come from the environment at build
+time (`SEVENTH_ONLINE_API`, `_SERVER`, `_CERT`, `_INVITE`), never from the
+source; a launcher built without them says it has no server. The address fields
+are only in the private build (`--features online`), whose engine always has the
+online client and which is not updated from GitHub.
 
-- **Server card**: name, players / max, version and ping, or "hors ligne".
-  Two probes run on a background thread every 20 s while the tab is shown
-  (and on "Actualiser"): `GET /status` on the HTTP API (`ureq`, 5 s timeout)
-  and one UDP INFO round trip (`seventh_proto::info_request` /
-  `ServerInfo::decode`, 2 s) for the ping. "Adresse" edits the API URL and
-  the UDP endpoint.
-- **Compte** (no token saved): identifiant and mot de passe fields, "Se
-  connecter" (`POST /api/login`) and "Créer un compte" (`POST /api/register`).
-  The token comes back and is saved, so the user stays logged in.
-- **Personnages** (token saved): the list from `GET /api/characters` (name,
-  model label, last known position or "nouveau", money), "Sélectionner"
-  (`POST /api/characters/<id>/select`, then the id, name and model are saved),
-  "Supprimer" with a confirm click (`DELETE`), "Se déconnecter" (forgets the
-  token). A "Créer un personnage" form: name, a model chooser (`MODELS`, whose
-  keys are placeholders marked "à vérifier" until the title's player model
-  keys are known) and a free hex key field with priority. A 401 on the list
-  forgets the token ("Session expirée").
-- **REJOINDRE**: enabled when a token and a character are saved, the server
+`tools/release/online_pack.py` makes the archive;
+`cargo test -p seventh-launcher real_pack -- --ignored` installs the published
+one in a temporary folder.
+
+## "En ligne" screen (redone 2026-12-28)
+
+`src/online.rs` asks the server and does what is clicked; `src/world.rs` draws.
+
+- **The character**: their photo, name, level (the game's own emblem,
+  `seventh_proto::emblem`, painted by `src/emblem.rs`), money and time played.
+  The one played last, or the one clicked among the account's five places. With
+  none yet: "Crée ton premier personnage". Characters are made in the game only.
+- **The photo** is taken by the game (the online design notes (not published), "The photo") and read
+  from `<root>\online\photos`, the newest `<id>-<look>.png`; it never leaves
+  this machine.
+- **Nouveautés**: `GET /news`, written on the server, no launcher update needed.
+- **The server's line** at the top: players, places and ping. Four probes on
+  background threads every 20 s while the tab is shown and no game runs:
+  `GET /status`, a UDP INFO round trip, `GET /news`, `GET /api/characters`.
+  The gear (address) is in the private build only.
+- **Nobody logged in**: identifiant, mot de passe, "Se connecter"
+  (`POST /api/login`), "Créer un compte" (`POST /api/register`). The token is
+  kept, so one stays logged in; a 401 forgets it ("Session expirée").
+
+`SEVENTH_SHOT=<file.png>` makes a debug build save a picture of this screen and
+close (`src/shot.rs`).
+
+- **GO, LANCER**: enabled when a token is saved, the server
   answered and the engine is ready. `App::start_online` mirrors `start_game`
   and spawns the play child with `--online <json>` (an `OnlineLaunch`:
-  `server`, `name`, `token_hex`, `model_hex`, `data_dir`). The child
+  `server`, `token_hex`, `data_dir`, `fresh`, `character`). The child
   (`launch::play_online_with_options`) seeds `<root>\data-online` from
   `<root>\data` once (everything but `SARC*`, `temp` and `*.inuse`;
   `launch::seed_online_data`) and adds to `plan.vars`: `LARP_ONLINE=1`,
-  `LARP_ONLINE_SERVER`, `LARP_ONLINE_NAME`, `LARP_ONLINE_TOKEN`,
-  `LARP_ONLINE_MODEL`, `LARP_DATA_DIR=<root>\data-online`, `LARP_NO_MODS=1`.
+  `LARP_ONLINE_SERVER`, `LARP_ONLINE_TOKEN`,
+  `LARP_DATA_DIR=<root>\data-online`, `LARP_NO_MODS=1`, `LARP_ONLINE_PHOTOS`,
+  `LARP_ONLINE_CHARACTER`.
   The token is never written to `launcher.log`, `session.json` or the
   progress file; `zip-logs` redacts `[online] token` and `login`.
 
 Every HTTP and UDP call runs on its own thread and answers through an mpsc
 channel the panel drains each frame: the window never waits on the network.
-Errors show in red under the cards.
+Errors show in red above the button.
 
 `[online]` in `lmb.toml` (read and written through the document API, kept as
 an unknown section by `LmbConfig`): `api` (default `http://127.0.0.1:7790`),
-`server` (default `127.0.0.1:7790`), `login`, `token`, `character` (id),
-`character_name`, `character_model`. Defaults are not written. Note that the
+`server` (default `127.0.0.1:7790`), `login`, `token`. Defaults are not written. Note that the
 settings journal (`settings-backup/*`) snapshots `lmb.toml` before each save,
 so a saved token also lives in those snapshots until they are pruned.
 
@@ -299,8 +317,8 @@ it to probe hardware in a process that can die without taking the game down.
 - `src/app.rs`: the `App` state, background jobs (hardware, verify, child
   process), tabs and the top bar.
 - `src/play.rs`: launch state machine and outcome.
-- `src/online.rs`: the "En ligne" screen, the HTTP and UDP client, the
-  `[online]` settings.
+- `src/online.rs`: the HTTP and UDP client of the online mode, the `[online]`
+  settings; `src/world.rs`: its screen; `src/emblem.rs`: the level's emblem.
 - `src/setup.rs`: the first-launch configuration.
 - `src/settings.rs`: the registry-driven settings screen.
 - `src/perf.rs`: knob table and the Performance screen.
@@ -332,7 +350,7 @@ pictures: the title's name read from its `MicrosoftGame.config`, the engine
 combos (upscaler, upscaling quality, frame generation multiplier, ray
 tracing quality) written through the shared registry, then two large
 buttons: "Jouer en mode histoire" (the launch) and "Jouer en ligne",
-disabled and marked "Bientôt" until the online mode exists. The launch
+which opens the "En ligne" screen. The launch
 progress and the last outcome show under them. Only one photo remains in
 the binary, for the blurred backdrop.
 

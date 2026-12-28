@@ -1,4 +1,5 @@
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use larp_loader::callhook::{self, Regs};
 
@@ -23,12 +24,53 @@ const CONTROL_STRIDE: u64 = 0x160;
 const CONTROL_SOURCE_COUNT: u64 = 0x1c;
 const CONTROL_SOURCES: u64 = 0x20;
 const MAX_CONTROL_SOURCES: u32 = 64;
+/// The hash of the control's own name.
+const CONTROL_NAME: u64 = 0x128;
+/// The right stick's two axes among a control's sources, across and up / down.
+const RIGHT_STICK_SOURCES: [u32; 2] = [0x3012, 0x3013];
 
 const PROMPT_FLAGS: u64 = 0x30;
 const PROMPT_USABLE: u8 = 0x06;
+/// The hash of the group of controls a prompt shows in place of its own; 0 without one.
+const PROMPT_GROUP: u64 = 0x68;
 const PROMPT_CONTROLS: u64 = 0x6c;
 const PROMPT_CONTROL_COUNT: u64 = 0x84;
 const MAX_PROMPT_CONTROLS: i32 = 6;
+
+/// The puzzles' right stick controls: lock picking, turning, fishing, and the axes the
+/// title's scripts read. They want a stick held at an angle or turned round.
+const PUZZLE_CONTROLS: [u32; 8] = [
+    0xbd20_44f6, 0x1aaa_e62a, // INPUT_LOCKPICK_RIGHT_LR, _UD
+    0x39ce_21f8, 0x4b91_c57f, // INPUT_MINIGAME_ROTATE_RIGHT_STICK_X, _Y
+    0x4fd4_e558, 0x95f2_f193, // INPUT_MINIGAME_FISHING_RIGHT_AXIS_X, _Y
+    0xa6b7_69e9, 0x27a5_ebc0, // INPUT_SCRIPT_RIGHT_AXIS_X, _Y
+];
+/// INPUTGROUP_SCRIPT_RSTICK_ALL, INPUTGROUP_MINIGAME_FISHING_RSTICK_ALL.
+const PUZZLE_GROUPS: [u32; 2] = [0x4979_189a, 0x7e9e_8e55];
+/// INPUTGROUP_LOOK.
+const LOOK_GROUPS: [u32; 1] = [0x3d35_3a34];
+/// INPUT_FRONTEND_RIGHT_AXIS_X, _Y: the menus, where the mouse and the arrows already
+/// do their own work.
+const MENU_CONTROLS: [u32; 2] = [0x3d23_549a, 0xeb41_30df];
+
+/// How long after the last frame that showed it a right stick prompt still counts: a
+/// frame or two without it, or a slow frame, does not take the stick away.
+const STICK_HOLD_US: u64 = 250_000;
+
+/// What an on-screen prompt asks of the right stick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum StickAsk {
+    /// To move it, as looking around does.
+    Move,
+    /// To hold it at an angle or turn it round (a puzzle).
+    Place,
+}
+
+/// When a prompt last asked to move and to place the right stick (`super::now`, 0 never).
+static STICK_MOVE_US: AtomicU64 = AtomicU64::new(0);
+static STICK_PLACE_US: AtomicU64 = AtomicU64::new(0);
+/// The prompts already named in the log.
+static STICK_LOGGED: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static GATHERED: AtomicU32 = AtomicU32::new(0);
@@ -37,6 +79,34 @@ static LIST_PROMPTS: AtomicU32 = AtomicU32::new(0);
 
 pub(super) fn prompted_buttons() -> u32 {
     CONTEXT_PROMPTS.load(Ordering::Relaxed) | LIST_PROMPTS.load(Ordering::Relaxed)
+}
+
+/// What the title's on-screen prompts ask of the right stick now, or asked a moment ago.
+pub(super) fn right_stick_asked() -> Option<StickAsk> {
+    stick_asked_at(
+        super::now(),
+        STICK_MOVE_US.load(Ordering::Relaxed),
+        STICK_PLACE_US.load(Ordering::Relaxed),
+    )
+}
+
+fn stick_asked_at(now: u64, moved: u64, placed: u64) -> Option<StickAsk> {
+    let recent = |at: u64| at != 0 && now.saturating_sub(at) < STICK_HOLD_US;
+    if recent(placed) {
+        Some(StickAsk::Place)
+    } else if recent(moved) {
+        Some(StickAsk::Move)
+    } else {
+        None
+    }
+}
+
+/// Has a prompt ask for the right stick now, or (`None`) no prompt ask for it any more.
+#[cfg(test)]
+pub(super) fn ask_right_stick(ask: Option<StickAsk>) {
+    let at = |kind| if ask == Some(kind) { super::now().max(1) } else { 0 };
+    STICK_MOVE_US.store(at(StickAsk::Move), Ordering::Relaxed);
+    STICK_PLACE_US.store(at(StickAsk::Place), Ordering::Relaxed);
 }
 
 fn source_button(source: u32) -> u32 {
@@ -77,25 +147,71 @@ impl Controls {
         }
     }
 
-    unsafe fn buttons(&self, control: u16, generation: u8) -> u32 {
+    /// The control's entry, its name's hash and its sources' address and count.
+    unsafe fn entry(&self, control: u16, generation: u8) -> Option<(u32, u64, u32)> {
         if control == 0
             || generation == 0
             || generation != self.generation
             || u32::from(control) >= self.count
             || !ptr_ok(self.table)
         {
-            return 0;
+            return None;
         }
         let entry = self.table + u64::from(control) * CONTROL_STRIDE;
         unsafe {
             let count = ((entry + CONTROL_SOURCE_COUNT) as *const u32).read_unaligned();
             let sources = ((entry + CONTROL_SOURCES) as *const u64).read_unaligned();
-            if count > MAX_CONTROL_SOURCES || !ptr_ok(sources) {
-                return 0;
+            let name = ((entry + CONTROL_NAME) as *const u32).read_unaligned();
+            let count = if count > MAX_CONTROL_SOURCES || !ptr_ok(sources) { 0 } else { count };
+            Some((name, sources, count))
+        }
+    }
+
+    unsafe fn buttons(&self, control: u16, generation: u8) -> u32 {
+        let Some((_, sources, count)) = (unsafe { self.entry(control, generation) }) else {
+            return 0;
+        };
+        (0..u64::from(count))
+            .map(|i| source_button(unsafe { ((sources + i * 4) as *const u32).read_unaligned() }))
+            .fold(0, |all, button| all | button)
+    }
+
+    /// What the control asks of the right stick, and its name's hash.
+    unsafe fn stick(&self, control: u16, generation: u8) -> Option<(StickAsk, u32)> {
+        let (name, sources, count) = unsafe { self.entry(control, generation) }?;
+        if PUZZLE_CONTROLS.contains(&name) {
+            return Some((StickAsk::Place, name));
+        }
+        let on_right_stick = (0..u64::from(count))
+            .any(|i| RIGHT_STICK_SOURCES.contains(&unsafe { ((sources + i * 4) as *const u32).read_unaligned() }));
+        (on_right_stick && !MENU_CONTROLS.contains(&name)).then_some((StickAsk::Move, name))
+    }
+
+    /// What the prompt asks of the right stick, with the hashes of its group and of the
+    /// control that asks.
+    unsafe fn prompt_stick(&self, prompt: u64) -> Option<(StickAsk, (u32, u32))> {
+        if !ptr_ok(prompt) {
+            return None;
+        }
+        unsafe {
+            if ((prompt + PROMPT_FLAGS) as *const u8).read() & PROMPT_USABLE == 0 {
+                return None;
             }
-            (0..u64::from(count))
-                .map(|i| source_button(((sources + i * 4) as *const u32).read_unaligned()))
-                .fold(0, |all, button| all | button)
+            let group = ((prompt + PROMPT_GROUP) as *const u32).read_unaligned();
+            if PUZZLE_GROUPS.contains(&group) {
+                return Some((StickAsk::Place, (group, 0)));
+            }
+            if LOOK_GROUPS.contains(&group) {
+                return Some((StickAsk::Move, (group, 0)));
+            }
+            let count = ((prompt + PROMPT_CONTROL_COUNT) as *const i32).read_unaligned();
+            (0..count.clamp(0, MAX_PROMPT_CONTROLS) as u64)
+                .filter_map(|i| {
+                    let control = prompt + PROMPT_CONTROLS + i * 4;
+                    self.stick((control as *const u16).read_unaligned(), ((control + 2) as *const u8).read())
+                })
+                .max()
+                .map(|(ask, name)| (ask, (group, name)))
         }
     }
 
@@ -121,7 +237,30 @@ impl Controls {
 fn gather(shown: u64, prompt: u64) {
     let base = BASE.load(Ordering::Acquire);
     if base != 0 && shown & 0xff != 0 {
-        GATHERED.fetch_or(unsafe { Controls::of_title(base).prompt_buttons(prompt) }, Ordering::Relaxed);
+        let controls = unsafe { Controls::of_title(base) };
+        GATHERED.fetch_or(unsafe { controls.prompt_buttons(prompt) }, Ordering::Relaxed);
+        if let Some((ask, names)) = unsafe { controls.prompt_stick(prompt) } {
+            stick_prompt_shown(ask, names);
+        }
+    }
+}
+
+fn stick_prompt_shown(ask: StickAsk, names: (u32, u32)) {
+    let last = match ask {
+        StickAsk::Move => &STICK_MOVE_US,
+        StickAsk::Place => &STICK_PLACE_US,
+    };
+    last.store(super::now().max(1), Ordering::Relaxed);
+    let mut logged = STICK_LOGGED.lock().unwrap_or_else(|e| e.into_inner());
+    if logged.len() < 64 && !logged.contains(&names) {
+        logged.push(names);
+        let (group, control) = names;
+        tracing::info!(
+            ?ask,
+            group = format_args!("{group:#010x}"),
+            control = format_args!("{control:#010x}"),
+            "controls: a prompt asks for the right stick"
+        );
     }
 }
 
@@ -147,7 +286,8 @@ unsafe extern "C" fn list_pass_done(_: *mut Regs) {
     publish(&LIST_PROMPTS);
 }
 
-/// Follows which pad buttons the title's on-screen prompts ask for.
+/// Follows which pad buttons, and whether the right stick, the title's on-screen
+/// prompts ask for.
 ///
 /// # Safety
 /// `base` is the mapped image of the known title build and no title thread runs yet.
@@ -163,9 +303,9 @@ pub unsafe fn install(base: usize) {
     match placed {
         Ok(()) => {
             BASE.store(base, Ordering::Release);
-            tracing::info!("vehicle controls: the handbrake key answers on-screen prompts");
+            tracing::info!("vehicle controls: the handbrake key answers on-screen prompts, the mouse those of the right stick");
         }
-        Err(e) => tracing::warn!(error = %e, "vehicle controls: prompts not followed, the handbrake key stays a handbrake"),
+        Err(e) => tracing::warn!(error = %e, "vehicle controls: prompts not followed, the handbrake key stays a handbrake and the mouse the camera"),
     }
 }
 
@@ -191,6 +331,11 @@ mod tests {
                 table[entry + 4] = sources.as_ptr() as u64;
             }
             Self { table, _sources: sources }
+        }
+
+        fn named(mut self, control: usize, name: u32) -> Self {
+            self.table[(CONTROL_STRIDE as usize * control + CONTROL_NAME as usize) / 8] = u64::from(name);
+            self
         }
 
         fn controls(&self) -> Controls {
@@ -228,6 +373,46 @@ mod tests {
         assert_eq!(asks(2, &[]), 0);
         assert_eq!(asks(2, &[(1, GENERATION - 1), (1, 0), (0, GENERATION), (5, GENERATION)]), 0);
         assert_eq!(unsafe { title.controls().prompt_buttons(0) }, 0);
+    }
+
+    #[test]
+    fn a_prompt_asks_for_the_right_stick_by_its_axes_its_name_or_its_group() {
+        let title = Title::new(&[&[0x1020, 0x3012], &[0x3010, 0x3011], &[0x3013], &[], &[0x3012], &[0x300d]])
+            .named(3, PUZZLE_CONTROLS[1])
+            .named(4, PUZZLE_CONTROLS[0])
+            .named(5, MENU_CONTROLS[0]);
+        let asks = |flags, group: u32, controls: &[(u16, u8)]| {
+            let mut prompt = prompt(flags, controls);
+            prompt[PROMPT_GROUP as usize / 4] = group;
+            unsafe { title.controls().prompt_stick(prompt.as_ptr() as u64) }.map(|(ask, _)| ask)
+        };
+        let g = GENERATION;
+        // Any control on the axes, unless it is the menus'.
+        assert_eq!(asks(2, 0, &[(1, g)]), Some(StickAsk::Move));
+        assert_eq!(asks(2, 0, &[(5, g)]), None);
+        // A puzzle's by its name, whether or not its sources are listed, before any other.
+        assert_eq!(asks(2, 0, &[(3, g)]), Some(StickAsk::Place));
+        assert_eq!(asks(2, 0, &[(4, g)]), Some(StickAsk::Place));
+        assert_eq!(asks(2, 0, &[(1, g), (3, g), (1, g)]), Some(StickAsk::Place));
+        // By group, with no control of its own.
+        assert_eq!(asks(2, PUZZLE_GROUPS[0], &[]), Some(StickAsk::Place));
+        assert_eq!(asks(2, LOOK_GROUPS[0], &[]), Some(StickAsk::Move));
+        assert_eq!(asks(2, 0x1234, &[]), None);
+        // Not the left stick, the right stick's click, a prompt that is off, or an old control.
+        assert_eq!(asks(2, 0, &[(2, g), (6, g)]), None);
+        assert_eq!(asks(1, PUZZLE_GROUPS[0], &[(3, g)]), None);
+        assert_eq!(asks(2, 0, &[(3, g - 1), (0, g), (7, g)]), None);
+        assert!(unsafe { title.controls().prompt_stick(0) }.is_none());
+    }
+
+    #[test]
+    fn a_right_stick_prompt_counts_a_moment_after_it_was_last_shown() {
+        let shown = 1_000_000;
+        assert_eq!(stick_asked_at(shown, 0, 0), None);
+        assert_eq!(stick_asked_at(100, 0, 0), None, "never asked, just after the start");
+        assert_eq!(stick_asked_at(shown + 100_000, shown, 0), Some(StickAsk::Move));
+        assert_eq!(stick_asked_at(shown + 100_000, shown + 90_000, shown), Some(StickAsk::Place));
+        assert_eq!(stick_asked_at(shown + STICK_HOLD_US, shown, shown), None);
     }
 
     #[test]

@@ -89,17 +89,17 @@ pub struct WeatherState {
 }
 
 #[repr(C)]
-struct NativeContext {
-    args: *mut u64,
-    ret: *mut u64,
-    argc: i32,
+pub(crate) struct NativeContext {
+    pub(crate) args: *mut u64,
+    pub(crate) ret: *mut u64,
+    pub(crate) argc: i32,
     retc: i32,
 }
 
 #[repr(align(16))]
 struct Cells([u64; 16]);
 
-type NativeFn = unsafe extern "system" fn(*mut c_void);
+pub(crate) type NativeFn = unsafe extern "system" fn(*mut c_void);
 
 pub(crate) unsafe fn call_native(base: usize, native: Native, args: &[u64]) -> Option<[u64; 4]> {
     if base == 0 || native.cells != args.len() || args.len() > 16 {
@@ -402,6 +402,7 @@ pub fn install(blake3_hex: &str, base: usize, deferred_mods: &crate::mods::Defer
 
 /// The address that runs `PLAYER_PED_ID` as it was (the detour's trampoline), or 0 when the detour
 /// is not installed. For the online client's own calls of the command.
+#[cfg_attr(not(feature = "online"), allow(dead_code))]
 pub(crate) fn original_player_ped_id() -> usize {
     if DETOUR_INSTALLED.load(Ordering::Acquire) { ORIG_PLAYER_PED_ID.load(Ordering::Acquire) } else { 0 }
 }

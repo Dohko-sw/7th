@@ -50,6 +50,17 @@ impl Feature {
         }
     }
 
+    /// Why its settings do not work together, in one short sentence.
+    pub fn advice(self) -> &'static str {
+        match self {
+            Feature::Upscaler => "Cet upscaler ne marche pas sur ce PC.",
+            Feature::RayReconstruction => "Il lui faut l'upscaler DLSS.",
+            Feature::FrameGen => "Elle ne marche pas avec ces réglages.",
+            Feature::Hdr => "Cet écran n'est pas en HDR.",
+            Feature::MfgUnlocker | Feature::Dlss5Nr | Feature::Latency | Feature::FrameWarp => "Ce réglage ne marche pas sur ce PC.",
+        }
+    }
+
     pub fn involves(self) -> &'static [SettingId] {
         match self {
             Feature::Upscaler => &[SettingId::Upscaler],
@@ -142,16 +153,18 @@ impl Truth {
         self.warnings().count() as u32
     }
 
-    pub fn first(&self) -> Option<(Feature, &Status)> {
-        self.warnings().next()
+    /// The first feature a press of `Corriger` repairs.
+    pub fn fixable(&self) -> Option<Feature> {
+        self.warnings().find(|(_, s)| s.fix().is_some()).map(|(f, _)| f)
     }
 
     pub fn first_fix(&self) -> Option<(SettingId, u16)> {
         self.warnings().find_map(|(_, s)| s.fix())
     }
 
-    pub fn involves(&self, id: SettingId) -> bool {
-        self.warnings().any(|(f, _)| f.involves().contains(&id))
+    /// The warning shown on `id`'s row: that of the feature it leads.
+    pub fn about(&self, id: SettingId) -> Option<&Status> {
+        self.warnings().find(|(f, _)| f.involves().first() == Some(&id)).map(|(_, s)| s)
     }
 }
 
@@ -357,7 +370,7 @@ mod tests {
     fn the_card_fix_is_the_core_fix_mapped_onto_a_row() {
         let s = Settings::defaults().with(SettingId::RayReconstruction, value::ON).with(SettingId::Upscaler, 1);
         let truth = Truth::resolve(&s, &base(rtx_50_caps()), &IdSet::default());
-        assert_eq!(truth.first().map(|(f, _)| f), Some(Feature::RayReconstruction));
+        assert_eq!(truth.warnings().next().map(|(f, _)| f), Some(Feature::RayReconstruction));
         assert_eq!(truth.first_fix(), Some((SettingId::Upscaler, value::UPSCALER_DLSS)));
         let amd = machines()[1];
         let truth = Truth::resolve(&s, &base(amd), &IdSet::default());

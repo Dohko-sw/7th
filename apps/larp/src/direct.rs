@@ -133,7 +133,8 @@ fn initialize(args: &NviDirectInitArgsV1, exe: &Path, title_args: &[String]) -> 
     let host = crate::host_name::apply();
     let (stream, card) = crate::run::menu_choices(&game_dir.join("scarlett.exe"), None, None);
     crate::mods::load_xinput()?;
-    larp_hle::settings::shader_heap_is(crate::nvprofile::startup_shader_heap(), crate::nvprofile::running_heap_mb);
+    // Logs the driver profile's shader heap.
+    let _ = crate::nvprofile::startup_shader_heap();
     let deferred = crate::mods::load_early(host);
     crate::advisor::check();
     crate::thread_policy::start();

@@ -39,7 +39,7 @@ fn start_memory_sampler() {
     SAMPLER.get_or_init(|| {
         if let Err(error) = std::thread::Builder::new().name("larp-hud-memory".into()).spawn(|| {
             loop {
-                if HUD_VISIBLE.load(Acquire) && DRAWABLE.load(Relaxed) == YES && !bench() && !classic() {
+                if HUD_VISIBLE.load(Acquire) && DRAWABLE.load(Relaxed) == YES && !bench() {
                     RESIDENT_BYTES.store(crate::host::private_resident(), Relaxed);
                     COMMIT_BYTES.store(crate::host::private_bytes(), Relaxed);
                 }
@@ -74,8 +74,6 @@ static OPEN: AtomicBool = AtomicBool::new(false);
 static CAPTURING: AtomicBool = AtomicBool::new(false);
 // Settings callbacks may already hold STATE through the F10 input path.
 static REQUESTED_HUD: AtomicU8 = AtomicU8::new(u8::MAX);
-static REQUESTED_HUD_HIDDEN: AtomicU8 = AtomicU8::new(u8::MAX);
-static REQUESTED_HUD_STYLE: AtomicU8 = AtomicU8::new(u8::MAX);
 static ACHIEVEMENT_PENDING: AtomicBool = AtomicBool::new(false);
 static STORAGE_WARNING_PENDING: AtomicBool = AtomicBool::new(false);
 static REQUESTED_OPEN_ACHIEVEMENTS: AtomicBool = AtomicBool::new(false);
@@ -109,7 +107,6 @@ pub fn request_open_achievements() {
 static TICK_ACTIVE: AtomicBool = AtomicBool::new(false);
 static BENCH: AtomicBool = AtomicBool::new(false);
 static PAD_CHORD: AtomicBool = AtomicBool::new(true);
-static CLASSIC: AtomicBool = AtomicBool::new(false);
 static FAILED: AtomicBool = AtomicBool::new(false);
 static DRAWABLE: AtomicU8 = AtomicU8::new(UNKNOWN);
 static STATE: Mutex<Option<Box<Ingame>>> = Mutex::new(None);
@@ -142,7 +139,7 @@ static PRESENT: PresentSamples = PresentSamples {
 };
 
 /// The environment variables that put the overlay in bench mode: nothing is
-/// drawn, neither menu opens and the pad chord never delays Start.
+/// drawn, the panel does not open and the pad chord never delays Start.
 /// `LARP_BENCH_UPLOAD` and `LARP_BENCH_KEY` only say where a run may be sent:
 /// the launcher sets them in every session once a server is configured.
 pub fn bench_mode(vars: impl IntoIterator<Item = (String, String)>) -> bool {
@@ -170,31 +167,6 @@ pub fn hint_disabled(vars: impl IntoIterator<Item = (String, String)>) -> bool {
         (k == "LARP_OVERLAY_HINT" && t == "0")
             || (k == "LARP_BOOT_HINT" && matches!(t.to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no"))
     })
-}
-
-pub fn legacy_forced() -> bool {
-    static LEGACY: OnceLock<bool> = OnceLock::new();
-    *LEGACY.get_or_init(|| legacy_env(std::env::var("LARP_OVERLAY_LEGACY").ok().as_deref()))
-}
-
-fn legacy_env(value: Option<&str>) -> bool {
-    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes"))
-}
-
-/// Whether F10 opens the classic full menu: `LARP_OVERLAY_LEGACY=1` always
-/// wins, otherwise the saved `overlay_style` decides.
-pub fn classic_style(legacy_env: bool, saved_classic: bool) -> bool {
-    legacy_env || saved_classic
-}
-
-/// Records the saved `overlay_style`; the quick panel stays dormant while it is classic.
-pub fn set_style(classic: bool) {
-    CLASSIC.store(classic, Release);
-}
-
-/// Whether F10 belongs to the classic full menu.
-pub fn classic() -> bool {
-    classic_style(legacy_forced(), CLASSIC.load(Acquire))
 }
 
 /// Whether this run is a bench run.
@@ -317,7 +289,6 @@ pub fn install(host: Box<dyn OverlayHost + Send>, saved: Settings, bench: bool) 
     shell.adopt_timing(&*host);
     shell.set_pause_state(GamePauseState::Loading, t);
     let text = if bench { None } else { adopt_headings(&mut shell) };
-    shell.set_prewarm_only(classic());
     shell.set_prewarm(reported_prewarm(), t);
     let mut ingame = Ingame {
         shell,
@@ -350,12 +321,7 @@ pub fn install(host: Box<dyn OverlayHost + Send>, saved: Settings, bench: bool) 
     PRESENT.last.store(0, Relaxed);
     *state = Some(Box::new(ingame));
     if let Some(o) = state.as_mut() {
-        let hidden = match REQUESTED_HUD_HIDDEN.swap(u8::MAX, Acquire) {
-            u8::MAX => super::perf::classic_owns_corner(),
-            v => v != 0,
-        };
-        o.shell.set_hud_hidden(hidden);
-        drain_requested_hud_style(o);
+        keep_modern_hud(o);
     }
     if !bench {
         start_memory_sampler();
@@ -365,43 +331,13 @@ pub fn install(host: Box<dyn OverlayHost + Send>, saved: Settings, bench: bool) 
     true
 }
 
-/// Whether the overlay is installed, owns F10 and has drawn on the current
-/// swap chain; when not, F10 goes to the previous menu.
+/// Whether the overlay is installed and can draw on the current swap chain;
+/// when not, F10 and the pad chord open nothing.
 pub fn usable() -> bool {
     INSTALLED.load(Acquire)
         && !FAILED.load(Relaxed)
         && !BENCH.load(Relaxed)
-        && !classic()
         && DRAWABLE.load(Relaxed) == YES
-}
-
-/// Return directly from the full menu once its settings lock is released.
-pub fn open_quick(pause: GamePauseState) -> Result<(), &'static str> {
-    if legacy_forced() {
-        return Err("LARP_OVERLAY_LEGACY forces the classic menu");
-    }
-    if bench() {
-        return Err("overlays are disabled for benchmarks");
-    }
-    if FAILED.load(Acquire) {
-        return Err("the panel renderer failed");
-    }
-    if !INSTALLED.load(Acquire) {
-        return Err("input is not ready");
-    }
-    if !usable() {
-        return Err("no supported display target is ready");
-    }
-    if !pause.allows_sheet() {
-        return Err("the panel is unavailable during a cutscene");
-    }
-    let mut state = lock();
-    let o = state.as_mut().ok_or("input is not ready")?;
-    let t = now();
-    o.set_pause(pause, t);
-    o.shell.open_from_menu(t, &*o.host);
-    publish(state.as_deref());
-    Ok(())
 }
 
 /// Closes the Quick Sheet and hands every held key and button back to the
@@ -425,7 +361,7 @@ pub fn is_open() -> bool {
 }
 
 /// Routes one input event through the shell; `None` when the overlay is not
-/// usable and the event belongs to the game and the previous menu.
+/// usable and the event belongs to the game.
 pub fn route(ev: InputEvent) -> Option<Routed> {
     if !usable() {
         return None;
@@ -433,8 +369,7 @@ pub fn route(ev: InputEvent) -> Option<Routed> {
     let mut state = lock();
     let o = state.as_mut()?;
     let routed = o.shell.handle(ev, &mut *o.host);
-    drain_requested_hud_hidden(o);
-    drain_requested_hud_style(o);
+    keep_modern_hud(o);
     publish(state.as_deref());
     Some(routed)
 }
@@ -458,8 +393,7 @@ pub fn route_pointer(x: f32, y: f32, client: (f32, f32), down: Option<bool>) -> 
         return None;
     }
     let routed = o.shell.handle(InputEvent { t: now(), kind }, &mut *o.host);
-    drain_requested_hud_hidden(o);
-    drain_requested_hud_style(o);
+    keep_modern_hud(o);
     publish(state.as_deref());
     Some(routed)
 }
@@ -488,8 +422,7 @@ pub fn route_pointer_side(vk: u8, down: bool) -> Option<Routed> {
         },
         &mut *o.host,
     );
-    drain_requested_hud_hidden(o);
-    drain_requested_hud_style(o);
+    keep_modern_hud(o);
     publish(state.as_deref());
     Some(routed)
 }
@@ -502,8 +435,7 @@ pub fn route_wheel(notches: i8) -> Option<Routed> {
     let mut state = lock();
     let o = state.as_mut()?;
     let routed = o.shell.handle(InputEvent { t: now(), kind: InputKind::Wheel { notches } }, &mut *o.host);
-    drain_requested_hud_hidden(o);
-    drain_requested_hud_style(o);
+    keep_modern_hud(o);
     publish(state.as_deref());
     Some(routed)
 }
@@ -539,8 +471,6 @@ pub fn tick() -> Replays {
     if !TICK_ACTIVE.load(Acquire)
         && !larp_ingame_ui::ext::active()
         && REQUESTED_HUD.load(Acquire) == u8::MAX
-        && REQUESTED_HUD_HIDDEN.load(Acquire) == u8::MAX
-        && REQUESTED_HUD_STYLE.load(Acquire) == u8::MAX
         && !crate::hdrshot::notice_pending()
         && !ACHIEVEMENT_PENDING.load(Acquire)
         && !REQUESTED_OPEN_ACHIEVEMENTS.load(Acquire)
@@ -556,8 +486,7 @@ pub fn tick() -> Replays {
     if mode != u8::MAX {
         o.shell.set_hud_mode(u16::from(mode), t);
     }
-    drain_requested_hud_hidden(o);
-    drain_requested_hud_style(o);
+    keep_modern_hud(o);
     let _ = ACHIEVEMENT_PENDING.swap(false, Acquire);
     if REQUESTED_OPEN_ACHIEVEMENTS.swap(false, Acquire)
         && usable()
@@ -566,8 +495,7 @@ pub fn tick() -> Replays {
         o.shell.open_achievements_tab(t, &*o.host);
     }
     let mut replays = o.shell.tick(t, &mut *o.host);
-    drain_requested_hud_hidden(o);
-    drain_requested_hud_style(o);
+    keep_modern_hud(o);
     if replays.is_empty() {
         replays = std::mem::take(&mut o.queued);
     }
@@ -596,7 +524,7 @@ pub fn set_pause(pause: GamePauseState) {
 
 #[inline(never)]
 pub(super) fn cycle_hud() -> bool {
-    if !INSTALLED.load(Acquire) || FAILED.load(Relaxed) || classic() || DRAWABLE.load(Relaxed) == NO || bench() {
+    if !INSTALLED.load(Acquire) || FAILED.load(Relaxed) || DRAWABLE.load(Relaxed) == NO || bench() {
         return false;
     }
     let mut state = lock();
@@ -606,37 +534,18 @@ pub(super) fn cycle_hud() -> bool {
         let kind = InputKind::Key { key: larp_ingame_ui::input::Key::F9, down };
         o.shell.handle(InputEvent { t, kind }, &mut *o.host);
     }
-    drain_requested_hud_hidden(o);
-    drain_requested_hud_style(o);
+    keep_modern_hud(o);
     publish(state.as_deref());
     true
 }
 
-fn drain_requested_hud_hidden(o: &mut Ingame) -> bool {
-    let hidden = REQUESTED_HUD_HIDDEN.swap(u8::MAX, Acquire);
-    if hidden != u8::MAX {
-        o.shell.set_hud_hidden(hidden != 0);
-        true
-    } else {
-        false
+/// The F9 counter has one look. A `perf_overlay_style` saved, set by a variable or picked in the
+/// panel is accepted by the settings and put back to the modern counter here, after every call
+/// that lets the shell change its settings.
+fn keep_modern_hud(o: &mut Ingame) {
+    if o.shell.settings().get(SettingId::PerfOverlayStyle) != value::PERF_STYLE_MODERN {
+        o.shell.set_perf_overlay_style(value::PERF_STYLE_MODERN);
     }
-}
-
-pub(super) fn set_hud_style(style: u8) {
-    REQUESTED_HUD_STYLE.store(style, Release);
-}
-
-fn drain_requested_hud_style(o: &mut Ingame) -> bool {
-    let style = REQUESTED_HUD_STYLE.swap(u8::MAX, Acquire);
-    if style == u8::MAX {
-        return false;
-    }
-    o.shell.set_perf_overlay_style(u16::from(style));
-    true
-}
-
-pub(super) fn hide_hud(hidden: bool) {
-    REQUESTED_HUD_HIDDEN.store(u8::from(hidden), Release);
 }
 
 #[inline(never)]
@@ -778,22 +687,14 @@ pub(crate) fn record(host: &Host, list: &ID3D12GraphicsCommandList, back: BackBu
     }
     let prewarm = prewarm_pending();
     let rtv = target_format(back.format);
-    let classic = classic();
-    if classic && OPEN.load(Acquire) {
-        release_input();
-    }
-    let Some(rtv) = rtv.filter(|_| !classic || prewarm || WANTED.load(Acquire)) else {
+    let Some(rtv) = rtv else {
         if OPEN.load(Acquire) {
             release_input();
         }
         missed_prewarm();
         return None;
     };
-    if !WANTED.load(Acquire)
-        && !prewarm
-        && REQUESTED_HUD_HIDDEN.load(Acquire) == u8::MAX
-        && REQUESTED_HUD_STYLE.load(Acquire) == u8::MAX
-    {
+    if !WANTED.load(Acquire) && !prewarm {
         return None;
     }
     let mut state = lock();
@@ -806,11 +707,6 @@ pub(crate) fn record(host: &Host, list: &ID3D12GraphicsCommandList, back: BackBu
             missed_prewarm();
         }
         return None;
-    }
-    let hidden_changed = drain_requested_hud_hidden(o);
-    let style_changed = drain_requested_hud_style(o);
-    if hidden_changed || style_changed {
-        publish(Some(&*o));
     }
     let target = Target { queue, hdr: back.hdr, back: back.resource, rtv, width: back.width, height: back.height, state: back.state };
     match o.compose(host, list, target) {
@@ -886,11 +782,7 @@ fn settle(d: &mut Draw, sent: Sent) -> Result<bool, RenderError> {
 }
 
 fn lock() -> MutexGuard<'static, Option<Box<Ingame>>> {
-    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(o) = state.as_mut() {
-        o.shell.set_prewarm_only(classic());
-    }
-    state
+    STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn publish(state: Option<&Ingame>) {
@@ -1013,13 +905,13 @@ impl Ingame {
     fn compose(&mut self, host: &Host, list: &ID3D12GraphicsCommandList, target: Target) -> Result<Option<Pending>, Fault> {
         let t = now();
         self.drain(t);
-        self.shell.set_prewarm_only(classic());
         self.shell.set_prewarm(reported_prewarm(), t);
         if t - self.status_at >= STATUS_EVERY_S {
             self.status_at = t;
             self.refresh_status(host, target);
         }
         let replays = self.shell.tick(t, &mut *self.host);
+        keep_modern_hud(self);
         if !replays.is_empty() {
             self.queued = replays;
         }
@@ -1283,7 +1175,7 @@ impl Ingame {
     fn fail(&mut self, host: &Host, fault: &Fault) {
         static ONCE: AtomicBool = AtomicBool::new(false);
         if !ONCE.swap(true, Relaxed) {
-            tracing::warn!(%fault, "in-game overlay: falling back to the previous menu");
+            tracing::warn!(%fault, "in-game overlay: failed, F10 opens nothing for the rest of this run");
         }
         FAILED.store(true, Relaxed);
         self.release(now());

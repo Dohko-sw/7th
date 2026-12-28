@@ -35,6 +35,6 @@ pub use input::{
 pub use prewarm::{PrewarmLook, PrewarmReport};
 pub use restart::{PendingSet, RestartTracker};
 pub use settings::{Canon, IdSet, SettingId, Settings, Tab, When};
-pub use shell::{HudMode, OverlayShell, Screen, SheetState, ToastState, ViewMode};
+pub use shell::{HudMode, OverlayShell, Screen, SheetState, ToastState};
 pub use telemetry::{FgHealth, FrameSample, HudCorner, PerfStats, PerfStatus, Telemetry};
 pub use truth::{Feature, PipelineBase, Status, Truth};

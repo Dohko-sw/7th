@@ -413,6 +413,8 @@ pub const HIDDEN_BINDS: &[ControlMeta] = &[
     hidden_bind("cancel", "Cancel (B)", "More keys for Xbox B beside Reload: back in menus.", "Backspace"),
     hidden_bind("pause", "Pause (Menu)", "More keys for the Menu button beside Menu: pause.", "P"),
     hidden_bind("map", "Map (Menu)", "More keys for the Menu button beside Menu: the map.", "M"),
+    hidden_bind("online_menu", "Online menu", "Online only: walking style, mood, group and invitations.", "F5"),
+    hidden_bind("online_phone", "Phone", "Online only: the phone.", "F2"),
 ];
 
 /// Every bindable action: the F10 Controls rows, then the hidden binds.
@@ -805,6 +807,8 @@ pub const FRENCH_CONTROL_LABELS: &[(&str, &str)] = &[
     ("cancel", "Annuler"),
     ("pause", "Pause"),
     ("map", "Carte"),
+    ("online_menu", "Menu en ligne"),
+    ("online_phone", "Téléphone en ligne"),
     ("camera_up", "Caméra vers le haut (clavier)"),
     ("camera_down", "Caméra vers le bas (clavier)"),
     ("camera_left", "Caméra à gauche (clavier)"),

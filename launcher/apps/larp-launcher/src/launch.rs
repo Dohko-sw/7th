@@ -1766,12 +1766,8 @@ pub fn asks_for_game_folder(error: &anyhow::Error, started_by_launcher: bool) ->
 pub struct OnlineLaunch {
     /// `host:port`, the UDP endpoint.
     pub server: String,
-    /// The character's name.
-    pub name: String,
-    /// The session token, 64 hex chars. Never logged.
+    /// The session token, 64 hex chars. Never logged. The character is chosen in the game.
     pub token_hex: String,
-    /// The character's model key, hex.
-    pub model_hex: String,
     /// The separate data profile (`<root>\data-online`).
     pub data_dir: PathBuf,
     /// Start from a new game (the online profile's save slots cleared, the
@@ -1781,6 +1777,9 @@ pub struct OnlineLaunch {
     /// own map opens and the player is a free character.
     #[serde(default)]
     pub fresh: bool,
+    /// The character shown on the launcher's screen, the one the game's menu opens on; 0: none.
+    #[serde(default)]
+    pub character: i64,
 }
 
 /// The environment variable that carries the session token: never write it
@@ -1793,14 +1792,25 @@ impl OnlineLaunch {
     pub fn apply(&self, vars: &mut Map<String>) {
         vars.insert("LARP_ONLINE".into(), "1".into());
         vars.insert("LARP_ONLINE_SERVER".into(), self.server.clone());
-        vars.insert("LARP_ONLINE_NAME".into(), self.name.clone());
         vars.insert(ONLINE_TOKEN_VAR.into(), self.token_hex.clone());
-        vars.insert("LARP_ONLINE_MODEL".into(), self.model_hex.clone());
         vars.insert(
             "LARP_DATA_DIR".into(),
             self.data_dir.to_string_lossy().into_owned(),
         );
+        if let Some(root) = self.data_dir.parent() {
+            vars.insert(
+                "LARP_ONLINE_PHOTOS".into(),
+                online_photos_dir(root).to_string_lossy().into_owned(),
+            );
+        }
+        if self.character != 0 {
+            vars.insert("LARP_ONLINE_CHARACTER".into(), self.character.to_string());
+        }
+        // The engine leaves the mods out by itself online; the same as a clean launch.
         vars.insert("LARP_NO_MODS".into(), "1".into());
+        vars.insert("VISE_XINPUT_NO_BOOTSTRAP".into(), "1".into());
+        vars.insert("VISE_DISABLE_BOOTSTRAP".into(), "1".into());
+        vars.remove("LARP_PLUGIN_HOST");
         if self.fresh {
             // An empty world: every game script but the client's own thread and the world's
             // (main thread, ambient script) is ended, as VI:MP's freeroam runs.
@@ -1818,6 +1828,12 @@ pub fn redacted_vars(vars: &Map<String>) -> Map<String> {
         }
     }
     out
+}
+
+/// Where the game keeps a photo of each online character, `<id>-<look>.png`:
+/// `<root>\online\photos`, on this machine alone.
+pub fn online_photos_dir(root: &Path) -> PathBuf {
+    root.join("online").join("photos")
 }
 
 /// Where the online profile lives: `<root>\data-online`.
@@ -2167,10 +2183,7 @@ pub fn play_with_flags(
         launcher_log(
             &plan.base,
             &format!(
-                "online: server {} as {} (model {}), data {}: {world}",
-                online.server,
-                online.name,
-                online.model_hex,
+                "online: data {}: {world}",
                 online.data_dir.display()
             ),
         );
@@ -3644,11 +3657,10 @@ mod native_tests {
 fn online_variables_join_the_plan_and_the_token_is_redacted() {
     let online = OnlineLaunch {
         server: "play.example.net:7790".into(),
-        name: "Dohko".into(),
         token_hex: "ab".repeat(32),
-        model_hex: "0123456789abcdef".into(),
         data_dir: PathBuf::from(r"C:\7th\data-online"),
         fresh: false,
+        character: 12,
     };
     let mut vars = Map::from([
         ("LARP_DATA_DIR".to_string(), r"C:\7th\data".to_string()),
@@ -3656,10 +3668,11 @@ fn online_variables_join_the_plan_and_the_token_is_redacted() {
     ]);
     online.apply(&mut vars);
     assert_eq!(vars["LARP_ONLINE"], "1");
+    assert_eq!(vars["LARP_ONLINE_PHOTOS"], r"C:\7th\online\photos");
+    assert_eq!(vars["LARP_ONLINE_CHARACTER"], "12");
     assert_eq!(vars["LARP_ONLINE_SERVER"], "play.example.net:7790");
-    assert_eq!(vars["LARP_ONLINE_NAME"], "Dohko");
+    assert!(!vars.contains_key("LARP_ONLINE_NAME"), "the character is chosen in the game");
     assert_eq!(vars["LARP_ONLINE_TOKEN"], "ab".repeat(32));
-    assert_eq!(vars["LARP_ONLINE_MODEL"], "0123456789abcdef");
     assert!(
         !vars.contains_key("LARP_ONLINE_SCRIPTS"),
         "the story-save world keeps the game's scripts"
@@ -3673,10 +3686,10 @@ fn online_variables_join_the_plan_and_the_token_is_redacted() {
     assert_eq!(fresh_vars["LARP_ONLINE_SCRIPTS"], "only");
     assert_eq!(vars["LARP_DATA_DIR"], r"C:\7th\data-online");
     assert_eq!(vars["LARP_NO_MODS"], "1");
+    assert_eq!(vars["VISE_DISABLE_BOOTSTRAP"], "1");
     assert_eq!(vars["LARP_CACHE_DIR"], r"C:\7th\cache");
     let shown = redacted_vars(&vars);
     assert_eq!(shown["LARP_ONLINE_TOKEN"], "<redacted>");
-    assert_eq!(shown["LARP_ONLINE_NAME"], "Dohko");
     let json = serde_json::to_string(&online).unwrap();
     assert_eq!(serde_json::from_str::<OnlineLaunch>(&json).unwrap(), online);
 }

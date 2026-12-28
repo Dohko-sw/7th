@@ -184,11 +184,11 @@ pub(crate) const fn of(id: SettingId) -> Option<&'static Canon> {
 #[cfg(test)]
 mod tests {
     use larp_settings_core::presets::BUILTIN_PRESETS;
-    use larp_settings_core::registry::{Backend, Kind, RAW_BLOCK_REGISTRY, REGISTRY, SearchHit, Surface, SurfaceFilter, Tier, When as Core, search_settings};
+    use larp_settings_core::registry::{Backend, Kind, RAW_BLOCK_REGISTRY, REGISTRY, Surface, When as Core};
     use larp_settings_core::toml::parse_tolerant_bool;
 
     use crate::host::SAVED_PRESET_SLOTS;
-    use crate::settings::{PRESET_CHOICES, Rows, SettingId, Tab, When};
+    use crate::settings::{PRESET_CHOICES, SettingId, When};
 
     const NOT_A_ROW_OF_ITS_OWN: [(&str, &str); 0] = [];
     const ROWS_OUTSIDE_LMB_CANON: [SettingId; 6] = [
@@ -255,7 +255,7 @@ mod tests {
 
     #[test]
     fn rows_outside_the_shared_registry_use_a_specific_host_route() {
-        for id in SettingId::ALL.into_iter().filter(|id| id.listed()) {
+        for id in SettingId::ALL.into_iter().filter(|&id| id != SettingId::DlssNr) {
             match id.canon() {
                 None => assert!(
                     id.game_key().is_some() || ROWS_OUTSIDE_LMB_CANON.contains(&id),
@@ -334,37 +334,8 @@ mod tests {
                 larp_settings_core::registry::When::FrameReset => When::Reset,
                 larp_settings_core::registry::When::Restart => When::Start,
             };
-            assert_eq!((spec.home, spec.advanced, spec.when, spec.default), (Tab::Experimental, true, want_when, 0), "{id:?}");
+            assert_eq!((spec.when, spec.default), (want_when, 0), "{id:?}");
         }
     }
 
-    #[test]
-    fn search_finds_standard_experimental_and_raw_entries_as_rows() {
-        let hits = search_settings("water", true, SurfaceFilter::F10);
-        let tier = |hit: &SearchHit| match hit {
-            SearchHit::Setting(def) => def.tier,
-            SearchHit::RawBlock(_) => Tier::RawBlock,
-        };
-        for wanted in [Tier::Standard, Tier::Experimental, Tier::RawBlock] {
-            assert!(hits.iter().any(|hit| tier(hit) == wanted), "{wanted:?}");
-        }
-        let rows = Rows::search("water", true);
-        for hit in &hits {
-            let (section, key) = match hit {
-                SearchHit::Setting(def) => (def.section, def.key),
-                SearchHit::RawBlock(raw) => ("raw_block", raw.key),
-            };
-            if NOT_A_ROW_OF_ITS_OWN.contains(&(section, key)) {
-                continue;
-            }
-            assert!(
-                rows.as_slice().iter().any(|id| id.canon().is_some_and(|c| c.section == section && c.key == key)),
-                "{section}.{key} is missing from {:?}",
-                rows.as_slice()
-            );
-        }
-        let hidden = Rows::search("water", false);
-        assert!(!hidden.as_slice().is_empty());
-        assert!(!hidden.as_slice().iter().any(|id| id.is_raw()));
-    }
 }

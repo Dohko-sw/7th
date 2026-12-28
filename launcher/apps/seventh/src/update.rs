@@ -20,7 +20,7 @@ use std::{
 };
 
 const RELEASES: &str = "https://api.github.com/repos/Dohko-sw/7th/releases";
-const DOWNLOADS: &str = "https://github.com/Dohko-sw/7th/releases/download/";
+pub const DOWNLOADS: &str = "https://github.com/Dohko-sw/7th/releases/download/";
 /// An open launcher asks again this often.
 const EVERY: Duration = Duration::from_secs(2 * 3600);
 
@@ -76,18 +76,23 @@ fn from_this_project(info: &ReleaseInfo) -> bool {
         && info.checksums_url.as_deref().is_some_and(ours)
 }
 
+/// Whether `e`, whose text is `text`, only asks to close the game.
+pub fn game_open(e: &anyhow::Error, text: &str) -> bool {
+    e.chain().any(|c| c.is::<larp_launcher::launch::GameRunning>()) || text.contains("Close ")
+}
+
 fn error_text(e: &anyhow::Error) -> String {
     let text = format!("{e:#}");
     if text.contains("INCOMPLETE") {
         format!("La mise à jour s'est arrêtée et l'ancienne version n'a pas pu être remise en entier. Retélécharge le zip sur GitHub ; tes réglages et tes sauvegardes ne sont pas touchés. Détail : {text}")
-    } else if e.chain().any(|c| c.is::<larp_launcher::launch::GameRunning>()) || text.contains("Close ") {
+    } else if game_open(e, &text) {
         "Ferme le jeu, puis réessaie.".into()
     } else {
         format!("Mise à jour impossible, ta version actuelle reste en place. Détail : {text}")
     }
 }
 
-fn stage_text(p: &UpdateProgress) -> String {
+pub fn stage_text(p: &UpdateProgress) -> String {
     let done = updater::format_bytes(p.bytes_done);
     match p.stage {
         UpdateStage::Idle | UpdateStage::Checking => "Préparation…".into(),
@@ -145,7 +150,7 @@ impl View {
     }
 
     pub fn install(&mut self, root: &Path) {
-        let Some(info) = self.found.clone().filter(|_| self.job.is_none() && !crate::ONLINE) else {
+        let Some(info) = self.found.clone().filter(|_| self.job.is_none() && !crate::PRIVATE) else {
             return;
         };
         self.failed = None;
@@ -237,15 +242,15 @@ impl View {
                 }
                 theme::muted(
                     ui,
-                    if crate::ONLINE {
-                        "Ce launcher est la version privée, avec le mode en ligne. La version publique ne l'a pas, elle n'est donc pas installée par-dessus."
+                    if crate::PRIVATE {
+                        "Ce launcher est la version privée : la version publique n'est pas installée par-dessus."
                     } else {
                         "Tes réglages, tes touches et tes sauvegardes sont conservés. Le launcher redémarre à la fin."
                     },
                 );
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if crate::ONLINE {
+                    if crate::PRIVATE {
                         if ui.add(main_button("Voir sur GitHub".into())).clicked() {
                             ui.ctx().open_url(egui::OpenUrl::new_tab(info.release_page_url()));
                             self.open = false;
@@ -269,7 +274,7 @@ impl View {
     }
 }
 
-fn main_button(text: String) -> egui::Button<'static> {
+pub fn main_button(text: String) -> egui::Button<'static> {
     egui::Button::new(RichText::new(text).family(theme::semibold()).color(Color32::WHITE)).fill(theme::ACCENT).stroke(Stroke::NONE)
 }
 

@@ -68,7 +68,7 @@ Open **Windows PowerShell as Administrator** and run **one** line (replace the p
 
 On AMD Zen 5 the launcher selects `bin\larp-znver5.exe`. On other supported x86-64-v3 CPUs it selects `bin\larp.exe`. Set `LARP_CPU_VARIANT` in `env.ini` to override it.
 
-Under **Performance → Memory mode**, use **Auto** for full prewarm and RAM-based settings or **Low RAM** for essential prewarm and smaller streaming caches. In game, **F10** opens the Quick Side Panel and **Shift+F10** opens the Classic Menu.
+Under **Performance → Memory mode**, use **Auto** for full prewarm and RAM-based settings or **Low RAM** for essential prewarm and smaller streaming caches. In game, **F10** opens the settings panel.
 
 RTX 40 GPUs can use the built-in 3x–6x DLSS Multi Frame Generation unlocker with Auto (#101). Set **MFG Unlocker → Off** to disable it.
 

@@ -1,7 +1,7 @@
 //! The layer's settings for the title (`larp_game::settings`): the
 //! settings file beside the saves, the values it gives put into the
-//! title's settings blocks at the title's own points, and the menu over
-//! the game that changes them (F10, [`input`]).
+//! title's settings blocks at the title's own points, and what the
+//! in-game overlay's panel (F10, [`OverlaySettings`]) reads and changes.
 //!
 //! How a value reaches the title: at the entry of every
 //! `frame_settings_mgr_apply` ([`applying`]), the block the title is about
@@ -28,10 +28,7 @@ mod file;
 pub mod inbox;
 pub mod lmb_config;
 mod layout;
-mod look;
-mod menu;
 mod overlay;
-mod share;
 mod store;
 
 use std::collections::BTreeMap;
@@ -45,10 +42,6 @@ use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, Setting, Target, When, siz
 
 pub use store::{first_person_key, is_open};
 pub use overlay::{OverlaySettings, overlay_boot};
-pub use menu::{
-    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, SWITCH_LOOK, TOGGLE, UP, from_pad,
-    full_asked, input, input_with_keys, open_asked_full,
-};
 
 pub(crate) fn overlay_ready() -> bool {
     state().is_some()
@@ -174,34 +167,6 @@ impl Opt {
         }
     }
 
-    /// Display text for the F10 overlay menu (localised, unlike [`Self::text`]).
-    fn display_text(&self, pick: Pick) -> String {
-        match pick {
-            Some(i) => display_choice(self.def.target, self.def.choices[i].text),
-            None if self.def.key == "tree_tessellation_enabled" => {
-                let default = larp_core::i18n::text("menu.value.default");
-                format!("{default} ({})", display_choice(self.def.target, "off"))
-            }
-            None if let Some(ours) = self.def.target.layer_default() => {
-                let default_word = larp_core::i18n::text("menu.value.default");
-                let ours_label = match self.def.target {
-                    Target::Upscaler | Target::FrameGenerator => {
-                        larp_core::i18n::text("menu.default.dlss_or_fsr").to_owned()
-                    }
-                    _ => display_choice(self.def.target, ours),
-                };
-                format!("{default_word} ({ours_label})")
-            }
-            None => {
-                let title_word = larp_core::i18n::text("menu.value.title");
-                match self.title {
-                    Some(v) => format!("{title_word} ({})", self.number(v)),
-                    None => title_word.to_owned(),
-                }
-            }
-        }
-    }
-
     /// A number as its choice's text if one has it.
     fn number(&self, v: f64) -> String {
         if let Some(c) = self.def.choices.iter().find(|c| (c.value - v).abs() < 1e-4) {
@@ -234,21 +199,6 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 /// hook reads while none does.
 static QUEUED: AtomicBool = AtomicBool::new(false);
 
-/// Whether the F10 settings menu overlay is currently open (lock-free read).
-static MENU_OPEN: AtomicBool = AtomicBool::new(false);
-
-/// Whether the previous settings menu (not the in-game overlay) is open.
-pub fn legacy_open() -> bool {
-    menu_open()
-}
-
-pub(super) fn menu_open() -> bool {
-    MENU_OPEN.load(Ordering::Relaxed)
-}
-
-pub(super) fn set_menu_open(open: bool) {
-    MENU_OPEN.store(open, Ordering::Relaxed);
-}
 #[cfg(test)]
 thread_local! {
     static STREAMLINE_ARMED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
@@ -286,27 +236,12 @@ fn await_start(def: &Setting, pick: Pick) {
 }
 
 #[cfg(test)]
-pub(crate) struct MenuProbe(State);
-
-#[cfg(test)]
-impl MenuProbe {
-    pub(crate) fn new() -> Self {
+impl State {
+    /// Every option at the title's own, with no title and no file on disk.
+    fn probe() -> Self {
         let opts = SETTINGS.iter().map(|def| Opt { def, wanted: None, running: None, launch_value: None, queued: None, title: None, env: None }).collect();
-        let path = std::env::temp_dir().join(format!("larp-menu-probe-{}", std::process::id())).join("settings.ini");
-        Self(State { path, file: file::File::parse(""), opts, store: store::Store::default(), manager: None, live: true, applied: false })
-    }
-
-    pub(crate) fn hand_over(&mut self) -> bool {
-        menu::open_full(&mut self.0);
-        true
-    }
-
-    pub(crate) fn poll(&mut self, held: u32) -> bool {
-        menu::step(&mut self.0, held, held != 0, &[])
-    }
-
-    pub(crate) fn open(&self) -> bool {
-        self.0.store.menu.open
+        let path = std::env::temp_dir().join(format!("larp-settings-probe-{}", std::process::id())).join("settings.ini");
+        Self { path, file: file::File::parse(""), opts, store: store::Store::default(), manager: None, live: true, applied: false }
     }
 }
 
@@ -1172,52 +1107,6 @@ fn apply_startup_with(opts: &mut [Opt], mut apply: impl FnMut(Target, Option<f64
 
 /// Gives the layer the value of one of its own options that takes effect
 /// while the title runs (`None`: its default); nothing for the others.
-fn display_choice(target: Target, text: &str) -> String {
-    if target == Target::Language {
-        return larp_core::i18n::language_name(text).unwrap_or(text).to_owned();
-    }
-    let key = match text {
-        "off" => Some("menu.choice.off"),
-        "on" => Some("menu.choice.on"),
-        "low" => Some("menu.choice.low"),
-        "medium" => Some("menu.choice.medium"),
-        "high" => Some("menu.choice.high"),
-        "ultra" => Some("menu.choice.ultra"),
-        "native" => Some("menu.choice.native"),
-        "ultra quality" => Some("menu.choice.ultra_quality"),
-        "quality" => Some("menu.choice.quality"),
-        "balanced" => Some("menu.choice.balanced"),
-        "performance" => Some("menu.choice.performance"),
-        "ultra performance" => Some("menu.choice.ultra_performance"),
-        "boost" => Some("menu.choice.boost"),
-        "full" => Some("menu.choice.full"),
-        "1 level down" => Some("menu.choice.1_level_down"),
-        "2 levels down" => Some("menu.choice.2_levels_down"),
-        "auto" => Some("menu.choice.auto"),
-        _ => None,
-    };
-    key.map_or_else(|| text.to_owned(), |k| larp_core::i18n::text(k).to_owned())
-}
-
-/// How one of the layer's own options stands, where it can say: a line
-/// for the menu, empty with nothing to say.
-fn ours_status(target: Target) -> String {
-    match target {
-        Target::Reflex => larp_gpu::reflex::status(),
-        Target::FrameGeneration => larp_gpu::dlssfg::status(),
-        Target::Upscaler | Target::UpscalerScale => larp_gpu::dlss::status(),
-        Target::Sharpening => larp_gpu::sharpen::status(),
-        Target::Exposure => larp_gpu::planes::exposure_status(),
-        Target::HudPlacement | Target::HudScale => String::new(),
-        Target::FrameGenerator => larp_gpu::dlssfg::status(),
-        Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
-        Target::SunShadowSharpness => crate::sunreach::status(),
-        Target::NvapiCvv => larp_gpu::nvapi::status(),
-        Target::HdrTonemap { .. } => larp_gpu::tonemap::status(),
-        Target::RrScale | Target::RrPreset | Target::VramLimit | Target::TextureBias | Target::ManualMipBias | Target::Language | Target::FirstPerson | Target::FirstPersonFov | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
-    }
-}
-
 fn ours(target: Target, value: Option<f64>) {
     use larp_gpu::reflex::{self, Mode};
     match target {
@@ -1260,7 +1149,7 @@ fn ours(target: Target, value: Option<f64>) {
     }
 }
 
-pub use extra::{record_override, remove_menu_env_on, set_by_menu, shader_heap_is};
+pub use extra::{record_override, remove_menu_env_on, set_by_menu};
 
 /// A row the layer takes at its next start, outside the settings file.
 pub struct StartRow {
@@ -1307,40 +1196,6 @@ pub fn untested_tab(key: &str) -> &'static str {
 /// The menu tab whose "Other" section holds tested options the layout does
 /// not name.
 pub const OTHER_TAB: &str = layout::OTHER_TAB;
-
-const OVERLAY_STYLE: &str = "overlay_style";
-
-fn classic_choice(text: Option<String>) -> Option<bool> {
-    text.as_deref().and_then(lmb_config::overlay_style_choice).map(|style| style == "classic")
-}
-
-fn saved_overlay_style(settings: &Path) -> bool {
-    classic_choice(std::env::var("LARP_OVERLAY_STYLE").ok())
-        .or_else(|| classic_choice(menu_value(settings, OVERLAY_STYLE)))
-        .unwrap_or(false)
-}
-
-fn overlay_style_classic(_: &State) -> bool {
-    larp_gpu::overlay::ingame::classic()
-}
-
-fn set_overlay_style(s: &mut State, classic: bool, open_quick: bool) {
-    use larp_gpu::overlay::ingame;
-    if !classic && ingame::legacy_forced() {
-        s.store.menu.note = Some("LARP_OVERLAY_LEGACY keeps the classic F10 menu for this run.".to_owned());
-        return;
-    }
-    let style = if classic { "classic" } else { "modern" };
-    ingame::set_style(classic);
-    match store::write_value(s, OVERLAY_STYLE, Some(style)) {
-        Ok(()) => println!("settings       menu: overlay_style -> {style}"),
-        Err(e) => {
-            println!("settings       menu: overlay_style -> {style} for this session ({e})");
-            s.store.menu.note = Some("F10 menu style changed for this session only; it could not be saved.".to_owned());
-        }
-    }
-    s.store.menu.open_quick = !classic && open_quick;
-}
 
 fn menu_path(settings: &Path) -> PathBuf {
     settings.with_file_name("menu_style.ini")
@@ -1727,7 +1582,6 @@ pub fn load(path: PathBuf) {
     if let Some(output) = opts.iter_mut().find(|o| o.def.key == "resolution") {
         use_saved_output(output, match_monitor);
     }
-    larp_gpu::overlay::ingame::set_style(saved_overlay_style(&path));
     hold_resolved_pipeline(&mut opts, boot::pipeline_value);
     apply_startup_with(&mut opts, ours);
     if let Some(fps) = startup_frame_rate(&opts) {

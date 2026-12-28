@@ -423,7 +423,7 @@ covers them.
 - **Where it starts.** Both entry points call
   `larp_gpu::vitals::init("7th", seventh_version())` before the title loads:
   the hosted `run.rs` and the native `native/run.rs`. The version label is
-  `0.9.6-7th+<commit>`, so VItals' "compare with another runtime" tells
+  `0.9.7-7th+<commit>`, so VItals' "compare with another runtime" tells
   builds apart. Log line at startup: `vitals: frame facts published ...`.
 - **Install side.** VItals is a ViceHook `.asi`; it goes in `mods\` with VISE
   active (VISE carries the ViceHook compatibility). The launcher library got a
@@ -551,6 +551,11 @@ What the batch changes, as a 7th-only feature set on top of 0.9.0.
 - **Updates**: the launcher finds a new release on GitHub and installs it only when the player agrees, checksum verified, settings and saves untouched.
 - **Frame cap and benchmark**: a run held by its frame cap no longer blames the CPU nor proposes frame generation; it proposes to move the cap and measure again.
 - **Public sends**: the collection server accepts a second, limited key meant for the public download.
+
+## Un seul menu F10 (2026-12-28)
+
+- **The upstream in-game menus are gone** from the story and the online mode: the Classic Menu, its look and its sharing page are deleted, not hidden. Before, F10 fell back to it whenever our panel could not be drawn (loading, for instance) or when `overlay_style = classic` was saved. `overlay_style`, `perf_overlay_style` and `LARP_OVERLAY_LEGACY` are still read without error and do nothing.
+- **The panel is redone after the launcher** (`docs/ingame-ui-v3.md`, section 3): 6 categories in a side rail, at most 7 settings each, a title and one help line. The advanced settings are in the launcher only.
 
 ## Not changed on purpose
 

@@ -531,6 +531,14 @@ pub fn camera_live() -> bool {
     last != 0 && now_us().saturating_sub(last) < LIVE_US && !cached_radial_wheel_active()
 }
 
+/// Has the camera hook count as placed and the title as asking for the camera now. Only for
+/// a test alone in its process.
+#[cfg(test)]
+pub(crate) fn pretend_live() {
+    BASE.store(1, Ordering::Relaxed);
+    LAST_LOOK_US.store(now_us().max(1), Ordering::Relaxed);
+}
+
 /// Whether a second look camera `block` belongs to the same engine tick as `last_block`.
 fn same_tick_blend(
     block: usize,

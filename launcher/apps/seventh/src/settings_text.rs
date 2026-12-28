@@ -166,10 +166,8 @@ pub const GROUPS: &[Group] = &[
         blurb: "Le HUD F9, le menu F10, les notifications et les succès.",
         ids: &[
             S::PerfOverlay,
-            S::PerfOverlayStyle,
             S::PanelCorner,
             S::HudSpecs,
-            S::OverlayStyle,
             S::ShaderToast,
             S::BootHint,
             S::PadChord,
@@ -208,6 +206,12 @@ pub const GROUPS: &[Group] = &[
         ],
     },
 ];
+
+/// Settings `lmb.toml` still carries but that no longer do anything: the old
+/// F10 menu and the old F9 counter are gone, so there is no style to pick.
+/// The screen never shows them (a setting in no group would otherwise land in
+/// the last one).
+pub const RETIRED: &[S] = &[S::OverlayStyle, S::PerfOverlayStyle];
 
 /// The French title and one line of help of a setting.
 pub fn text(id: S) -> (&'static str, &'static str) {
@@ -522,7 +526,7 @@ pub fn text(id: S) -> (&'static str, &'static str) {
         ),
         S::PerfOverlayStyle => (
             "Style du HUD",
-            "Moderne suit l'identité 7th ; Classique garde l'ancien.",
+            "Sans effet : le compteur F9 n'a plus qu'un style.",
         ),
         S::PanelCorner => ("Coin du HUD", "Où le compteur F9 se place à l'écran."),
         S::HudSpecs => (
@@ -531,7 +535,7 @@ pub fn text(id: S) -> (&'static str, &'static str) {
         ),
         S::OverlayStyle => (
             "Style du menu F10",
-            "Moderne suit l'identité 7th ; Classique garde l'ancien.",
+            "Sans effet : F10 n'ouvre plus que le panneau 7th.",
         ),
         S::ShaderToast => (
             "Notification des shaders",

@@ -139,7 +139,7 @@ impl Client {
                     self.blobs.push(b);
                 }
             }
-            Item::Claim { .. } => {}
+            Item::Claim { .. } | Item::Report { .. } => {}
             Item::Spawn { pos, heading } => self.spawn = Some([pos[0], pos[1], pos[2], heading]),
             Item::Chat { from, text } => self.chat.push((from, text)),
         }
@@ -149,6 +149,13 @@ impl Client {
     pub fn say(&mut self, text: &str) {
         if self.id.is_some() && !text.trim().is_empty() {
             self.tx.push(Item::Chat { from: 0, text: crate::clip_to(text, crate::MAX_DATA).to_string() });
+        }
+    }
+
+    /// What the game's check of itself found (`REPORT_*`).
+    pub fn report(&mut self, kind: u8, text: &str) {
+        if self.id.is_some() {
+            self.tx.push(Item::Report { kind, text: crate::clip_to(text, crate::MAX_DATA).to_string() });
         }
     }
 

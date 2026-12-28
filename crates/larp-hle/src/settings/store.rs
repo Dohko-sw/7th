@@ -22,7 +22,6 @@ pub(super) struct Store {
     pub(super) templates: std::cell::OnceCell<Vec<larp_settings_core::presets::Preset>>,
     pub(super) template: Option<u16>,
     pub(super) raw_tweaks: bool,
-    pub(super) menu: super::menu::Menu,
     pub(super) reset_edited: Option<Instant>,
 }
 
@@ -40,9 +39,10 @@ impl Store {
     }
 }
 
-/// Whether the menu is shown (the map's mouse stays out of the way while it is).
+/// Whether a menu is shown, the in-game overlay's panel or the online client's (the map's mouse stays out of the
+/// way while it is).
 pub fn is_open() -> bool {
-    super::menu_open() || larp_gpu::overlay::ingame::is_open()
+    larp_gpu::overlay::ingame::is_open() || crate::modules::gameinput::online_menu_open()
 }
 
 /// F7 held at this poll; a fresh press switches `first_person`.
@@ -325,25 +325,25 @@ mod tests {
         let _guard = crate::firstperson::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::firstperson::set(false);
 
-        let mut probe = super::super::MenuProbe::new();
+        let mut probe = super::super::State::probe();
         let dir = std::env::temp_dir().join(format!("larp-fp-session-only-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.ini");
-        probe.0.path = path.clone();
+        probe.path = path.clone();
 
-        let fp_idx = first_person_opt(&probe.0).expect("first_person option");
+        let fp_idx = first_person_opt(&probe).expect("first_person option");
 
-        toggle_first_person_session(&mut probe.0);
+        toggle_first_person_session(&mut probe);
         assert!(crate::firstperson::on());
-        assert_eq!(probe.0.opts[fp_idx].wanted, Some(1));
-        assert_eq!(probe.0.opts[fp_idx].running, Some(1));
+        assert_eq!(probe.opts[fp_idx].wanted, Some(1));
+        assert_eq!(probe.opts[fp_idx].running, Some(1));
         assert!(!path.exists(), "session-only toggle must not write settings file");
-        assert!(!probe.0.file.text().contains("first_person"));
+        assert!(!probe.file.text().contains("first_person"));
 
-        toggle_first_person_session(&mut probe.0);
+        toggle_first_person_session(&mut probe);
         assert!(!crate::firstperson::on());
-        assert_eq!(probe.0.opts[fp_idx].wanted, Some(0));
+        assert_eq!(probe.opts[fp_idx].wanted, Some(0));
         assert!(!path.exists(), "session-only toggle off must not write settings file");
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -384,7 +384,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             let none = larp_game::hooks::Function { rva: 0, entry: &[], rip_relative: &[] };
-            let mut state = super::super::MenuProbe::new().0;
+            let mut state = super::super::State::probe();
             state.path = dir.join("settings.ini");
             state.manager = Some(Box::leak(Box::new(larp_game::hooks::SettingsManager {
                 apply: none,

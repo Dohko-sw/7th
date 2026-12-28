@@ -18,8 +18,8 @@
 
 pub use larp_settings_core::controls::{WHEEL_DOWN_VK, WHEEL_UP_VK};
 pub(crate) use larp_settings_core::controls::{
-    BINDING_SLOTS, BindContext, CONTROLS, ControlMeta, HIDDEN_BINDS, MAX_ADS_SENS, MAX_SENS, MIN_ADS_SENS, MIN_SENS,
-    SINGLE_KEY_CONTROLS, all_controls, bind_context, duplicate_binds, effective_vks, find_control, is_dual_use_wheel_control,
+    BINDING_SLOTS, CONTROLS, ControlMeta, HIDDEN_BINDS, MAX_ADS_SENS, MAX_SENS, MIN_ADS_SENS, MIN_SENS,
+    SINGLE_KEY_CONTROLS, all_controls, find_control, is_dual_use_wheel_control,
     lookup_order, normalize_rebind_vk, parse_rebind_vks, parse_vk, rebind_plan, single_slot, slot_text, slots_of, vk_name,
 };
 use std::collections::HashMap;
@@ -28,6 +28,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::time::Instant;
 
+use super::prompted::StickAsk;
 use super::{
     A, B, DOWN, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PadState, RIGHT, RIGHT_SHOULDER, RIGHT_STICK,
     UP, VIEW, X, Y, KeyState,
@@ -587,8 +588,9 @@ static NEED_CURSOR_SYNC: AtomicBool = AtomicBool::new(false);
 static CURSOR_REFRESH_MESSAGE: OnceLock<u32> = OnceLock::new();
 #[cfg(windows)]
 static CURSOR_HWND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-/// True while the player holds `right_stick_mouse` (default Alt) under
-/// `LARP_MOUSE_CAMERA=direct` to steer the 360-degree Right Stick with the mouse.
+/// True while the mouse is on a stick instead of the direct camera: the player holds
+/// `right_stick_mouse` (default Alt) or a drag key, or an on-screen prompt asks for the
+/// right stick (`super::prompted::right_stick_asked`).
 static RIGHT_STICK_MOUSE_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Cached map-open flag updated every 8 ms poll so high-rate `WM_INPUT` packets
 /// avoid calling `mapmouse::is_map_active()` during live captured gameplay (with
@@ -711,10 +713,20 @@ impl ClaimContext {
     const ANY: Self = Self { driving_gameplay: true, handbrake_active: true, direct_active: true };
 }
 
+const DPAD: u32 = UP | DOWN | LEFT | RIGHT;
+/// The arrow keys: up, down, left, right.
+const ARROW_VKS: [u8; 4] = [0x26, 0x28, 0x25, 0x27];
+
 #[derive(Clone, Debug, PartialEq)]
 struct Bindings {
     // Map of virtual key code -> button bit
     buttons: Vec<(u8, u32)>,
+    /// The keys bound to the map (online, they open it without the pause menu).
+    map_vks: Vec<u8>,
+    /// The online client's panel; nothing without the client.
+    online_menu: Vec<u8>,
+    /// Its phone, the same.
+    online_phone: Vec<u8>,
     /// Keys or side mouse buttons that press LS + RS simultaneously (Focus / Special).
     focus_vks: Vec<u8>,
     left_trigger_vk: u8,
@@ -866,8 +878,12 @@ impl Bindings {
     /// its built-in stand-in (LMB RT, RMB LT, MMB RS, X1 LB, X2 RB, the
     /// wheel's D-pad Left / Right) must not fire as well.
     fn claims(&self, vk: u8, ctx: ClaimContext) -> bool {
-        self.buttons.iter().any(|&(k, _)| k == vk)
-            || self.focus_vks.contains(&vk)
+        self.buttons.iter().any(|&(k, _)| k == vk) || self.claims_beside_buttons(vk, ctx)
+    }
+
+    /// [`Self::claims`], the keys bound to a plain pad button apart.
+    fn claims_beside_buttons(&self, vk: u8, ctx: ClaimContext) -> bool {
+        self.focus_vks.contains(&vk)
             || (ctx.handbrake_active && self.handbrake_vk == vk)
             || (ctx.direct_active && self.right_stick_mouse_vk == vk)
             || self.left_trigger_vk == vk
@@ -886,6 +902,14 @@ impl Bindings {
                     || self.radio_vks.contains(&vk)
                     || self.headlights_vks.contains(&vk)))
             || self.flight.claims(vk)
+    }
+
+    /// Whether arrow key `vk` can be the right stick while a prompt asks for it: it
+    /// presses the D-pad or nothing, and moves or drives nothing in `ctx`.
+    fn arrow_is_free(&self, vk: u8, ctx: ClaimContext) -> bool {
+        self.buttons.iter().all(|&(k, bit)| k != vk || bit & !DPAD == 0)
+            && !self.claims_beside_buttons(vk, ctx)
+            && !(ctx.driving_gameplay && self.is_lean_key(vk))
     }
 
     /// Whether either wheel key is bound to an action anywhere: then the
@@ -1150,6 +1174,9 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
 
     Bindings {
         buttons,
+        map_vks: key_for(&["map"], b'M'),
+        online_menu: key_for(&["online_menu"], 0x74),
+        online_phone: key_for(&["online_phone"], 0x71),
         focus_vks: key_for(&["focus"], 0x14),
         left_trigger_vk: single_key(&["lt", "aim_key"], b'Z'),
         right_trigger_vk: single_key(&["rt", "shoot_key"], b'X'),
@@ -2248,6 +2275,38 @@ fn store() -> &'static Mutex<LiveStore> {
 
 /// Returns the active bindings snapshot (cached per thread via `CONFIG_REV` so
 /// the 8 ms poll never contends on `store()` unless settings were edited).
+/// What the online client answers to.
+pub(super) struct OnlineBinds {
+    pub(super) map: Vec<u8>,
+    pub(super) menu: Vec<u8>,
+    pub(super) phone: Vec<u8>,
+    /// The pad's Right: uses things.
+    pub(super) act: Vec<u8>,
+    /// The pad's Down: health and money.
+    pub(super) hud: Vec<u8>,
+    /// One that presses B (Backspace when it does).
+    pub(super) back: Option<u8>,
+}
+
+pub(super) fn online_binds() -> OnlineBinds {
+    let cfg = load_config();
+    OnlineBinds {
+        map: cfg.map_vks.clone(),
+        menu: cfg.online_menu.clone(),
+        phone: cfg.online_phone.clone(),
+        act: cfg.buttons.iter().filter(|b| b.1 == RIGHT).map(|b| b.0).collect(),
+        hud: cfg.buttons.iter().filter(|b| b.1 == DOWN).map(|b| b.0).collect(),
+        back: back_key(&cfg.buttons),
+    }
+}
+
+fn back_key(buttons: &[(u8, u32)]) -> Option<u8> {
+    const BACKSPACE: u8 = 0x08;
+    let mut presses_b = buttons.iter().filter(|b| b.1 == B).map(|b| b.0);
+    let first = presses_b.next()?;
+    Some(if first == BACKSPACE || presses_b.any(|vk| vk == BACKSPACE) { BACKSPACE } else { first })
+}
+
 fn load_config() -> Arc<Bindings> {
     if !STORE_INIT.load(Ordering::Acquire) {
         let _ = store();
@@ -2368,10 +2427,6 @@ fn mutate_and_save(f: impl FnOnce(&mut LiveStore)) -> Result<PathBuf, String> {
         CONFIG_REV.fetch_add(1, Ordering::Release);
     }
     res
-}
-
-pub(crate) fn controls_path() -> PathBuf {
-    store().lock().unwrap_or_else(|e| e.into_inner()).path.clone()
 }
 
 pub(crate) fn set_capturing_rebind(capturing: bool) {
@@ -2496,75 +2551,6 @@ pub(crate) fn set_keyboard_driving_ephemeral(on: bool) {
     });
 }
 
-pub(crate) fn format_binding(control_key: &str) -> String {
-    let guard = store().lock().unwrap_or_else(|e| e.into_inner());
-    let pedals = match control_key {
-        "vehicle_throttle" => Some(&guard.bindings.vehicle_throttle),
-        "vehicle_brake" => Some(&guard.bindings.vehicle_brake),
-        _ => None,
-    };
-    if let Some(keys) = pedals {
-        let names: Vec<_> = keys.iter().copied().filter(|&vk| vk != 0).map(vk_name).collect();
-        return if names.is_empty() { "(unbound)".to_owned() } else { names.join(", ") };
-    }
-    let Some(meta) = CONTROLS.iter().find(|m| m.key == control_key) else {
-        return "(unknown)".to_owned();
-    };
-    let lookup = lookup_order(meta)
-        .into_iter()
-        .find_map(|k| guard.entries.get(k));
-    match lookup {
-        Some(raw) => {
-            let trimmed = raw.trim();
-            if trimmed.eq_ignore_ascii_case("none") || trimmed.eq_ignore_ascii_case("unbound") {
-                "(unbound)".to_owned()
-            } else {
-                let names: Vec<String> = trimmed
-                    .split(',')
-                    .filter_map(|p| parse_vk(p.trim()).map(vk_name))
-                    .collect();
-                if names.is_empty() {
-                    meta.default_text.to_owned()
-                } else {
-                    names.join(", ")
-                }
-            }
-        }
-        None if meta.key == "walk" => {
-            let names: Vec<String> = guard.bindings.walk_vks.iter().map(|&vk| vk_name(vk)).collect();
-            if names.is_empty() { "(unbound)".to_owned() } else { names.join(", ") }
-        }
-        None if meta.default_text == "none" => "(unbound)".to_owned(),
-        None => meta.default_text.to_owned(),
-    }
-}
-
-pub(crate) fn rebind_control(control_key: &str, raw_vk: u8) -> Result<(String, PathBuf), String> {
-    let meta = CONTROLS
-        .iter()
-        .find(|m| m.key == control_key)
-        .ok_or_else(|| format!("unknown control: {control_key}"))?;
-    let vk = normalize_rebind_vk(raw_vk);
-    let name = vk_name(vk);
-    let path = mutate_and_save(|s| {
-        rebind_entries(&mut s.entries, &mut s.raw_text, meta, vk);
-        mark_custom(s);
-    })?;
-    Ok((name, path))
-}
-
-fn rebind_entries(
-    entries: &mut HashMap<String, String>,
-    raw_text: &mut String,
-    meta: &ControlMeta,
-    vk: u8,
-) {
-    for (other, rest) in duplicate_binds(entries, meta.key, vk) {
-        write_binding(entries, raw_text, other, &rest);
-    }
-    write_binding(entries, raw_text, meta, &vk_name(vk));
-}
-
 fn set_binding_entry(s: &mut LiveStore, meta: &ControlMeta, text: &str) {
     write_binding(&mut s.entries, &mut s.raw_text, meta, text);
 }
@@ -2594,17 +2580,6 @@ const VEHICLE_ONLY_BINDS: &[&[&str]] = &[
     &["input_veh_brake", "input_veh_car_brake", "vehicle_brake"],
 ];
 
-pub(crate) fn clear_control(control_key: &str) -> Result<PathBuf, String> {
-    let meta = CONTROLS
-        .iter()
-        .find(|m| m.key == control_key)
-        .ok_or_else(|| format!("unknown control: {control_key}"))?;
-    mutate_and_save(|s| {
-        set_binding_entry(s, meta, "none");
-        mark_custom(s);
-    })
-}
-
 /// The keys in the slots of a control as the bindings load them now, 0 for
 /// an empty slot; none for an unknown control.
 pub(crate) fn binding_slots(control_key: &str) -> Option<[u8; BINDING_SLOTS]> {
@@ -2629,7 +2604,7 @@ fn control_label(meta: &ControlMeta) -> &'static str {
 
 /// Binds `raw_vk` to slot `slot` (0 primary, 1 secondary) of `control_key`,
 /// keeping the other slot, and takes the key away from the other actions of
-/// the same context as `rebind_control` does. Returns the labels of the
+/// the same context. Returns the labels of the
 /// actions that lost the key. The profile becomes Custom and the file is
 /// saved.
 pub(crate) fn rebind_control_slot(
@@ -2696,125 +2671,6 @@ pub(super) fn mouse_button_down(vk: u8) -> bool {
     is_mouse_vk(vk) && (unsafe { GetAsyncKeyState(i32::from(vk)) } as u16) & 0x8000 != 0
 }
 
-/// The key text of a control as the F10 Controls tab has it now, for the
-/// settings export: key names joined by `, `, or `none` when unbound.
-pub(crate) fn binding_text(control_key: &str) -> Option<String> {
-    let shown = format_binding(control_key);
-    match shown.as_str() {
-        "(unknown)" => None,
-        "(unbound)" => Some("none".to_owned()),
-        _ => Some(shown),
-    }
-}
-
-/// A key text from a settings file checked and written the way the file
-/// keeps it: each key name known (`none` for unbound), none otherwise.
-pub(crate) fn clean_binding(text: &str) -> Option<String> {
-    let t = text.trim();
-    if t.eq_ignore_ascii_case("none") || t.eq_ignore_ascii_case("unbound") {
-        return Some("none".to_owned());
-    }
-    let names: Option<Vec<String>> = t.split(',').map(|p| parse_vk(p.trim()).map(vk_name)).collect();
-    names.filter(|n| !n.is_empty()).map(|n| n.join(", "))
-}
-
-/// What a settings import changes in `controls.ini` (the F10 Controls tab's
-/// own values, each checked by the caller); every part is optional.
-#[derive(Default)]
-pub(crate) struct ControlsImport {
-    pub(crate) profile: Option<Profile>,
-    pub(crate) enabled: Option<bool>,
-    pub(crate) sensitivity: Option<f32>,
-    pub(crate) invert_y: Option<bool>,
-    pub(crate) wheel_invert: Option<bool>,
-    pub(crate) vehicle_auto_center: Option<AutoCenterMode>,
-    pub(crate) keyboard_driving: Option<bool>,
-    /// Control key (`CONTROLS`) and its key text (`clean_binding`'s).
-    pub(crate) binds: Vec<(&'static str, String)>,
-}
-
-impl ControlsImport {
-    /// How many values it sets.
-    pub(crate) fn count(&self) -> usize {
-        [
-            self.profile.is_some(),
-            self.enabled.is_some(),
-            self.sensitivity.is_some(),
-            self.invert_y.is_some(),
-            self.wheel_invert.is_some(),
-            self.vehicle_auto_center.is_some(),
-            self.keyboard_driving.is_some(),
-        ]
-        .into_iter()
-        .filter(|&b| b)
-        .count()
-            + self.binds.len()
-    }
-}
-
-/// Applies the import live and saves `controls.ini` once. A profile other
-/// than Custom replaces every binding first; the listed bindings come after
-/// and make the profile Custom.
-pub(crate) fn import_controls(c: &ControlsImport) -> Result<PathBuf, String> {
-    mutate_and_save(|s| {
-        if let Some(p) = c.profile {
-            apply_profile_to(&mut s.raw_text, &mut s.entries, p);
-            s.profile = p;
-        }
-        if let Some(on) = c.enabled
-            && controls_mode() != ControlsMode::Pad
-        {
-            s.enabled = on;
-            let val = if on { "1" } else { "0" };
-            s.entries.insert("enabled".to_owned(), val.to_owned());
-            s.raw_text = upsert_ini_key(&s.raw_text, "enabled", &[], val);
-        }
-        if let Some(sens) = c.sensitivity {
-            let clamped = sens.clamp(MIN_SENS, MAX_SENS);
-            s.sens = clamped;
-            let val = format!("{clamped:.2}");
-            s.entries.insert("sensitivity".to_owned(), val.clone());
-            s.entries.remove("mouse_sensitivity");
-            s.raw_text = upsert_ini_key(&s.raw_text, "sensitivity", &["mouse_sensitivity"], &val);
-        }
-        if let Some(on) = c.invert_y {
-            s.invert_y = on;
-            let val = if on { "1" } else { "0" };
-            s.entries.insert("invert_y".to_owned(), val.to_owned());
-            s.raw_text = upsert_ini_key(&s.raw_text, "invert_y", &[], val);
-        }
-        if let Some(on) = c.wheel_invert {
-            s.wheel_invert = on;
-            let val = if on { "1" } else { "0" };
-            s.entries.insert("wheel_invert".to_owned(), val.to_owned());
-            s.raw_text = upsert_ini_key(&s.raw_text, "wheel_invert", &[], val);
-        }
-        if let Some(mode) = c.vehicle_auto_center {
-            s.vehicle_auto_center = mode;
-            let val = mode.ini_value();
-            s.entries.insert("vehicle_auto_center".to_owned(), val.to_owned());
-            s.raw_text = upsert_ini_key(&s.raw_text, "vehicle_auto_center", &[], val);
-        }
-        if let Some(on) = c.keyboard_driving {
-            s.keyboard_driving = on;
-            let val = if on { "1" } else { "0" };
-            s.entries.insert("keyboard_driving".to_owned(), val.to_owned());
-            s.raw_text = upsert_ini_key(&s.raw_text, "keyboard_driving", &[], val);
-        }
-        for (key, value) in &c.binds {
-            let Some(meta) = CONTROLS.iter().find(|m| m.key == *key) else { continue };
-            for &alias in meta.aliases {
-                s.entries.remove(alias);
-            }
-            s.entries.insert(meta.key.to_owned(), value.clone());
-            s.raw_text = upsert_ini_key(&s.raw_text, meta.key, meta.aliases, value);
-        }
-        if !c.binds.is_empty() {
-            mark_custom(s);
-        }
-    })
-}
-
 /// A set of key & mouse bindings the F10 Controls tab can switch between.
 ///
 /// `Modern` is the built-in layout (a file without binding keys); `Classic` is the
@@ -2829,23 +2685,12 @@ pub(crate) enum Profile {
 }
 
 impl Profile {
-    pub(crate) const ALL: [Profile; 4] = [Profile::Modern, Profile::Vodka, Profile::Classic, Profile::Custom];
-
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Profile::Modern => "modern",
             Profile::Vodka => "vodka",
             Profile::Classic => "classic",
             Profile::Custom => "custom",
-        }
-    }
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Profile::Modern => "Modern PC (default)",
-            Profile::Vodka => "Vodka PC (F=Car, E=Action, Alt=Half-Trigger)",
-            Profile::Classic => "Classic PC",
-            Profile::Custom => "Custom",
         }
     }
 
@@ -3105,12 +2950,6 @@ fn infer_profile(entries: &HashMap<String, String>) -> Profile {
     }
 }
 
-fn set_profile_entry(s: &mut LiveStore, p: Profile) {
-    s.profile = p;
-    s.entries.insert("profile".to_owned(), p.as_str().to_owned());
-    s.raw_text = upsert_ini_key(&s.raw_text, "profile", &[], p.as_str());
-}
-
 /// Any edit of a single binding makes the profile Custom.
 fn mark_custom(s: &mut LiveStore) {
     apply_profile_to(&mut s.raw_text, &mut s.entries, Profile::Custom);
@@ -3171,60 +3010,10 @@ pub(crate) fn clear_ephemeral_overrides_for_test() {
     });
 }
 
-fn default_controls_ini_text(keyboard_driving: bool) -> String {
-    let mut lines = vec![
-        "# Mouse & Keyboard controls for larp (editable live via F10 -> Controls)".to_owned(),
-        "enabled = 1".to_owned(),
-        "sensitivity = 1.00".to_owned(),
-        "invert_y = 0".to_owned(),
-        "wheel_invert = 0".to_owned(),
-        "vehicle_auto_center = 1".to_owned(),
-        format!(
-            "keyboard_driving = {}",
-            if keyboard_driving { "1" } else { "0" }
-        ),
-    ];
-    for m in CONTROLS.iter().filter(|m| m.default_text != "none") {
-        lines.push(format!("{} = {}", m.key, m.default_text));
-    }
-    let mut text = lines.join("\n");
-    text.push('\n');
-    text
-}
-
-pub(crate) fn reset_defaults() -> Result<PathBuf, String> {
-    mutate_and_save(|s| {
-        s.raw_text = default_controls_ini_text(s.keyboard_driving);
-        s.entries = parse_ini_text(&s.raw_text);
-        s.sens = 1.0;
-        s.invert_y = false;
-        s.wheel_invert = false;
-        s.vehicle_auto_center = AutoCenterMode::On;
-        s.enabled = controls_mode() != ControlsMode::Pad;
-        set_profile_entry(s, Profile::Modern);
-    })
-}
-
-pub(crate) fn reset_standard_fps() -> Result<PathBuf, String> {
-    mutate_and_save(|s| {
-        let mut text = default_controls_ini_text(s.keyboard_driving);
-        text = upsert_ini_key(&text, "crouch", &["ls"], "Shift");
-        text = upsert_ini_key(&text, "sprint", &["a"], "Ctrl");
-        s.raw_text = text;
-        s.entries = parse_ini_text(&s.raw_text);
-        s.sens = 1.0;
-        s.invert_y = false;
-        s.wheel_invert = false;
-        s.vehicle_auto_center = AutoCenterMode::On;
-        s.enabled = controls_mode() != ControlsMode::Pad;
-        set_profile_entry(s, Profile::Custom);
-    })
-}
-
 /// The keys mouse & keyboard binds to each gamepad control (`controls.ini`,
 /// or the defaults), first choice first: what the key-cap prompts show
 /// (`larp_game::prompts::use_bound_keys`). The right stick's directions are
-/// the mouse and are left out, so their prompts keep the stick's picture.
+/// the mouse and are left out: their prompts show a mouse.
 pub fn bound_keys() -> Vec<(larp_core::pad::PadControl, Vec<u8>)> {
     let cfg = load_config();
     bound_keys_of(&cfg)
@@ -3818,6 +3607,19 @@ pub(super) fn game_window_focused() -> bool {
     !hwnd.is_null() && unsafe { wm::GetForegroundWindow() == hwnd }
 }
 
+/// The game's window and the size of its picture, once there is one.
+#[cfg(windows)]
+pub fn game_window() -> Option<(isize, (i32, i32))> {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
+    let hwnd = CURSOR_HWND.load(Ordering::Relaxed);
+    let mut r = RECT::default();
+    // SAFETY: a window's handle, or one no longer valid: the call then fails.
+    let read = hwnd != 0 && unsafe { GetClientRect(hwnd as windows_sys::Win32::Foundation::HWND, &mut r) } != 0;
+    let size = (r.right - r.left, r.bottom - r.top);
+    (read && size.0 > 0 && size.1 > 0).then_some((hwnd as isize, size))
+}
+
 #[cfg(windows)]
 pub(super) fn overlay_pointer() -> Option<Pointer> {
     use windows_sys::Win32::Foundation::{POINT, RECT};
@@ -4030,9 +3832,8 @@ pub fn handle_window_message(
         message,
         wparam,
         lparam,
-        larp_gpu::overlay::ingame::is_open,
+        || larp_gpu::overlay::ingame::is_open() || super::online_menu_open(),
         mnk_enabled,
-        crate::settings::legacy_open,
     )
 }
 
@@ -4063,154 +3864,6 @@ fn settle_foreground_raw_input(
         // the raw payload is discarded, while still never forwarding to title WNDPROC.
         let _ = def_proc(hwnd, message, wparam, lparam);
     }
-}
-
-#[cfg(any(windows, test))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ClassicKeyAction {
-    Pass,
-    Consume,
-    DefaultAndConsume,
-}
-
-#[cfg(any(windows, test))]
-struct ClassicKeyFilter {
-    held: [AtomicU64; 4],
-    suppress_char: AtomicBool,
-}
-
-#[cfg(any(windows, test))]
-impl ClassicKeyFilter {
-    const WM_KEYDOWN: u32 = 0x0100;
-    const WM_KEYUP: u32 = 0x0101;
-    const WM_CHAR: u32 = 0x0102;
-    const WM_DEADCHAR: u32 = 0x0103;
-    const WM_SYSKEYDOWN: u32 = 0x0104;
-    const WM_SYSKEYUP: u32 = 0x0105;
-    const WM_SYSCHAR: u32 = 0x0106;
-    const WM_SYSDEADCHAR: u32 = 0x0107;
-    const VK_F4: usize = 0x73;
-    const ALT_BIT: isize = 1 << 29;
-    const REPEAT_BIT: isize = 1 << 30;
-
-    const fn new() -> Self {
-        Self {
-            held: [
-                AtomicU64::new(0),
-                AtomicU64::new(0),
-                AtomicU64::new(0),
-                AtomicU64::new(0),
-            ],
-            suppress_char: AtomicBool::new(false),
-        }
-    }
-
-    fn slot(wparam: usize) -> Option<(usize, u64)> {
-        let vk = u8::try_from(wparam).ok()?;
-        Some(((vk >> 6) as usize, 1u64 << (vk & 63)))
-    }
-
-    fn set_held(&self, wparam: usize) {
-        if let Some((word, mask)) = Self::slot(wparam) {
-            self.held[word].fetch_or(mask, Ordering::Relaxed);
-        }
-    }
-
-    fn is_held(&self, wparam: usize) -> bool {
-        Self::slot(wparam)
-            .is_some_and(|(word, mask)| (self.held[word].load(Ordering::Relaxed) & mask) != 0)
-    }
-
-    fn take_held(&self, wparam: usize) -> bool {
-        Self::slot(wparam).is_some_and(|(word, mask)| {
-            (self.held[word].fetch_and(!mask, Ordering::Relaxed) & mask) != 0
-        })
-    }
-
-    fn any_held(&self) -> bool {
-        self.held.iter().any(|word| word.load(Ordering::Relaxed) != 0)
-    }
-
-    fn clear(&self) {
-        for word in &self.held {
-            word.store(0, Ordering::Relaxed);
-        }
-        self.suppress_char.store(false, Ordering::Relaxed);
-    }
-
-    fn on_message(&self, message: u32, wparam: usize, lparam: isize, open: bool) -> ClassicKeyAction {
-        let is_repeat = (lparam & Self::REPEAT_BIT) != 0;
-        let has_alt = (lparam & Self::ALT_BIT) != 0;
-
-        if open {
-            return match message {
-                Self::WM_KEYDOWN | Self::WM_SYSKEYDOWN => {
-                    self.set_held(wparam);
-                    self.suppress_char.store(true, Ordering::Relaxed);
-                    if message == Self::WM_SYSKEYDOWN
-                        && wparam == Self::VK_F4
-                        && has_alt
-                        && !is_repeat
-                    {
-                        ClassicKeyAction::DefaultAndConsume
-                    } else {
-                        ClassicKeyAction::Consume
-                    }
-                }
-                Self::WM_KEYUP | Self::WM_SYSKEYUP => {
-                    if self.take_held(wparam) && !self.any_held() {
-                        self.suppress_char.store(false, Ordering::Relaxed);
-                    }
-                    ClassicKeyAction::Consume
-                }
-                Self::WM_CHAR | Self::WM_DEADCHAR | Self::WM_SYSCHAR | Self::WM_SYSDEADCHAR => {
-                    ClassicKeyAction::Consume
-                }
-                _ => ClassicKeyAction::Pass,
-            };
-        }
-
-        match message {
-            Self::WM_KEYDOWN | Self::WM_SYSKEYDOWN => {
-                if is_repeat && self.is_held(wparam) {
-                    self.suppress_char.store(true, Ordering::Relaxed);
-                    ClassicKeyAction::Consume
-                } else {
-                    self.take_held(wparam);
-                    self.suppress_char.store(false, Ordering::Relaxed);
-                    ClassicKeyAction::Pass
-                }
-            }
-            Self::WM_CHAR | Self::WM_DEADCHAR | Self::WM_SYSCHAR | Self::WM_SYSDEADCHAR => {
-                if self.suppress_char.load(Ordering::Relaxed) {
-                    ClassicKeyAction::Consume
-                } else {
-                    ClassicKeyAction::Pass
-                }
-            }
-            Self::WM_KEYUP | Self::WM_SYSKEYUP => {
-                if self.take_held(wparam) {
-                    self.suppress_char.store(false, Ordering::Relaxed);
-                    ClassicKeyAction::Consume
-                } else {
-                    ClassicKeyAction::Pass
-                }
-            }
-            _ => ClassicKeyAction::Pass,
-        }
-    }
-}
-
-#[cfg(windows)]
-static CLASSIC_HELD: AtomicU32 = AtomicU32::new(0);
-
-#[cfg(windows)]
-static CLASSIC_KEYS: ClassicKeyFilter = ClassicKeyFilter::new();
-
-#[cfg(windows)]
-fn clear_classic_held() {
-    CLASSIC_HELD.store(0, Ordering::Relaxed);
-    CLASSIC_KEYS.clear();
 }
 
 #[cfg(windows)]
@@ -4262,64 +3915,6 @@ fn capture_wheel(wparam: usize) -> bool {
     true
 }
 
-#[cfg(windows)]
-fn classic_message(
-    hwnd: windows_sys::Win32::Foundation::HWND,
-    message: u32,
-    wparam: usize,
-    lparam: isize,
-    open: bool,
-    def_proc: &mut impl FnMut(windows_sys::Win32::Foundation::HWND, u32, usize, isize) -> isize,
-) -> Option<bool> {
-    let button = mouse_button(message, wparam);
-    if !open {
-        if let Some((bit, down)) = button {
-            let held = CLASSIC_HELD.fetch_and(!bit, Ordering::Relaxed) & bit != 0;
-            return (held && !down).then_some(true);
-        }
-        return match CLASSIC_KEYS.on_message(message, wparam, lparam, false) {
-            ClassicKeyAction::Pass => None,
-            ClassicKeyAction::Consume => Some(true),
-            ClassicKeyAction::DefaultAndConsume => {
-                let _ = def_proc(hwnd, message, wparam, lparam);
-                Some(true)
-            }
-        };
-    }
-    if !is_physical_input_window_message(message) {
-        return None;
-    }
-    CLASSIC_HELD.fetch_or(MOUSE_BUTTONS.swap(0, Ordering::Relaxed), Ordering::Relaxed);
-    if CAPTURED.load(Ordering::Relaxed) {
-        set_capture(hwnd, false);
-    }
-    discard_motion();
-    match button {
-        Some((bit, true)) => {
-            CLASSIC_HELD.fetch_or(bit, Ordering::Relaxed);
-            if REBIND_CAPTURING.load(Ordering::Relaxed)
-                && let Some(vk) = rebind_vk(bit)
-            {
-                REBIND_MOUSE_VK.store(vk, Ordering::Relaxed);
-            }
-        }
-        Some((bit, false)) => {
-            CLASSIC_HELD.fetch_and(!bit, Ordering::Relaxed);
-        }
-        None if message == windows_sys::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL
-            && capture_wheel(wparam) => {}
-        None => {
-            if matches!(
-                CLASSIC_KEYS.on_message(message, wparam, lparam, true),
-                ClassicKeyAction::DefaultAndConsume
-            ) {
-                let _ = def_proc(hwnd, message, wparam, lparam);
-            }
-        }
-    }
-    Some(true)
-}
-
 /// [`handle_window_message`] with whether the Quick Sheet is open and whether the mouse drives the game.
 #[cfg(windows)]
 fn window_message(
@@ -4329,7 +3924,6 @@ fn window_message(
     lparam: isize,
     sheet_open: fn() -> bool,
     mouse_on: fn() -> bool,
-    classic_open: fn() -> bool,
 ) -> bool {
     window_message_with_def_proc(
         hwnd,
@@ -4338,13 +3932,11 @@ fn window_message(
         lparam,
         sheet_open,
         mouse_on,
-        classic_open,
         default_window_proc,
     )
 }
 
 #[cfg(windows)]
-#[allow(clippy::too_many_arguments)]
 fn window_message_with_def_proc(
     hwnd: windows_sys::Win32::Foundation::HWND,
     message: u32,
@@ -4352,7 +3944,6 @@ fn window_message_with_def_proc(
     lparam: isize,
     sheet_open: fn() -> bool,
     mouse_on: fn() -> bool,
-    classic_open: fn() -> bool,
     mut def_proc: impl FnMut(windows_sys::Win32::Foundation::HWND, u32, usize, isize) -> isize,
 ) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging as wm;
@@ -4423,11 +4014,6 @@ fn window_message_with_def_proc(
         || (message == wm::WM_ACTIVATE && (wparam & 0xFFFF) == 0)
     {
         sync_cursor(false);
-        clear_classic_held();
-    }
-    if let Some(taken) = classic_message(hwnd, message, wparam, lparam, classic_open(), &mut def_proc) {
-        settle_foreground_raw_input(hwnd, message, wparam, lparam, &mut def_proc);
-        return taken;
     }
     if message == wm::WM_MOUSEWHEEL && sheet_wheel(sheet_open(), wparam) {
         return true;
@@ -4623,13 +4209,18 @@ fn window_message_with_def_proc(
             let vk = u8::try_from(wparam).unwrap_or(0);
             let bound = |vks: &[u8]| vk != 0 && vks.iter().any(|&b| vk_matches(b, vk));
             if wparam == 0x79 /* VK_F10 */ {
-                set_capture(hwnd, false);
-                sync_cursor_at_pointer(hwnd, false);
+                // While the overlay cannot draw nothing opens, and the mouse stays as it is.
+                if larp_gpu::overlay::ingame::usable() {
+                    set_capture(hwnd, false);
+                    sync_cursor_at_pointer(hwnd, false);
+                }
             } else if !is_repeat
                 && !crate::settings::is_open()
                 && !REBIND_CAPTURING.load(Ordering::Relaxed)
             {
-                if bound(&cfg.force_on_foot) {
+                if super::online_on() && (bound(&cfg.online_menu) || bound(&cfg.online_phone)) {
+                    // The online client reads it from the poll.
+                } else if bound(&cfg.force_on_foot) {
                     let next = !FORCE_ON_FOOT_MODE.fetch_xor(true, Ordering::SeqCst);
                     tracing::info!(active = next, "mouse: force on-foot mode toggled (F5)");
                     return true;
@@ -4974,9 +4565,11 @@ static FLIGHT_MOUSE: AtomicBool = AtomicBool::new(false);
 struct DragSticks {
     left: Option<(f32, f32)>,
     right: Option<(f32, f32)>,
+    /// The right stick while a puzzle's prompt asks for it, no key held.
+    asked: Option<(f32, f32)>,
 }
 
-static DRAG: Mutex<DragSticks> = Mutex::new(DragSticks { left: None, right: None });
+static DRAG: Mutex<DragSticks> = Mutex::new(DragSticks { left: None, right: None, asked: None });
 
 /// The stick's place after `dx`, `dy` mouse counts: `range` counts make a
 /// full stick, mouse up is stick up (unless `invert_y`), and it stays inside
@@ -5287,8 +4880,19 @@ pub(super) fn mnk_pad(keys: &[KeyState], seat: SeatContext) -> PadState {
     let drag_ok = captured && !map_open;
     let left_drag_held = drag_ok && any_bound_vk_held(keys, mb, &cfg.left_drag_vks);
     let right_drag_held = drag_ok && any_bound_vk_held(keys, mb, &cfg.right_drag_vks);
+    // An on-screen prompt asks for the right stick: the mouse is that stick with no key
+    // held, and the arrow keys too unless a prompt asks for the D-pad as well. In a menu
+    // or on the map both keep what they do there.
+    let prompted = super::prompted::prompted_buttons();
+    let stick_ask = super::prompted::right_stick_asked()
+        .filter(|_| !ui_or_wheel && !flying && !crate::mousehook::is_ui_or_wheel_active());
+    let arrows: [Option<u8>; 4] = ARROW_VKS.map(|vk| {
+        (stick_ask.is_some() && prompted & DPAD == 0 && cfg.arrow_is_free(vk, claim_ctx)).then_some(vk)
+    });
+    let mouse_asked = stick_ask.filter(|_| captured && !rs_mouse_held && !left_drag_held && !right_drag_held);
     // The mouse is on a stick now, not the direct camera.
-    let mouse_on_pad = rs_mouse_held || left_drag_held || right_drag_held || flight_mouse;
+    let mouse_on_pad =
+        rs_mouse_held || left_drag_held || right_drag_held || flight_mouse || mouse_asked.is_some();
     let was_on_pad = RIGHT_STICK_MOUSE_ACTIVE.swap(mouse_on_pad, Ordering::Relaxed);
     if mouse_on_pad && !was_on_pad {
         crate::mousehook::clear_motion();
@@ -5297,12 +4901,15 @@ pub(super) fn mnk_pad(keys: &[KeyState], seat: SeatContext) -> PadState {
     let mut buttons = if flying {
         eval_flight_buttons(&cfg, keys, mb, direct_active)
     } else {
+        // An arrow that is the right stick now does not press the D-pad too.
+        let button_keys: Vec<KeyState> =
+            keys.iter().copied().filter(|k| !arrows.contains(&Some(k.virtual_key))).collect();
         seat_buttons(
             &cfg,
-            keys,
+            &button_keys,
             mb,
             SeatContext { ui_or_wheel, ..seat },
-            super::prompted::prompted_buttons(),
+            prompted,
             &HANDBRAKE_PRESS,
             direct_active,
         )
@@ -5397,19 +5004,48 @@ pub(super) fn mnk_pad(keys: &[KeyState], seat: SeatContext) -> PadState {
     let dy = RAW_DY.swap(0, Ordering::Relaxed) as f32;
     let sens = camera_look_sensitivity();
     let invert_y = INVERT_Y.load(Ordering::Relaxed);
-    let (left_drag, right_drag) = {
+    // The right stick's keys (I/J/K/L by default, the arrows while a prompt asks for it),
+    // normalized to the unit circle so diagonal minigame sweeps stay circular instead of
+    // sqrt(2) corners.
+    let stick_keys = {
+        let held = |vks: &[u8], arrow: Option<u8>| {
+            let down = any_bound_vk_held(keys, mb, vks) || arrow.is_some_and(|vk| key_held(keys, vk));
+            f32::from(u8::from(down))
+        };
+        let [up, down, left, right] = arrows;
+        normalize_unit_circle(
+            held(&cfg.camera_right, right) - held(&cfg.camera_left, left),
+            held(&cfg.camera_up, up) - held(&cfg.camera_down, down),
+        )
+    };
+    let (left_drag, right_drag, asked_drag) = {
         let mut d = DRAG.lock().unwrap_or_else(|e| e.into_inner());
         let range = drag_range();
         (
             advance_drag(&mut d.left, left_drag_held, dx, dy, range, invert_y),
             advance_drag(&mut d.right, right_drag_held, dx, dy, range, invert_y),
+            // A puzzle wants the stick held at an angle or turned round, so the mouse
+            // places it. The keys take it over from the center. Never inverted: the
+            // prompt's arrow is the way to push the mouse.
+            advance_drag(
+                &mut d.asked,
+                mouse_asked == Some(StickAsk::Place) && stick_keys == (0.0, 0.0),
+                dx,
+                dy,
+                range,
+                false,
+            ),
         )
     };
     // With the direct camera (LARP_MOUSE_CAMERA=direct) live, the mouse turns the camera
-    // itself (`mousehook`), not the stick; in menus, the map, the weapon wheel, and while
-    // holding `right_stick_mouse` (Alt) for minigames it stays here.
-    let (mut rx, mut ry) = if let Some(r) = right_drag {
+    // itself (`mousehook`), not the stick; in menus, the map, the weapon wheel, while a
+    // prompt asks for the right stick, and while holding `right_stick_mouse` (Alt) it stays
+    // here.
+    let (mut rx, mut ry) = if let Some(r) = right_drag.or(asked_drag) {
         r
+    } else if mouse_asked == Some(StickAsk::Place) {
+        // A key holds the puzzle's stick: the mouse does not pull it off.
+        stick_keys
     } else if left_drag.is_some() {
         (0.0, 0.0)
     } else if flight_mouse {
@@ -5426,14 +5062,8 @@ pub(super) fn mnk_pad(keys: &[KeyState], seat: SeatContext) -> PadState {
         smooth_mouse_stick(dx, dy, sens, invert_y)
     };
 
-    // Keyboard arrow-style fallback for right stick (I/J/K/L) normalized to unit circle
-    // so diagonal minigame sweeps stay circular instead of sqrt(2) corners.
     if rx == 0.0 && ry == 0.0 {
-        let held = |vks: &[u8]| f32::from(u8::from(any_bound_vk_held(keys, mb, vks)));
-        (rx, ry) = normalize_unit_circle(
-            held(&cfg.camera_right) - held(&cfg.camera_left),
-            held(&cfg.camera_up) - held(&cfg.camera_down),
-        );
+        (rx, ry) = stick_keys;
     }
 
     if !driving && !flying && cfg.walk_vks.iter().any(|&vk| bound_vk_held(keys, mb, vk)) {
@@ -5461,6 +5091,7 @@ pub(super) fn mnk_pad(keys: &[KeyState], seat: SeatContext) -> PadState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use larp_settings_core::controls::{BindContext, bind_context, duplicate_binds, effective_vks};
 
     #[test]
     fn keys_the_virtual_pad_presses_are_not_forwarded_to_the_title_keyboard() {
@@ -5704,6 +5335,19 @@ mod tests {
         cfg.buttons.iter().filter(|&&(bound, _)| bound == vk).map(|&(_, bit)| bit).collect()
     }
 
+    /// `vk` as the one key of `meta`, taken from the controls it would clash with.
+    fn rebind_entries(
+        entries: &mut HashMap<String, String>,
+        raw_text: &mut String,
+        meta: &ControlMeta,
+        vk: u8,
+    ) {
+        for (other, rest) in duplicate_binds(entries, meta.key, vk) {
+            write_binding(entries, raw_text, other, &rest);
+        }
+        write_binding(entries, raw_text, meta, &vk_name(vk));
+    }
+
     fn control(key: &str) -> &'static ControlMeta {
         CONTROLS.iter().find(|m| m.key == key).unwrap()
     }
@@ -5785,6 +5429,8 @@ mod tests {
                 .chain(cfg.camera_right.iter().copied())
                 .chain(cfg.lean_keys())
                 .chain(cfg.force_on_foot.iter().copied())
+                .chain(cfg.online_menu.iter().copied())
+                .chain(cfg.online_phone.iter().copied())
                 .chain(cfg.cursor_toggle.iter().copied())
                 .chain(cfg.auto_center_cycle.iter().copied())
                 .chain(cfg.sens_down.iter().copied())
@@ -6056,17 +5702,6 @@ mod tests {
     }
 
     #[test]
-    fn reset_controls_text_preserves_keyboard_driving_on_and_off() {
-        for (enabled, expected) in [(false, "0"), (true, "1")] {
-            let parsed = parse_ini_text(&default_controls_ini_text(enabled));
-            assert_eq!(
-                parsed.get("keyboard_driving").map(String::as_str),
-                Some(expected)
-            );
-        }
-    }
-
-    #[test]
     fn walk_key_is_unbound_by_default_and_read_from_controls_ini() {
         let none = build_bindings(&parse_ini_text("sprint = SHIFT\n"));
         if std::env::var("LARP_WALK_KEY").is_err() {
@@ -6282,11 +5917,6 @@ mod tests {
     }
 
     #[test]
-    fn reset_text_leaves_walk_to_the_environment() {
-        assert!(!parse_ini_text(&default_controls_ini_text(false)).contains_key("walk"));
-    }
-
-    #[test]
     fn modifier_vks_match_left_and_right_host_keys() {
         // Host reports VK_LSHIFT (0xA0), VK_RCONTROL (0xA3), VK_LMENU (0xA4)
         let keys = [ks(0xA0), ks(0xA3), ks(0xA4)];
@@ -6299,6 +5929,9 @@ mod tests {
 
     fn default_bindings() -> Bindings {
         Bindings {
+            map_vks: vec![b'M'],
+            online_menu: vec![0x74],
+            online_phone: vec![0x71],
             buttons: vec![
                 (0x1B, MENU),
                 (b'V', VIEW),
@@ -6491,7 +6124,6 @@ mod tests {
         assert_eq!(parse_rebind_vks("WheelUp, Mouse1, WheelUp"), vec![WHEEL_UP_VK, 0x01]);
         assert!(is_wheel_vk(WHEEL_UP_VK) && is_wheel_vk(WHEEL_DOWN_VK) && !is_wheel_vk(0x05));
         assert!(!is_mouse_vk(WHEEL_UP_VK), "the wheel is not a button");
-        assert_eq!(clean_binding("wheelup, mouse2"), Some("WheelUp, Mouse2".to_owned()));
     }
 
     #[test]
@@ -6657,8 +6289,8 @@ mod tests {
         let closed: fn() -> bool = || false;
         for mouse in [(|| false) as fn() -> bool, || true] {
             let on = mouse();
-            let sheet = |m, w, l| window_message(hwnd, m, w, l, open, mouse, closed);
-            let play = |m, w, l| window_message(hwnd, m, w, l, closed, mouse, closed);
+            let sheet = |m, w, l| window_message(hwnd, m, w, l, open, mouse);
+            let play = |m, w, l| window_message(hwnd, m, w, l, closed, mouse);
             let _ = overlay_wheel_notches(false);
             MOUSE_BUTTONS.store(0, Ordering::Relaxed);
             WHEEL_ACCUM.store(0, Ordering::Relaxed);
@@ -7102,6 +6734,145 @@ mod tests {
         assert_eq!(slot, None);
         let again = advance_drag(&mut slot, true, 0.0, 0.0, 400.0, false);
         assert_eq!(again, Some((0.0, 0.0)), "a new hold starts centered");
+    }
+
+    /// Runs the calling test again alone in its own process, with the default bindings
+    /// (plus `ini`) and mouse & keyboard on. `true` in that process, which does the work.
+    fn alone_with_mouse_and_keyboard(ini: &str) -> bool {
+        const CHILD: &str = "LARP_TEST_MNK_ALONE";
+        if std::env::var_os(CHILD).is_some() {
+            return true;
+        }
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+        let dir = std::env::temp_dir().join(format!("larp-test-stick-{}-{}", std::process::id(), nonce.as_nanos()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("controls.ini");
+        std::fs::write(&path, format!("enabled = 1\n{ini}")).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+            .env(CHILD, "1")
+            .env("LARP_CONTROLS", "mnk")
+            .env("LARP_CONTROLS_INI", &path)
+            .env_remove("LARP_BENCH_LOCK_PHYSICAL_INPUT")
+            .output();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let output = output.unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed;"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr),
+        );
+        false
+    }
+
+    /// One input poll after the mouse moved by `dx`, `dy` counts with `keys` held.
+    fn poll_stick(keys: &[u8], dx: i32, dy: i32) -> PadState {
+        RAW_DX.fetch_add(dx, Ordering::Relaxed);
+        RAW_DY.fetch_add(dy, Ordering::Relaxed);
+        let keys: Vec<KeyState> = keys.iter().map(|&vk| ks(vk)).collect();
+        mnk_pad(&keys, SeatContext::default())
+    }
+
+    #[test]
+    fn the_mouse_is_the_right_stick_while_a_prompt_asks_and_the_camera_again_after() {
+        // `invert_y` turns the camera, not a puzzle's stick.
+        if !alone_with_mouse_and_keyboard("invert_y = 1\n") {
+            return;
+        }
+        use super::super::prompted::ask_right_stick;
+        CAPTURED.store(true, Ordering::Relaxed);
+        crate::mousehook::pretend_live();
+        let right = |pad: PadState| (pad.right_x, pad.right_y);
+
+        // No prompt: the mouse is the camera's.
+        assert_eq!(right(poll_stick(&[], 300, 0)), (0.0, 0.0));
+        assert!(crate::mousehook::camera_live());
+
+        // A puzzle: the stick goes where the mouse goes, and stays while it rests.
+        ask_right_stick(Some(StickAsk::Place));
+        let (x, y) = right(poll_stick(&[], 200, 0));
+        assert!(x > 0.5 && x < 0.8 && y == 0.0, "part of the way: {x} {y}");
+        assert!(!crate::mousehook::camera_live(), "the camera is paused");
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        ask_right_stick(Some(StickAsk::Place));
+        assert_eq!(right(poll_stick(&[], 0, 0)), (x, y), "held at its angle");
+        let (_, up) = right(poll_stick(&[], -200, -400));
+        assert!(up > 0.99, "mouse up is stick up: {up}");
+
+        // The prompt is gone: centered, and the mouse is the camera's again.
+        ask_right_stick(None);
+        crate::mousehook::pretend_live();
+        assert_eq!(right(poll_stick(&[], 300, 0)), (0.0, 0.0));
+        assert!(crate::mousehook::camera_live());
+        assert!(!right_stick_mouse_active());
+
+        // The next puzzle starts from the center.
+        ask_right_stick(Some(StickAsk::Place));
+        assert_eq!(right(poll_stick(&[], 0, 0)), (0.0, 0.0));
+
+        // Any other right stick prompt: the stick follows the mouse's speed.
+        ask_right_stick(Some(StickAsk::Move));
+        assert!(right(poll_stick(&[], 100, 0)).0 > DRAG_DEAD_ZONE);
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        ask_right_stick(Some(StickAsk::Move));
+        assert_eq!(right(poll_stick(&[], 0, 0)), (0.0, 0.0), "it springs back");
+
+        // The mouse let go, a prompt changes nothing for it.
+        CAPTURED.store(false, Ordering::Relaxed);
+        ask_right_stick(Some(StickAsk::Place));
+        assert_eq!(right(poll_stick(&[], 200, 0)), (0.0, 0.0));
+        assert!(!right_stick_mouse_active());
+    }
+
+    #[test]
+    fn the_arrow_keys_are_the_right_stick_only_while_a_prompt_asks() {
+        if !alone_with_mouse_and_keyboard("") {
+            return;
+        }
+        use super::super::prompted::ask_right_stick;
+        const ARROW_UP: u8 = 0x26;
+        const ARROW_RIGHT: u8 = 0x27;
+        CAPTURED.store(true, Ordering::Relaxed);
+        crate::mousehook::pretend_live();
+        let sent = |pad: PadState| (pad.buttons & DPAD, pad.right_x, pad.right_y);
+
+        assert_eq!(sent(poll_stick(&[ARROW_UP], 0, 0)), (UP, 0.0, 0.0));
+        assert_eq!(sent(poll_stick(&[b'L'], 0, 0)), (0, 1.0, 0.0));
+        for ask in [StickAsk::Place, StickAsk::Move] {
+            ask_right_stick(Some(ask));
+            assert_eq!(sent(poll_stick(&[ARROW_UP], 0, 0)), (0, 0.0, 1.0), "{ask:?}");
+            let (buttons, x, y) = sent(poll_stick(&[ARROW_UP, ARROW_RIGHT], 0, 0));
+            assert!(buttons == 0 && x == y && (x.hypot(y) - 1.0).abs() < 1e-5, "{ask:?}");
+            assert_eq!(sent(poll_stick(&[b'I'], 0, 0)), (0, 0.0, 1.0), "{ask:?}");
+            // The number row stays the D-pad, the move keys the left stick.
+            let pad = poll_stick(&[b'1', b'W'], 0, 0);
+            assert_eq!((sent(pad), pad.left_y), ((UP, 0.0, 0.0), 1.0), "{ask:?}");
+        }
+        // A key takes the stick over from where the mouse had put it.
+        ask_right_stick(Some(StickAsk::Place));
+        assert!(poll_stick(&[], 400, 0).right_x > 0.9);
+        assert_eq!(sent(poll_stick(&[ARROW_UP], 60, 0)), (0, 0.0, 1.0), "nor does the mouse pull it off");
+        assert_eq!(sent(poll_stick(&[], 0, 0)), (0, 0.0, 0.0));
+
+        ask_right_stick(None);
+        crate::mousehook::pretend_live();
+        assert_eq!(sent(poll_stick(&[ARROW_UP], 0, 0)), (UP, 0.0, 0.0));
+    }
+
+    #[test]
+    fn an_arrow_bound_to_something_else_is_not_the_right_stick() {
+        let on_foot = ClaimContext { driving_gameplay: false, handbrake_active: false, direct_active: true };
+        let wheel = ClaimContext { driving_gameplay: true, ..on_foot };
+        let free = |cfg: &Bindings, ctx| ARROW_VKS.map(|vk| cfg.arrow_is_free(vk, ctx));
+        let mut cfg = default_bindings();
+        assert_eq!(free(&cfg, on_foot), [true; 4]);
+        cfg.move_up = 0x26;
+        cfg.buttons.push((0x28, A));
+        cfg.vehicle_throttle = vec![0x25];
+        cfg.lean_forward = vec![0x27];
+        assert_eq!(free(&cfg, on_foot), [false, false, true, true]);
+        assert_eq!(free(&cfg, wheel), [false; 4]);
     }
 
     #[test]
@@ -7580,7 +7351,7 @@ melee = Mouse4
         }
 
         let path = PathBuf::from(std::env::var_os("LARP_CONTROLS_INI").unwrap());
-        assert_eq!(controls_path(), path);
+        assert_eq!(store().lock().unwrap_or_else(|e| e.into_inner()).path, path);
         assert!(live_enabled());
         MOUSE_BUTTONS.store(MB_LEFT, Ordering::Relaxed);
         RAW_DX.store(8, Ordering::Relaxed);
@@ -7897,323 +7668,22 @@ melee = Mouse4
 
     #[cfg(windows)]
     #[test]
-    fn the_classic_menu_keeps_physical_window_input_from_the_title_until_held_buttons_are_released() {
-        use windows_sys::Win32::UI::WindowsAndMessaging::*;
-        const CHILD: &str = "LARP_TEST_CLASSIC_WINDOW_INPUT";
-        if std::env::var_os(CHILD).is_none() {
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", std::thread::current().name().unwrap(), "--nocapture", "--test-threads=1"])
-                .env(CHILD, "1")
-                .env_remove("LARP_BENCH_LOCK_PHYSICAL_INPUT")
-                .output()
-                .unwrap();
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(
-                output.status.success() && stdout.contains("1 passed;"),
-                "{stdout}{}",
-                String::from_utf8_lossy(&output.stderr),
-            );
-            return;
-        }
-        REGISTERED.store(true, Ordering::Relaxed);
-        set_captured_for_test(false);
-        let hwnd = std::ptr::null_mut();
-        let side = |n: usize| n << 16;
-        let turn = |delta: i16| (delta as u16 as usize) << 16;
-        let first = 1isize;
-        let repeat = 1isize | (1 << 30);
-        let quick_closed: fn() -> bool = || false;
-        let open: fn() -> bool = || true;
-        let closed: fn() -> bool = || false;
-        for mouse in [(|| false) as fn() -> bool, || true] {
-            let on = mouse();
-            let in_menu = |m, w, l| window_message(hwnd, m, w, l, quick_closed, mouse, open);
-            let after = |m, w, l| window_message(hwnd, m, w, l, quick_closed, mouse, closed);
-            let _ = overlay_wheel_notches(false);
-            MOUSE_BUTTONS.store(MB_RIGHT, Ordering::Relaxed);
-            WHEEL_ACCUM.store(0, Ordering::Relaxed);
-
-            for (m, w, l) in [
-                (WM_LBUTTONDOWN, 1, 0),
-                (WM_LBUTTONUP, 0, 0),
-                (WM_LBUTTONDBLCLK, 1, 0),
-                (WM_LBUTTONUP, 0, 0),
-                (WM_MOUSEWHEEL, turn(120), 0),
-                (WM_MOUSEWHEEL, turn(-240), 0),
-                (WM_MOUSEMOVE, 0, 0),
-                (WM_KEYDOWN, 0x41, first),
-                (WM_KEYDOWN, 0x41, repeat),
-                (WM_CHAR, 0x61, repeat),
-                (WM_KEYUP, 0x41, first),
-                (WM_SYSKEYDOWN, 0x79, first),
-                (WM_SYSKEYUP, 0x79, first),
-                (WM_MBUTTONDOWN, 0x10, 0),
-                (WM_MBUTTONUP, 0, 0),
-            ] {
-                assert!(in_menu(m, w, l), "mouse on {on}: message {m:#x} reached the title while the classic menu was open");
-            }
-            assert_eq!(MOUSE_BUTTONS.load(Ordering::Relaxed), 0, "mouse on {on}: a gameplay button stayed latched");
-            assert_eq!(WHEEL_ACCUM.load(Ordering::Relaxed), 0, "mouse on {on}: the classic wheel turned the game wheel");
-            assert_eq!(overlay_wheel_notches(true), 0, "mouse on {on}: the classic wheel fed the quick sheet");
-            for m in [WM_KILLFOCUS, WM_SETFOCUS] {
-                assert!(!in_menu(m, 0, 0), "mouse on {on}: focus message {m:#x} was swallowed");
-            }
-
-            set_capturing_rebind(true);
-            assert!(in_menu(WM_XBUTTONDOWN, side(2), 0));
-            assert_eq!(take_rebind_mouse_vk(), Some(0x06), "mouse on {on}: side button 2 rebinds");
-            assert!(in_menu(WM_XBUTTONUP, side(2), 0));
-            assert!(in_menu(WM_MBUTTONDOWN, 0x10, 0));
-            assert_eq!(take_rebind_mouse_vk(), Some(0x04), "mouse on {on}: the middle button rebinds");
-            assert!(in_menu(WM_MBUTTONUP, 0, 0));
-            set_capturing_rebind(false);
-
-            assert!(in_menu(WM_XBUTTONDOWN, side(1), 0));
-            assert!(in_menu(WM_RBUTTONDOWN, 2, 0));
-            assert_eq!(MOUSE_BUTTONS.load(Ordering::Relaxed), 0);
-            assert!(after(WM_XBUTTONUP, side(1), 0), "mouse on {on}: a side button held through the close leaked its release");
-            assert!(after(WM_RBUTTONUP, 0, 0), "mouse on {on}: a right button held through the close leaked its release");
-            assert_eq!(MOUSE_BUTTONS.load(Ordering::Relaxed), 0);
-
-            // Held keyboard keys (arrow, letter, syskey) across Classic close:
-            // repeats, related chars, and keyups stay out of the title WndProc.
-            let arrow = 0x28usize; // VK_DOWN
-            let letter_a = 0x41usize;
-            let letter_b = 0x42usize;
-            let f10 = 0x79usize;
-            assert!(in_menu(WM_KEYDOWN, arrow, first));
-            assert!(in_menu(WM_KEYDOWN, letter_a, first));
-            assert!(in_menu(WM_SYSKEYDOWN, f10, first));
-            for (m, w, l) in [
-                (WM_KEYDOWN, arrow, repeat),
-                (WM_KEYDOWN, letter_a, repeat),
-                (WM_CHAR, 0x61, repeat),
-                (WM_DEADCHAR, 0x5E, repeat),
-                (WM_SYSKEYDOWN, f10, repeat),
-                (WM_SYSCHAR, 0x61, repeat),
-                (WM_SYSDEADCHAR, 0x5E, repeat),
-            ] {
-                assert!(after(m, w, l), "mouse on {on}: held-key message {m:#x} leaked after Classic closed");
-            }
-            // A fresh unrelated key press while the captured key is still held passes through.
-            for (m, w, l) in [
-                (WM_KEYDOWN, letter_b, first),
-                (WM_CHAR, 0x62, first),
-                (WM_KEYUP, letter_b, first),
-            ] {
-                assert!(!after(m, w, l), "mouse on {on}: fresh unrelated key {m:#x} was swallowed");
-            }
-            // Another repeat + char + final releases of the captured keys are still consumed.
-            for (m, w, l) in [
-                (WM_KEYDOWN, letter_a, repeat),
-                (WM_CHAR, 0x61, repeat),
-                (WM_KEYUP, arrow, first),
-                (WM_KEYUP, letter_a, first),
-                (WM_SYSKEYUP, f10, first),
-            ] {
-                assert!(after(m, w, l), "mouse on {on}: captured key release/repeat {m:#x} leaked");
-            }
-
-            // Focus loss clears held Classic keyboard state so subsequent input delivers normally.
-            assert!(in_menu(WM_KEYDOWN, letter_a, first));
-            assert!(!in_menu(WM_KILLFOCUS, 0, 0));
-            assert!(!after(WM_KEYUP, letter_a, first), "mouse on {on}: WM_KILLFOCUS should clear held Classic keys");
-            assert!(in_menu(WM_KEYDOWN, arrow, first));
-            assert!(!in_menu(WM_ACTIVATE, 0, 0));
-            assert!(!after(WM_KEYUP, arrow, first), "mouse on {on}: WA_INACTIVE should clear held Classic keys");
-
-            // Fresh press after missed keyup recovers cleanly without sticking.
-            assert!(in_menu(WM_KEYDOWN, letter_a, first));
-            assert!(!after(WM_KEYDOWN, letter_a, first), "mouse on {on}: fresh press should clear stale held key");
-            assert!(!after(WM_CHAR, 0x61, first));
-            assert!(!after(WM_KEYUP, letter_a, first));
-
-            for (m, w, l) in [
-                (WM_RBUTTONDOWN, 2, 0),
-                (WM_RBUTTONUP, 0, 0),
-                (WM_XBUTTONDOWN, side(1), 0),
-                (WM_XBUTTONUP, side(1), 0),
-                (WM_KEYDOWN, letter_a, first),
-                (WM_CHAR, 0x61, first),
-                (WM_KEYUP, letter_a, first),
-                (WM_MOUSEWHEEL, turn(120), 0),
-            ] {
-                assert!(!after(m, w, l), "mouse on {on}: message {m:#x} was not delivered after the release");
-            }
-
-            // Alt+F4 in Classic routes only the initial non-repeat WM_SYSKEYDOWN to DefWindowProcW,
-            // keeps repeats and VK_F4 keyup out of the title WndProc, and still captures F10/other syskeys.
-            let alt = 1isize << 29;
-            let f4 = 0x73usize;
-            let space = 0x20usize;
-            let mut def_calls = Vec::new();
-            let call_menu = |calls: &mut Vec<(u32, usize, isize)>, m, w, l| {
-                window_message_with_def_proc(
-                    hwnd,
-                    m,
-                    w,
-                    l,
-                    quick_closed,
-                    mouse,
-                    open,
-                    |_, dm, dw, dl| {
-                        calls.push((dm, dw, dl));
-                        0
-                    },
-                )
-            };
-            assert!(call_menu(&mut def_calls, WM_SYSKEYDOWN, f4, first | alt), "mouse on {on}: initial Alt+F4 must not hit title WndProc");
-            assert_eq!(def_calls, vec![(WM_SYSKEYDOWN, f4, first | alt)], "mouse on {on}: initial Alt+F4 must call DefWindowProcW once");
-            assert!(call_menu(&mut def_calls, WM_SYSKEYDOWN, f4, repeat | alt), "mouse on {on}: repeat Alt+F4 must stay consumed");
-            assert_eq!(def_calls.len(), 1, "mouse on {on}: repeat Alt+F4 must not re-call DefWindowProcW");
-            assert!(call_menu(&mut def_calls, WM_SYSKEYDOWN, f4, first), "mouse on {on}: non-Alt F4 syskeydown must stay captured");
-            assert!(call_menu(&mut def_calls, WM_SYSKEYDOWN, f10, first), "mouse on {on}: F10 must stay captured");
-            assert!(call_menu(&mut def_calls, WM_SYSKEYDOWN, f10, first | alt), "mouse on {on}: Alt+F10 must stay captured");
-            assert!(call_menu(&mut def_calls, WM_SYSKEYDOWN, space, first | alt), "mouse on {on}: Alt+Space must stay captured");
-            assert_eq!(def_calls.len(), 1, "mouse on {on}: non-Alt+F4 syskeys must not call DefWindowProcW");
-            assert!(call_menu(&mut def_calls, WM_SYSKEYUP, f10, first));
-            assert!(call_menu(&mut def_calls, WM_SYSKEYUP, space, first | alt));
-            // Even if Classic closes before VK_F4 is released, repeat and keyup stay out of the title WndProc.
-            let call_after = |calls: &mut Vec<(u32, usize, isize)>, m, w, l| {
-                window_message_with_def_proc(
-                    hwnd,
-                    m,
-                    w,
-                    l,
-                    quick_closed,
-                    mouse,
-                    closed,
-                    |_, dm, dw, dl| {
-                        calls.push((dm, dw, dl));
-                        0
-                    },
-                )
-            };
-            assert!(call_after(&mut def_calls, WM_SYSKEYDOWN, f4, repeat | alt), "mouse on {on}: post-close Alt+F4 repeat leaked");
-            assert!(call_after(&mut def_calls, WM_SYSKEYUP, f4, first | alt), "mouse on {on}: VK_F4 keyup leaked");
-            assert_eq!(def_calls.len(), 1);
-
-            clear_classic_held();
-            MOUSE_BUTTONS.store(0, Ordering::Relaxed);
-        }
-    }
-
-    #[test]
-    fn classic_key_filter_tracks_held_keys_across_close_focus_loss_and_alt_f4() {
-        let filter = ClassicKeyFilter::new();
-        let first = 1isize;
-        let repeat = 1isize | ClassicKeyFilter::REPEAT_BIT;
-        let alt = ClassicKeyFilter::ALT_BIT;
-        let arrow = 0x28usize; // VK_DOWN
-        let key_a = 0x41usize;
-        let key_b = 0x42usize;
-        let f4 = ClassicKeyFilter::VK_F4;
-        let f10 = 0x79usize;
-        let space = 0x20usize;
-
-        // Hold arrow, letter, and F10 while Classic is open.
-        assert_eq!(filter.on_message(ClassicKeyFilter::WM_KEYDOWN, arrow, first, true), ClassicKeyAction::Consume);
-        assert_eq!(filter.on_message(ClassicKeyFilter::WM_KEYDOWN, key_a, first, true), ClassicKeyAction::Consume);
-        assert_eq!(filter.on_message(ClassicKeyFilter::WM_SYSKEYDOWN, f10, first, true), ClassicKeyAction::Consume);
-
-        // Close Classic while keys are still held: repeats + chars + keyups are suppressed.
-        assert_eq!(filter.on_message(ClassicKeyFilter::WM_KEYDOWN, arrow, repeat, false), ClassicKeyAction::Consume);
-        assert_eq!(filter.on_message(ClassicKeyFilter::WM_KEYDOWN, key_a, repeat, false), ClassicKeyAction::Consume);
-        assert_eq!(filter.on_message(ClassicKeyFilter::WM_CHAR, 0x61, repeat, false), ClassicKeyAction::Consume);
-        assert_eq!(filter.on_message(ClassicKeyFilter::WM_DEADCHAR, 0x5E, repeat, false), ClassicKeyAction::Consume);
-        assert_eq!(filter.on_message(ClassicKeyFilter::WM_SYSKEYDOWN, f10, repeat, false), ClassicKeyAction::Consume);
-        assert_eq!(filter.on_message(ClassicKeyFilter::WM_SYSCHAR, 0x61, repeat, false), ClassicKeyAction::Consume);
-        assert_eq!(filter.on_message(ClassicKeyFilter::WM_SYSDEADCHAR, 0x5E, repeat, false), ClassicKeyAction::Consume);
-
-        // Interleaved fresh unrelated key passes through cleanly with its char and repeats.
-        assert_eq!(filter.on_message(ClassicKeyFilter::WM_KEYDOWN, key_b, first, false), ClassicKeyAction::Pass);
-        assert_eq!(filter.on_message(ClassicKeyFilter::WM_CHAR, 0x62, first, false), ClassicKeyAction::Pass);
-        assert_eq!(filter.on_message(ClassicKeyFilter::WM_KEYDOWN, key_b, repeat, false), ClassicKeyAction::Pass);
-        assert_eq!(filter.on_message(ClassicKeyFilter::WM_CHAR, 0x62, repeat, false), ClassicKeyAction::Pass);
-        assert_eq!(filter.on_message(ClassicKeyFilter::WM_KEYUP, key_b, first, false), ClassicKeyAction::Pass);
-
-        // Captured key repeat + char + release are still consumed, including cross-SYS keyup.
-        assert_eq!(filter.on_message(ClassicKeyFilter::WM_KEYDOWN, key_a, repeat, false), ClassicKeyAction::Consume);
-        assert_eq!(filter.on_message(ClassicKeyFilter::WM_CHAR, 0x61, repeat, false), ClassicKeyAction::Consume);
-        assert_eq!(filter.on_message(ClassicKeyFilter::WM_KEYUP, arrow, first, false), ClassicKeyAction::Consume);
-        assert_eq!(filter.on_message(ClassicKeyFilter::WM_KEYUP, key_a, first, false), ClassicKeyAction::Consume);
-        assert_eq!(filter.on_message(ClassicKeyFilter::WM_KEYUP, f10, first, false), ClassicKeyAction::Consume);
-
-        // Fresh press after release passes through.
-        assert_eq!(filter.on_message(ClassicKeyFilter::WM_KEYDOWN, key_a, first, false), ClassicKeyAction::Pass);
-        assert_eq!(filter.on_message(ClassicKeyFilter::WM_CHAR, 0x61, first, false), ClassicKeyAction::Pass);
-        assert_eq!(filter.on_message(ClassicKeyFilter::WM_KEYUP, key_a, first, false), ClassicKeyAction::Pass);
-
-        // Missed keyup recovers on next fresh non-repeat press.
-        assert_eq!(filter.on_message(ClassicKeyFilter::WM_KEYDOWN, key_a, first, true), ClassicKeyAction::Consume);
-        assert_eq!(filter.on_message(ClassicKeyFilter::WM_KEYDOWN, key_a, first, false), ClassicKeyAction::Pass);
-        assert_eq!(filter.on_message(ClassicKeyFilter::WM_CHAR, 0x61, first, false), ClassicKeyAction::Pass);
-        assert_eq!(filter.on_message(ClassicKeyFilter::WM_KEYUP, key_a, first, false), ClassicKeyAction::Pass);
-
-        // Focus loss clears all tracked keys and char suppression.
-        assert_eq!(filter.on_message(ClassicKeyFilter::WM_KEYDOWN, key_a, first, true), ClassicKeyAction::Consume);
-        filter.clear();
-        assert_eq!(filter.on_message(ClassicKeyFilter::WM_KEYDOWN, key_a, repeat, false), ClassicKeyAction::Pass);
-        assert_eq!(filter.on_message(ClassicKeyFilter::WM_CHAR, 0x61, repeat, false), ClassicKeyAction::Pass);
-        assert_eq!(filter.on_message(ClassicKeyFilter::WM_KEYUP, key_a, first, false), ClassicKeyAction::Pass);
-
-        // Alt+F4 in Classic routes only the initial Alt+F4 WM_SYSKEYDOWN to DefWindowProcW.
-        assert_eq!(
-            filter.on_message(ClassicKeyFilter::WM_SYSKEYDOWN, f4, first | alt, true),
-            ClassicKeyAction::DefaultAndConsume,
-        );
-        assert_eq!(
-            filter.on_message(ClassicKeyFilter::WM_SYSKEYDOWN, f4, repeat | alt, true),
-            ClassicKeyAction::Consume,
-        );
-        assert_eq!(
-            filter.on_message(ClassicKeyFilter::WM_SYSKEYDOWN, f4, first, true),
-            ClassicKeyAction::Consume,
-        );
-        assert_eq!(
-            filter.on_message(ClassicKeyFilter::WM_KEYDOWN, f4, first | alt, true),
-            ClassicKeyAction::Consume,
-        );
-        assert_eq!(
-            filter.on_message(ClassicKeyFilter::WM_SYSKEYDOWN, f10, first, true),
-            ClassicKeyAction::Consume,
-        );
-        assert_eq!(
-            filter.on_message(ClassicKeyFilter::WM_SYSKEYDOWN, f10, first | alt, true),
-            ClassicKeyAction::Consume,
-        );
-        assert_eq!(
-            filter.on_message(ClassicKeyFilter::WM_SYSKEYDOWN, space, first | alt, true),
-            ClassicKeyAction::Consume,
-        );
-        assert_eq!(
-            filter.on_message(ClassicKeyFilter::WM_SYSKEYUP, f4, first | alt, false),
-            ClassicKeyAction::Consume,
-        );
-        assert_eq!(
-            filter.on_message(ClassicKeyFilter::WM_SYSKEYDOWN, f4, first | alt, false),
-            ClassicKeyAction::Pass,
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
     fn the_open_quick_sheet_takes_the_wheel_even_when_the_mouse_is_off_and_drops_a_part_notch_on_close() {
         use windows_sys::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL;
         let turn = |delta: i16| (delta as u16 as usize) << 16;
         let hwnd = std::ptr::null_mut();
         let _ = overlay_wheel_notches(false);
-        assert!(window_message(hwnd, WM_MOUSEWHEEL, turn(120), 0, || true, || false, || false), "pad only");
-        assert!(window_message(hwnd, WM_MOUSEWHEEL, turn(-240), 0, || true, || true, || false), "mouse on");
+        assert!(window_message(hwnd, WM_MOUSEWHEEL, turn(120), 0, || true, || false), "pad only");
+        assert!(window_message(hwnd, WM_MOUSEWHEEL, turn(-240), 0, || true, || true), "mouse on");
         assert_eq!(overlay_wheel_notches(true), -1);
-        assert!(!window_message(hwnd, WM_MOUSEWHEEL, turn(120), 0, || false, || false, || false), "closed, mouse off");
+        assert!(!window_message(hwnd, WM_MOUSEWHEEL, turn(120), 0, || false, || false), "closed, mouse off");
         assert_eq!(overlay_wheel_notches(true), 0, "a closed sheet takes nothing");
-        assert!(window_message(hwnd, WM_MOUSEWHEEL, turn(60), 0, || true, || false, || false));
+        assert!(window_message(hwnd, WM_MOUSEWHEEL, turn(60), 0, || true, || false));
         assert_eq!(overlay_wheel_notches(true), 0);
         assert_eq!(overlay_wheel_notches(false), 0);
-        assert!(window_message(hwnd, WM_MOUSEWHEEL, turn(60), 0, || true, || false, || false));
+        assert!(window_message(hwnd, WM_MOUSEWHEEL, turn(60), 0, || true, || false));
         assert_eq!(overlay_wheel_notches(true), 0, "the half notch from before the close is gone");
-        assert!(window_message(hwnd, WM_MOUSEWHEEL, turn(60), 0, || true, || false, || false));
+        assert!(window_message(hwnd, WM_MOUSEWHEEL, turn(60), 0, || true, || false));
         assert_eq!(overlay_wheel_notches(true), 1);
     }
 

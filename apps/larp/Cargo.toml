@@ -33,7 +33,7 @@ larp-game.workspace = true
 larp-pipeline.workspace = true
 larp-recomp.workspace = true
 larp-weather.workspace = true
-larp-online.workspace = true
+larp-online = { workspace = true, optional = true }
 larp-ingame-ui.workspace = true
 # Only for the diagnostics build's counting allocator (`main.rs` `HEAP`).
 larp-gpu.workspace = true
@@ -52,7 +52,11 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_
 windows = { workspace = true, features = ["Win32_Graphics_Direct3D12"] }
 
 [features]
-default = ["cli", "runtime-shader-compiler", "bcpack"]
+default = ["cli", "runtime-shader-compiler", "bcpack", "online"]
+# The online mode's client. The published story engine is built without it
+# (`--no-default-features --features cli,runtime-shader-compiler,bcpack`); the
+# launcher installs the engine that has it when the player turns the mode on.
+online = ["dep:larp-online"]
 cli = ["dep:clap"]
 bcpack = ["larp-hle/bcpack"]
 runtime-shader-compiler = ["dep:larp-shader", "larp-gpu/runtime-shader-compiler", "larp-hle/runtime-shader-compiler"]

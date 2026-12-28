@@ -2,7 +2,7 @@
 
 ## 7th: what this build is
 
-7th (0.9.6) is a fork of **Larp More Better 0.9.0 "Moonshot"** (upstream commit
+7th (0.9.7) is a fork of **Larp More Better 0.9.0 "Moonshot"** (upstream commit
 `033aa7c`, GPL-3.0-or-later), itself the chain of releases below. Every
 upstream credit stands; this section says only what 7th changed on top and
 what was gained, with the measurement behind each figure when there is one.
@@ -19,6 +19,58 @@ engine research with its numbers is `docs/rd-v1.md`.
 | In-game interface | The F10 panel redone in French in the VItals style (opaque panel on the left edge, tabs, toggles, steppers), a live strip and a results screen for the benchmark, a key-binding panel that takes every key and mouse button with the two mouse sensitivities, new bindable controls, a full-screen pipeline compilation screen. | Everything the fork adds is reachable in the game, in French, without the launcher. |
 | Launcher | A new store-style launcher (`7th-launcher.exe`): home with play and preset, grouped settings with French titles and help, Mods tab (VISE installed from its releases on request), Benchmark tab (runs, comparison of two runs), pipeline cache preparation, a first-launch configuration (game folder, saves, shaders), one window at a time, round icon on both executables. | One place for the whole install; nothing is sent anywhere without the user's click. |
 | Online mode | In preparation, locked in public builds (`--features online` of the launcher). | Not a shipped feature yet. |
+
+The online mode's arrival in freeroam, its map and its ped creation follow
+methods worked out by others, adapted here under GPL-3.0-or-later:
+
+- [VI:MP](https://github.com/VI-MP/VI-MP) (GPL-3.0): ending the story by
+  request, the release of the player, the full map and its fog, the story's
+  icons and missions, the held pause, the change of body, the polling of the
+  creation task. Parts of `crates/larp-online/src/guard.c` and `engine.rs`
+  are adapted from its client.
+- ViceHook (MIT, Copyright (c) 2026 Ethan Aldrich): the ped creation task,
+  through VI:MP.
+- [FasterMP](https://git.gtahub.st/FasterMP/FasterMP) (GPL-3.0): refusing the
+  start of the story's scripts, which ones a shared world keeps, and reading
+  and changing what a person wears (outfit code, parts by TideOPL), showing
+  the map's places, reading and changing the player's money, making a ped in a
+  look put together from pieces (`faces.rs`), and a body's build and size
+  (`shape.rs`).
+- The body's build, through VI:MP and FasterMP: KLVS and Z-ROX (body shape),
+  SixNG by holdmysocks (size), Kerosene (MIT) and the Modmee character editor
+  (GPL-3.0) (the names of the controls).
+- FasterMP also for turning the game's own phone off (`apps/larp/src/online.rs`) and
+  for showing a web page over the game's window (`crates/larp-phone`).
+- [Sky Phone](https://github.com/sky-systems/sky_phone) (GPL-3.0, Sky-Systems): the
+  interface kit, fonts (Inter, OFL-1.1) and frame of the online phone, taken when its
+  page is built (`phone/build.py`).
+- FasterMP also for the calls that give a weapon, rounds and health and repair a
+  vehicle (`shops.rs`; the filling of rounds after Kerosene, MIT), ViceLink for the
+  weapons' names and the bank's script, and the Leonidapedia script listing for how
+  the game opens its shops.
+- FasterMP also for how the cash machines of the streets are found (`machines.rs`; their
+  models from Kerosene's object database, MIT), the game's marks on the ground (`circle.rs`) and the icons that stay
+  on the map at every zoom (`atlas.rs`).
+- FasterMP also for how a robbery is told (`deeds.rs`) and the numbers of the
+  player's own actions (`natives.rs`).
+- SixMP's research notes (Kane & Kai, CC BY 4.0), through FasterMP: the
+  personalities of the game's own two that a player's body needs (`body.rs`).
+- VISE (MIT, `core/src/cash.cpp`): the money functions, through FasterMP.
+- ReVIved (GPL-3.0): the positions of the shops and activities
+  (`crates/larp-online/src/atlas_places.rs`).
+- ViceLink (GPL-3.0): the list of the looks a person's model has, and the names of
+  the switch and temperament commands (`solo.rs`).
+- FasterMP also for the seven speeds of time, the focus and its bar (this last after
+  KeepMyHUD by neocromicon, MIT), and VI:MP for the settings of the notices
+  (`crates/larp-online/src/solo.rs`).
+- [VISE](https://github.com/letilav0/VISE) UI kit (MIT) and FasterMP: the measures of
+  the game's menus and of its small map, which the online interface follows
+  (`look.rs`; no code taken).
+- [Kerosene](https://github.com/ACDevkit/Kerosene) (MIT): taking clothes off by
+  category, the list of people and the list of tattoos.
+- [Menyoo DX12](https://github.com/joeplenty/menyoo-dx12) (MIT), as published in
+  [x3Vice](https://github.com/Alexr03/x3Vice) (MIT): the names of the clothes.
+  Notice in `crates/seventh-proto/LICENSE-WARDROBE.txt`.
 
 Not changed on purpose: shader translation, pipeline blob scoping, the
 texture compaction and trimmer tiers, upstream's platform gates (`is_amd()`,

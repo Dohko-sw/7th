@@ -691,7 +691,7 @@ fn bug_bundle_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
 fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     const F9: u8 = 0x78;
     let held = keys.iter().any(|k| k.virtual_key == F9);
-    larp_gpu::overlay::perf::key(held, held && overlay::shift_held(&keys));
+    larp_gpu::overlay::perf::key(held);
     keys.retain(|k| k.virtual_key != F9);
     keys
 }
@@ -722,45 +722,152 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     keys
 }
 
-/// The settings menu's share of a poll (`crate::settings`): the actions
-/// held on the host's pads and keyboard. While the menu takes the input
-/// the title gets pads at rest and no keys.
-#[inline(never)]
-fn menu_input(pads: &[Option<PadState>; PADS], keys: &[KeyState], overlay: bool) -> bool {
-    use crate::settings as menu;
-    let held = menu_held(pads, keys, overlay, menu::legacy_open());
-    let pad_pressed = pads.iter().flatten().any(PadState::pressed);
-    if pad_pressed || !keys.is_empty() {
-        menu::from_pad(pad_pressed && keys.is_empty());
-    }
-    let raw_vks: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
-    let anything = !keys.is_empty() || pad_pressed;
-    menu::input_with_keys(held, anything, &raw_vks)
+/// The online client's input (`larp-online`, through the engine): `keys` takes the virtual keys
+/// held this poll and those the player bound, and says what the game gets of them;
+/// `chars` takes a typed character (`WM_CHAR`) and says whether it took it; `open` says whether
+/// the chat line is open. While `menu_open`, the pointer is free and everything goes to `menu`,
+/// nothing to the game.
+#[derive(Clone, Copy)]
+pub struct OnlineHooks {
+    pub keys: fn(&OnlineDown) -> OnlineKeys,
+    pub chars: fn(u32) -> bool,
+    pub open: fn() -> bool,
+    pub menu_open: fn() -> bool,
+    pub menu: fn(&OnlineMenuInput),
 }
 
-/// The online client's input (`larp-online`, through the engine): `keys` takes the virtual keys
-/// held this poll and says whether its chat line is open (the keys are then not the game's);
-/// `chars` takes a typed character (`WM_CHAR`) and says whether it took it; `open` says whether
-/// the chat line is open.
-struct OnlineHooks {
-    keys: fn(&[u8]) -> bool,
-    chars: fn(u32) -> bool,
-    open: fn() -> bool,
+/// What the online client's menu is given each poll.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OnlineMenuInput<'a> {
+    /// The virtual keys held, a pad's buttons among them.
+    pub keys: &'a [u8],
+    /// Those bound to the online phone.
+    pub phone: &'a [u8],
+    /// The pointer over the game's picture, from its top left, 0 to 1, and its left button.
+    pub pointer: Option<(f32, f32, bool)>,
+    /// Wheel notches since the last poll, away from the player positive.
+    pub wheel: i8,
+    /// A pad's right stick, sideways.
+    pub turn: f32,
 }
+
+/// The keys held this poll, and what the player bound to what the online client answers to.
+#[derive(Clone, Copy, Debug)]
+pub struct OnlineDown<'a> {
+    pub keys: &'a [u8],
+    pub map: &'a [u8],
+    pub menu: &'a [u8],
+    pub phone: &'a [u8],
+    /// The keys that use things (the pad's Right).
+    pub act: &'a [u8],
+    /// The pad's Down, or a key bound to it: the title shows health and money.
+    pub hud: bool,
+}
+
+/// The online client's answer for the keys held.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OnlineKeys {
+    /// The chat line is open: the title gets no key.
+    pub all: bool,
+    /// The map key is the client's.
+    pub map: bool,
+    /// The title sees "back" (B) held.
+    pub back: bool,
+    /// The online menu's key and the phone's are the client's.
+    pub menu: bool,
+    /// So are the keys that move through its panel: [`PANEL_KEYS`].
+    pub panel: bool,
+    /// The keys that use things are the client's.
+    pub act: bool,
+}
+
+/// Backspace, Enter, Escape and the arrows.
+const PANEL_KEYS: [u8; 7] = [0x08, 0x0D, 0x1B, 0x25, 0x26, 0x27, 0x28];
 
 static ONLINE: std::sync::OnceLock<OnlineHooks> = std::sync::OnceLock::new();
 
 /// Registers the online client's key and character hooks (once).
-pub fn set_online_hooks(keys: fn(&[u8]) -> bool, chars: fn(u32) -> bool, open: fn() -> bool) -> bool {
-    ONLINE.set(OnlineHooks { keys, chars, open }).is_ok()
+pub fn set_online_hooks(hooks: OnlineHooks) -> bool {
+    ONLINE.set(hooks).is_ok()
 }
 
-/// Hands the keys held to the online chat; while its line is open the title gets none of them.
-fn online_keys(keys: &mut Vec<KeyState>) {
+/// Whether the online client's menu is up: the pointer is its own, the game gets no input.
+pub(crate) fn online_menu_open() -> bool {
+    ONLINE.get().is_some_and(|h| (h.menu_open)())
+}
+
+/// The keys held and the pads' buttons as the keys that do the same in a menu.
+fn menu_keys_of(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> Vec<u8> {
+    const BUTTONS: [(u32, u8); 8] = [
+        (UP, 0x26),
+        (DOWN, 0x28),
+        (LEFT, 0x25),
+        (RIGHT, 0x27),
+        (A, 0x0D),
+        (B, 0x1B),
+        (LEFT_SHOULDER, 0x21),
+        (RIGHT_SHOULDER, 0x22),
+    ];
+    let mut held: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
+    for pad in pads.iter().flatten() {
+        held.extend(BUTTONS.iter().filter(|(bit, _)| pad.buttons & bit != 0).map(|(_, vk)| *vk));
+        let stick = [(pad.left_y > 0.5, 0x26), (pad.left_y < -0.5, 0x28), (pad.left_x < -0.5, 0x25), (pad.left_x > 0.5, 0x27)];
+        held.extend(stick.iter().filter(|s| s.0).map(|s| s.1));
+    }
+    held.sort_unstable();
+    held.dedup();
+    held
+}
+
+fn online_menu(pads: &[Option<PadState>; PADS], keys: &[KeyState]) {
+    let Some(h) = ONLINE.get() else { return };
+    let keys = menu_keys_of(pads, keys);
+    let turn = pads.iter().flatten().map(|p| p.right_x).fold(0.0, |a: f32, b| if b.abs() > a.abs() { b } else { a });
+    #[cfg(windows)]
+    let (pointer, wheel) = (
+        mouse::overlay_pointer()
+            .filter(|_| mouse::game_window_focused())
+            .map(|p| (p.x / p.client.0, p.y / p.client.1, p.left)),
+        mouse::overlay_wheel_notches(true),
+    );
+    #[cfg(not(windows))]
+    let (pointer, wheel) = (None, 0);
+    let phone = mouse::online_binds().phone;
+    (h.menu)(&OnlineMenuInput { keys: &keys, phone: &phone, pointer, wheel, turn });
+}
+
+/// Hands the keys held to the online client and leaves the title what it answers.
+fn online_keys(pads: &[Option<PadState>; PADS], keys: &mut Vec<KeyState>) {
     let Some(h) = ONLINE.get() else { return };
     let down: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
-    if (h.keys)(&down) {
+    let binds = mouse::online_binds();
+    let hud = pads.iter().flatten().any(|p| p.buttons & DOWN != 0) || down.iter().any(|k| binds.hud.contains(k));
+    let answer = (h.keys)(&OnlineDown { keys: &down, map: &binds.map, menu: &binds.menu, phone: &binds.phone, act: &binds.act, hud });
+    keep_for_title(keys, answer, &binds);
+}
+
+fn keep_for_title(keys: &mut Vec<KeyState>, answer: OnlineKeys, binds: &mouse::OnlineBinds) {
+    if answer.all {
         keys.clear();
+        return;
+    }
+    if answer.map {
+        keys.retain(|k| !binds.map.contains(&k.virtual_key));
+    }
+    if answer.menu {
+        keys.retain(|k| !binds.menu.contains(&k.virtual_key) && !binds.phone.contains(&k.virtual_key));
+    }
+    if answer.act {
+        keys.retain(|k| !binds.act.contains(&k.virtual_key));
+    }
+    if answer.panel {
+        keys.retain(|k| !PANEL_KEYS.contains(&k.virtual_key));
+    }
+    if answer.back
+        && let Some(vk) = binds.back
+        && !keys.iter().any(|k| k.virtual_key == vk)
+    {
+        keys.push(KeyState { scan_code: 0, code_point: 0, virtual_key: vk, dead_key: false });
     }
 }
 
@@ -769,93 +876,39 @@ pub(super) fn online_char(c: u32) -> bool {
     ONLINE.get().is_some_and(|h| (h.chars)(c))
 }
 
+/// Whether the online client runs: its menu's key is no other's.
+pub(super) fn online_on() -> bool {
+    ONLINE.get().is_some()
+}
+
 /// Whether the online chat line is open (keys are its, not the title's).
 pub(super) fn online_chat_open() -> bool {
     ONLINE.get().is_some_and(|h| (h.open)())
 }
 
+/// The in-game overlay's share of a poll (`overlay::frame`), then F7 and the
+/// online client's: whether the title gets pads at rest and no keys. F10 is
+/// the overlay's alone: while it cannot draw, the key and the pad chord open
+/// nothing, and the title is not given the key (a bench run, which has no
+/// overlay, leaves it to the title).
 #[inline(never)]
 fn overlay_input(pads: &mut [Option<PadState>; PADS], keys: &mut Vec<KeyState>) -> bool {
-    let (overlay, handed_reads) = overlay::frame(pads, keys);
-    let reads = (pads as &_, keys.as_slice());
-    let host = handed_reads.as_ref().map_or(reads, |(pads, keys)| (pads, keys.as_slice()));
-    let (menu_pads, menu_keys) = menu_reads(handed_reads.is_some(), host, reads);
-    let blocked = menu_input(menu_pads, menu_keys, overlay) || larp_gpu::overlay::ingame::is_open();
-    if !blocked {
-        online_keys(keys);
+    const F7: u8 = 0x76;
+    const F10: u8 = 0x79;
+    overlay::frame(pads, keys);
+    crate::settings::first_person_key(keys.iter().any(|k| k.virtual_key == F7));
+    if !larp_gpu::overlay::ingame::bench() {
+        keys.retain(|k| k.virtual_key != F10);
     }
-    blocked
-}
-
-fn menu_held(pads: &[Option<PadState>; PADS], keys: &[KeyState], overlay: bool, legacy_open: bool) -> u32 {
-    use crate::settings as menu;
-    // Virtual keys: F10, F7, the arrows, Enter, Escape, Tab, Page Up, Page Down,
-    // Q and E (the tabs of the new look), Space and F (back to the default:
-    // the row, the tab).
-    const KEYS: [(u8, u32); 16] = [
-        (0x79, menu::TOGGLE),
-        (0x76, menu::FIRST_PERSON),
-        (0x26, menu::UP),
-        (0x28, menu::DOWN),
-        (0x25, menu::LEFT),
-        (0x27, menu::RIGHT),
-        (0x0D, menu::CONFIRM),
-        (0x1B, menu::BACK),
-        (0x09, menu::NEXT_PAGE),
-        (0x21, menu::PREV_PAGE),
-        (0x22, menu::NEXT_PAGE),
-        (0x51, menu::PREV_PAGE),
-        (0x45, menu::NEXT_PAGE),
-        (0x20, menu::RESET),
-        (0x46, menu::RESET_ALL),
-        (0x4D, menu::SWITCH_LOOK),
-    ];
-    const BUTTONS: [(u32, u32); 10] = [
-        (UP, menu::UP),
-        (DOWN, menu::DOWN),
-        (LEFT, menu::LEFT),
-        (RIGHT, menu::RIGHT),
-        (A, menu::CONFIRM),
-        (B, menu::BACK),
-        (LEFT_SHOULDER, menu::PREV_PAGE),
-        (RIGHT_SHOULDER, menu::NEXT_PAGE),
-        (X, menu::RESET),
-        (Y, menu::RESET_ALL),
-    ];
-    let mut held = KEYS
-        .iter()
-        .filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk))
-        .fold(0, |all, (_, action)| all | action);
-    let chord = larp_gpu::overlay::ingame::chord_enabled();
-    for pad in pads.iter().flatten() {
-        // Controller toggle for the F10 settings menu (Issue #32):
-        // View + Menu (Back+Start / Create+Options) or LB + RB + View.
-        const CHORD_VIEW_MENU: u32 = VIEW | MENU;
-        const CHORD_BUMPERS_VIEW: u32 = LEFT_SHOULDER | RIGHT_SHOULDER | VIEW;
-        if chord
-            && ((pad.buttons & CHORD_VIEW_MENU) == CHORD_VIEW_MENU
-                || (pad.buttons & CHORD_BUMPERS_VIEW) == CHORD_BUMPERS_VIEW)
-        {
-            held |= menu::TOGGLE;
-        }
-        held |= BUTTONS.iter().filter(|(bit, _)| pad.buttons & bit != 0).fold(0, |all, (_, action)| all | action);
-        // The left stick as a d-pad.
-        for (on, action) in [(pad.left_y > 0.5, menu::UP), (pad.left_y < -0.5, menu::DOWN), (pad.left_x < -0.5, menu::LEFT), (pad.left_x > 0.5, menu::RIGHT)] {
-            if on {
-                held |= action;
-            }
-        }
+    if larp_gpu::overlay::ingame::is_open() {
+        return true;
     }
-    if (overlay || larp_gpu::overlay::ingame::bench()) && !legacy_open {
-        held &= !menu::TOGGLE;
+    if online_menu_open() {
+        online_menu(pads, keys);
+        return true;
     }
-    held
-}
-
-type Reads<'a> = (&'a [Option<PadState>; PADS], &'a [KeyState]);
-
-fn menu_reads<'a>(handed: bool, host: Reads<'a>, left: Reads<'a>) -> Reads<'a> {
-    if handed { host } else { left }
+    online_keys(pads, keys);
+    false
 }
 
 #[repr(C)]
@@ -2561,6 +2614,78 @@ mod menu_share {
             return 0;
         }
         MENU_BUTTONS
+    }
+}
+
+#[cfg(test)]
+mod overlay_input_tests {
+    use super::*;
+
+    #[test]
+    fn f10_and_the_pad_chord_open_nothing_while_the_overlay_cannot_draw() {
+        // Alone in a process: with another test's settings loaded, the poll would install the overlay.
+        const CHILD: &str = "LARP_TEST_F10_OPENS_NOTHING";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap(), "--nocapture", "--test-threads=1"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && stdout.contains("1 passed;"), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        // No overlay is installed here, as before the first frame of a run.
+        let key = |virtual_key| KeyState { scan_code: 0, code_point: 0, virtual_key, dead_key: false };
+        let mut pads: [Option<PadState>; PADS] = [None; PADS];
+        pads[0] = Some(PadState { buttons: VIEW | MENU, ..PadState::default() });
+        for _ in 0..2 {
+            let mut keys = vec![key(0x79), key(0x57)];
+            assert!(!overlay_input(&mut pads, &mut keys), "the title keeps its input");
+            assert_eq!(keys.iter().map(|k| k.virtual_key).collect::<Vec<_>>(), [0x57], "without F10");
+            assert_eq!(pads[0].map(|p| p.buttons), Some(VIEW | MENU), "and with its own buttons");
+            assert!(!crate::settings::is_open(), "nothing opened");
+        }
+    }
+}
+
+#[cfg(test)]
+mod online_keys_tests {
+    #[test]
+    fn a_pad_moves_the_online_menu_as_the_keys_do() {
+        use super::*;
+        let key = KeyState { scan_code: 0, code_point: 0, virtual_key: 0x26, dead_key: false };
+        let pad = PadState { buttons: UP | A, left_x: -0.9, ..PadState::default() };
+        assert_eq!(menu_keys_of(&[Some(pad), None, None, None], &[key]), vec![0x0D, 0x25, 0x26]);
+        assert!(!online_menu_open(), "no online client: never");
+    }
+
+    use super::*;
+
+    #[test]
+    fn the_title_gets_what_the_online_client_leaves() {
+        let key = |vk: u8| KeyState { virtual_key: vk, ..KeyState::default() };
+        let binds = mouse::OnlineBinds { map: b"M".to_vec(), menu: vec![0x74], phone: vec![0x71], act: b"E".to_vec(), hud: vec![0x28], back: Some(0x08) };
+        let run = |answer: OnlineKeys| {
+            let mut keys = vec![key(b'W'), key(b'M')];
+            keep_for_title(&mut keys, answer, &binds);
+            keys.iter().map(|k| k.virtual_key).collect::<Vec<u8>>()
+        };
+        let none = OnlineKeys::default();
+        assert_eq!(run(none), b"WM");
+        assert_eq!(run(OnlineKeys { map: true, ..none }), b"W");
+        assert_eq!(run(OnlineKeys { map: true, back: true, ..none }), [b'W', 0x08]);
+        assert!(run(OnlineKeys { all: true, back: true, ..none }).is_empty(), "the chat takes all");
+        let mut keys = [b'W', 0x74, 0x71, 0x26, 0x1B].map(key).to_vec();
+        keep_for_title(&mut keys, OnlineKeys { menu: true, ..none }, &binds);
+        assert_eq!(keys.len(), 3);
+        keep_for_title(&mut keys, OnlineKeys { menu: true, panel: true, ..none }, &binds);
+        assert_eq!(keys.iter().map(|k| k.virtual_key).collect::<Vec<_>>(), b"W", "the player walks on");
+        let mut keys = [b'W', b'E'].map(key).to_vec();
+        keep_for_title(&mut keys, none, &binds);
+        assert_eq!(keys.len(), 2, "the title's, unless a shop of the client's is offered");
+        keep_for_title(&mut keys, OnlineKeys { act: true, ..none }, &binds);
+        assert_eq!(keys.iter().map(|k| k.virtual_key).collect::<Vec<_>>(), b"W");
     }
 }
 

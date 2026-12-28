@@ -8,21 +8,66 @@
 //! - the network thread ([`net`]): the UDP socket and the protocol `Client`, publishing what it
 //!   knows under a mutex ([`net::Shared`]) and taking orders ([`net::Outgoing`]) from a channel;
 //! - the game's script threads: `spawn_spot`'s `PLAYER_PED_ID` detour calls [`on_script_tick`]
-//!   on every call of that command, and the first call of each frame (one elected script thread,
+//!   on every call of that command (and a second detour on every script's look at whether it must
+//!   end, so the tick lives on when the story's scripts are gone), and the first call of each frame (one elected script thread,
 //!   never two ticks at once) runs one step of the state machine ([`tick`]), which calls script
 //!   commands through `larp_weather`'s guarded [`larp_weather::game::Natives`].
+//!
+//! What the engine's detours ask from other places (may this script start, may the game pause) is
+//! in [`gate`]; the check that no mod is loaded is in [`guard`]; what the game's script commands do
+//! not give is in [`engine`] and, for clothes, [`clothes`].
+//!
+//! Who the player is gets decided in the game: the character menu ([`menu`], painted by
+//! [`menu_paint`]) shows a body on a stage ([`stage`]) dressed piece by piece ([`dress`]).
+//!
+//! In the world, a panel on the left ([`hub`], painted by [`hub_paint`]) has the walks and moods
+//! ([`manner`]), the player's group and its invitations.
+//!
+//! What only makes sense for one player (slow motion, the focus, the choice of a protagonist, the
+//! criminal profile) is off online: [`solo`].
+//!
+//! The phone ([`phone`]) is a web page at the bottom right, on its own thread.
 //!
 //! The overlay ([`ui`]) is painted by the in-game overlay's pass through a hook the engine
 //! registers; keys and typed characters arrive through two more hooks.
 
 #![cfg_attr(not(windows), allow(dead_code))]
 
+mod atlas;
+mod atlas_places;
+pub mod body;
+pub mod clothes;
 pub mod config;
+pub mod deeds;
+pub mod dress;
+pub mod engine;
+pub mod faces;
+pub mod gate;
+pub mod guard;
+pub mod hub;
+pub mod hub_paint;
+pub mod keep;
+mod look;
+pub mod manner;
+pub mod manner_title;
+pub mod menu;
+pub mod menu_paint;
 pub mod natives;
 pub mod net;
+pub mod phone;
+pub mod rank;
 pub mod remotes;
+pub mod photo;
+pub mod shape;
+pub mod circle;
+mod machines;
+pub mod shops;
+pub mod shops_paint;
+pub mod solo;
+pub mod stage;
 pub mod tick;
 pub mod ui;
+pub mod wallet;
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -81,14 +126,15 @@ pub fn send(o: net::Outgoing) {
 /// `larp_weather::game::scan_natives` gives them), starts the network thread and arms the tick.
 /// `player_ped_id` is the address that runs `PLAYER_PED_ID` as it was before the detours (the
 /// trampoline), so the tick's own calls of it do not re-enter the detour chain; `0` leaves the
-/// scanned handler in place.
+/// scanned handler in place. `image` is the game's base address and size.
 ///
 /// Missing commands are logged; the features that need them are skipped, nothing else stops.
 pub fn install(
     cfg: Config,
     mut map: HashMap<u64, usize>,
+    image: (usize, usize),
     player_ped_id: usize,
-    script_cams_off: Option<Box<dyn FnMut() + Send>>,
+    camera: Option<natives::Camera>,
 ) -> Result<(), String> {
     if ACTIVE.load(Ordering::SeqCst) || RUNTIME.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
         return Err("already installed".into());
@@ -107,12 +153,24 @@ pub fn install(
             return Err(format!("{} is not bound: the client cannot run", essential.name));
         }
     }
-    let mut game = natives::GameNatives::new(larp_weather::game::Natives::new(map));
-    if let Some(f) = script_cams_off {
-        game.set_script_cams_off(f);
-    }
+    let game = natives::GameNatives::new(
+        larp_weather::game::Natives::new(map),
+        engine::Title::at(image.0, image.1),
+        clothes::Clothes::at(image.0),
+        wallet::Wallet::at(image.0),
+        faces::Tailor::at(image.0),
+        shape::Shapes::at(image.0),
+        manner::Manners::at(image.0),
+        solo::Solo::at(image.0),
+        camera,
+    );
     let (shared, tx) = net::start(&cfg)?;
     let machine = tick::Machine::new(&cfg);
+    menu::FIRST.store(cfg.character, Ordering::Relaxed);
+    gate::set_rule(gate::Rule::of(&cfg));
+    #[cfg(windows)]
+    guard::start(tx.clone());
+    phone::start(shared.clone(), tx.clone());
     let _ = SHARED.set(shared.clone());
     let _ = TX.set(tx.clone());
     *RUNTIME.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -120,18 +178,29 @@ pub fn install(
     ui::reset();
     ACTIVE.store(true, Ordering::SeqCst);
     tracing::info!(
-        "online: client armed: server {}, character {:?}, fallback model {:#018x}, {}, remote peds {}",
-        cfg.server,
-        cfg.name,
-        cfg.model,
+        "online: client armed: {}, remote peds {}",
         if cfg.only_kept {
-            format!("an empty world: every script ended but ours and {} kept", cfg.keep.len())
+            format!("an empty world: {} scripts kept, no other once it is up", cfg.keep.len())
         } else {
-            format!("{} script(s) to end every frame (the story's included)", cfg.kill.len())
+            format!("{} script(s) ended and not started again (the story's included)", cfg.kill.len())
         },
-        if cfg.peds { "on" } else { "off (LARP_ONLINE_PEDS=1 to try)" }
+        if cfg.peds { "on" } else { "off (LARP_ONLINE_PEDS=0)" }
     );
     Ok(())
+}
+
+/// Tells the server this player leaves, when the game closes: without it the server counts and
+/// shows them until its own timeout. Waits a moment for the BYE to go out.
+pub fn leave() {
+    if let Some(tx) = TX.get() {
+        // The thread ends once it said it, and the channel with it.
+        for _ in 0..30 {
+            if tx.send(net::Outgoing::Bye).is_err() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
 }
 
 /// Stops the tick for good (after a panic in it); the network thread carries on so the overlay
@@ -139,11 +208,13 @@ pub fn install(
 pub fn stop(why: &str) {
     if !STOPPED.swap(true, Ordering::SeqCst) {
         ACTIVE.store(false, Ordering::SeqCst);
+        gate::hold_pause(false);
+        menu::close();
         tracing::warn!("online: the game tick stopped: {why}");
     }
 }
 
-/// One call of `PLAYER_PED_ID` on a game script thread. The first call of each frame (one elected
+/// One call of a detoured script command on a game script thread. The first call of each frame (one elected
 /// thread) runs a step of the state machine; the others return at once. Never two at a time.
 ///
 /// # Safety

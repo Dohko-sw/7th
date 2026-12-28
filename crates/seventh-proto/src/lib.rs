@@ -1,8 +1,9 @@
-//! 7th online wire protocol, version 3.
+//! 7th online wire protocol, version 10.
 //!
 //! Derived from `vimp-proto` 0.1.0 (VI:MP, Copyright (c) 2026 VI:MP contributors, MIT licence:
-//! see LICENSE-VIMP.txt beside this crate). Changes for 7th: protocol version 3, a session token
-//! in HELLO, a per-player SPAWN item and a CHAT item; the C++ client and its wire copy are gone,
+//! see LICENSE-VIMP.txt beside this crate). Changes for 7th: a session token in HELLO, a
+//! per-player SPAWN item and a CHAT item (version 3), a REPORT item (version 4), the
+//! characters and what they look like (version 5: `roster`, `look`, `wardrobe`), levels (version 9: `level`), groups, walks and moods (version 10: `group`); the C++ client and its wire copy are gone,
 //! the 7th engine speaks this crate directly.
 //!
 //! One UDP datagram is one message. Every message starts with the magic
@@ -19,16 +20,24 @@
 //! - **The shared clock**: the server's milliseconds. PING/PONG let each client estimate it
 //!   ([`ClockSync`]), so every pose and event carries the moment it happened on one timeline.
 
+pub mod emblem;
 pub mod blob;
 pub mod client;
+pub mod group;
+pub mod level;
+pub mod phone;
+pub mod look;
+pub mod roster;
 pub mod sim;
 mod timeline;
+pub mod wardrobe;
+pub use look::Look;
 pub use timeline::Timeline;
 
 use std::collections::BTreeMap;
 
 pub const MAGIC: [u8; 2] = *b"VM";
-pub const VERSION: u16 = 3;
+pub const VERSION: u16 = 12;
 pub const DEFAULT_PORT: u16 = 7790;
 /// Bytes of a session token (the launcher's login gives it, HELLO carries it).
 pub const TOKEN_LEN: usize = 32;
@@ -64,6 +73,14 @@ pub const ITEM_BLOB: u8 = 6;
 pub const ITEM_SPAWN: u8 = 7;
 /// A chat line: client to server (`from` ignored), server to clients (`from`: the speaker, 0: server).
 pub const ITEM_CHAT: u8 = 8;
+/// Client to server: what the game's own check of itself found (`REPORT_*`).
+pub const ITEM_REPORT: u8 = 9;
+
+/// Nothing forbidden is loaded in the game. Said again and again: a game that stops saying it is
+/// not checking itself any more.
+pub const REPORT_CLEAN: u8 = 0;
+/// A mod is loaded in the game; the text is its file name.
+pub const REPORT_MOD: u8 = 1;
 
 // Entity kinds.
 pub const ENTITY_PLAYER: u8 = 1;
@@ -73,7 +90,7 @@ pub const ENTITY_PED: u8 = 3;
 // Node kinds (the state of an entity that changes now and then).
 /// The player's name (UTF-8, at most 32 bytes).
 pub const NODE_IDENTITY: u8 = 1;
-/// u64 model key, u64 outfit (0: unknown).
+/// What the player looks like ([`Look`]).
 pub const NODE_APPEARANCE: u8 = 2;
 /// u64 weapon (0: unarmed), u8 flags (bit 0 aiming).
 pub const NODE_WEAPON: u8 = 3;
@@ -81,6 +98,10 @@ pub const NODE_WEAPON: u8 = 3;
 pub const NODE_VEHICLE: u8 = 4;
 /// i16 health, u8 dead.
 pub const NODE_HEALTH: u8 = 5;
+/// u16, the character's level: the server's word, never a client's.
+pub const NODE_LEVEL: u8 = 6;
+/// How the character walks and looks at the world ([`roster::Manner`]): the server's word too.
+pub const NODE_MANNER: u8 = 7;
 
 // Event kinds (things that happen at a moment).
 pub const EVENT_JUMP: u8 = 1;
@@ -146,6 +167,8 @@ pub enum Item {
     Spawn { pos: [f32; 3], heading: f32 },
     /// A chat line (UTF-8, at most `MAX_DATA` bytes).
     Chat { from: u16, text: String },
+    /// Client to server: what the game's check of itself found (`REPORT_*`).
+    Report { kind: u8, text: String },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -266,6 +289,11 @@ impl W {
                 self.u16(*from);
                 self.bytes(clip_to(text, MAX_DATA).as_bytes());
             }
+            Item::Report { kind, text } => {
+                self.u8(ITEM_REPORT);
+                self.u8(*kind);
+                self.bytes(clip_to(text, MAX_DATA).as_bytes());
+            }
         }
     }
 }
@@ -346,8 +374,20 @@ impl<'a> R<'a> {
             ITEM_BLOB => Item::Blob { kind: self.u8()?, more: self.u8()? != 0, data: self.bytes()? },
             ITEM_SPAWN => Item::Spawn { pos: [self.f32()?, self.f32()?, self.f32()?], heading: self.f32()? },
             ITEM_CHAT => Item::Chat { from: self.u16()?, text: String::from_utf8(self.bytes()?).ok()? },
+            ITEM_REPORT => Item::Report { kind: self.u8()?, text: String::from_utf8(self.bytes()?).ok()? },
             _ => return None,
         })
+    }
+}
+
+/// Whether a node of kind `node` may carry `data`: a known kind, of its size.
+pub fn node_ok(node: u8, data: &[u8]) -> bool {
+    match node {
+        NODE_IDENTITY => data.len() <= MAX_NAME && std::str::from_utf8(data).is_ok(),
+        NODE_APPEARANCE => Look::decode(data).is_some(),
+        NODE_WEAPON => data.len() == 9,
+        NODE_VEHICLE | NODE_HEALTH => data.len() == 3,
+        _ => false,
     }
 }
 
@@ -522,18 +562,6 @@ impl ServerInfo {
 }
 
 // ---- typed node data ------------------------------------------------------------------------------
-
-pub fn appearance(model: u64, outfit: u64) -> Vec<u8> {
-    let mut v = model.to_le_bytes().to_vec();
-    v.extend_from_slice(&outfit.to_le_bytes());
-    v
-}
-
-pub fn read_appearance(d: &[u8]) -> Option<(u64, u64)> {
-    let model = u64::from_le_bytes(d.get(0..8)?.try_into().ok()?);
-    let outfit = d.get(8..16).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap()));
-    Some((model, outfit))
-}
 
 /// WEAPON: the weapon in hand (0: unarmed) and whether it is aimed.
 pub fn weapon(hash: u64, aiming: bool) -> Vec<u8> {
@@ -742,7 +770,7 @@ mod tests {
             Msg::Snapshot { tick: 99, moved: vec![Moved { net: 1, t: 5, pose: pose(1.0) }, Moved { net: 2, t: 6, pose: pose(2.0) }] },
             Msg::Rel { seq: 1, item: Item::Entity { net: 4, owner: 3, kind: ENTITY_VEHICLE, local: 9 } },
             Msg::Rel { seq: 2, item: Item::Gone { net: 4 } },
-            Msg::Rel { seq: 3, item: Item::Node { net: 3, node: NODE_APPEARANCE, version: 2, data: appearance(0xFBF1_DAE4_1545_B75D, 7) } },
+            Msg::Rel { seq: 3, item: Item::Node { net: 3, node: NODE_APPEARANCE, version: 2, data: Look::plain(0xFBF1_DAE4_1545_B75D).encode() } },
             Msg::Rel { seq: 4, item: Item::Event { net: 3, t: 99, event: EVENT_JUMP, data: vec![] } },
             Msg::Rel { seq: 5, item: Item::Claim { local: 1, kind: ENTITY_VEHICLE } },
             Msg::Rel { seq: 6, item: Item::Blob { kind: blob::KIND_EVENT, more: true, data: vec![1, 2, 3] } },
@@ -777,7 +805,7 @@ mod tests {
         // v1: version 1, name "a", u64 model.
         let v1 = [b'V', b'M', HELLO, 1, 0, 1, b'a', 0, 0, 0, 0, 0, 0, 0, 0];
         assert_eq!(Msg::hello_version(&v1), Some(1));
-        assert_eq!(Msg::hello_version(&Msg::Hello { version: VERSION, name: "x".into(), token: vec![] }.encode()), Some(3));
+        assert_eq!(Msg::hello_version(&Msg::Hello { version: VERSION, name: "x".into(), token: vec![] }.encode()), Some(VERSION));
     }
 
     #[test]
@@ -800,7 +828,6 @@ mod tests {
 
     #[test]
     fn node_data_round_trips() {
-        assert_eq!(read_appearance(&appearance(5, 6)), Some((5, 6)));
         assert_eq!(read_vehicle(&vehicle(300, -1)), Some((300, -1)));
         assert_eq!(read_weapon(&weapon(0xDEAD_BEEF_0000_0001, true)), Some((0xDEAD_BEEF_0000_0001, true)));
         assert_eq!(read_health(&health(-5, true)), Some((-5, true)));

@@ -944,6 +944,113 @@ La référence 0.9.6 demande un run sans limite.
 Reste ouvert : flocons de pixels dans le reflet de la vitre du balcon
 (scène 7), à comparer entre `rt_ultra = "rr"` et `crisp`.
 
+### Lot 5 : le mode automatique choisit aussi le nombre de threads (28/12)
+
+La 0.9.6 publiée le 27/12 au soir ne contient aucun travail CPU ; ce lot
+vise la version suivante.
+
+**Piste abandonnée avant code** : la préparation des descripteurs à chaque
+draw (objectif 1 ci-dessus). Le profil d'amont (`docs/rea-cpu-handoff.md`
+§10) ne montre aucune instruction du moteur au-dessus de 0,5 % du CPU et son
+essai sur ce chemin a rendu 0,07 ms.
+
+**Constat, sur les logs déjà faits** (`cpu_minute_summary`) : quand nos
+threads traduisent, les 4 sont occupés à 90-95 % chacun ; avec 8, chacun est
+à 50-58 %. Quatre threads sont donc le goulot. Temps moyen par scène, un run
+par colonne :
+
+| Scène | Threads du titre (`154708`) | 4 (`153641`) | 8 (`154156`) |
+|---|---|---|---|
+| Autoroute sous la pluie | 26,9 ms | 24,0 | 22,6 |
+| Centre-ville | 32,1 | 28,8 | 27,4 |
+| Plage | 27,3 | 24,2 | 22,5 |
+| Port | 27,3 | 24,0 | 21,6 |
+| Ruelle de nuit | 29,3 | 27,0 | 25,7 |
+| Néons du club | 28,6 | 26,1 | 26,4 |
+| Balcon | 27,7 | 26,0 | 23,6 |
+| Miroirs | 35,4 | 27,0 | 25,5 |
+| Belvédère | 18,2 | 17,1 | 16,8 |
+| Autoroute, pleine vitesse | 31,3 | 27,6 | 26,0 |
+
+131 des 199 pics du run à 8 viennent des miroirs, où images courtes et
+longues alternent (97 % des pas, 21 ms de pas moyen) ; le run à 4 y alterne
+autant. Ces runs datent d'avant le lissage (69b84cc).
+
+**Changement** (`list/thin.rs`, `list/thin/adapt.rs`) : trois façons au lieu
+de deux, threads du titre, 4 threads, 8 threads. Un essai compare deux
+façons voisines ; la large n'est essayée qu'après la victoire de l'étroite,
+5 s plus tard, et doit gagner avec la même marge (3 %, irrégularité et pire
+image comptées). Seulement à partir de 16 threads logiques : 2/5 des
+threads, 8 au plus. Les threads en trop dorment sur un signal à part.
+`LARP_DEFER_WIDE=0` revient au comportement 0.9.6, `LARP_DEFER_WIDE=n` fixe
+la largeur ; `LARP_DEFER_THREADS` impose toujours un seul nombre.
+
+**Premier run, inutilisable** (`20261228-044747`, sans limite d'images) :
+33,6 fps, 1 % low 20,9, GPU 19,7 ms contre 17,8 à 17,9 sur les runs du 27/12.
+- Jeu hors focus pendant la scène 6 (04:45:34 à 04:45:59 Z), donc bridé à
+  30 fps ; launcher, serveur et `larp_online` compilés par une autre session
+  entre 05:39 et 05:46 locales, soit pendant les scènes 1 à 7.
+- Les scènes 8 à 10, après la compilation et au premier plan, restent 10 à
+  14 % plus lentes que `20261227-164409`. **Pas expliqué** : reste de charge
+  (tests, capture vidéo Medal ouverte) ou régression entre f08d13b et 0.9.6.
+- Le mode auto a gardé 4 threads aux trois essais 8 contre 4 (2 paires sur
+  5, 2 sur 4, 0 sur 6). Le gain des 8 threads n'est donc pas confirmé.
+
+**Défaut trouvé dans le mode auto** (présent depuis le lot 4) : hors focus,
+le plafond de 30 fps rend toutes les façons égales, et l'essai gardait les
+threads du titre 60 s, retour au premier plan compris. Dans la session de
+jeu d'avant le run, quatre verdicts sur cinq en monde ouvert sont tombés
+ainsi. Corrigé : hors focus, l'essai est abandonné et repris 1 s après le
+retour ; la façon trouvée auparavant est gardée.
+
+**Mesure alternée 0.9.6 / lot 5 (28/12, 05:04 à 05:40 Z)**, sans
+compilation ni Medal, une vidéo Netflix sur un autre écran pendant les
+quatre runs, aucune scène hors focus :
+
+| Ordre | Moteur | Run | fps | 1 % low | p99 | Pics pour mille |
+|---|---|---|---|---|---|---|
+| 1 | 0.9.6 | `20261228-052019` | 34,6 | 21,2 | 43,9 ms | 12,9 |
+| 2 | 513e9e1 | `20261228-052709` | 36,3 | 22,5 | 41,0 ms | 10,5 |
+| 3 | 513e9e1 | `20261228-053342` | 34,8 | 21,1 | 44,0 ms | 12,1 |
+| 4 | 0.9.6 | `20261228-054006` | 34,9 | 20,6 | 45,1 ms | 17,2 |
+
+- **Aucun gain démontré** : +2,3 % en moyenne, mais les deux runs du lot 5
+  diffèrent entre eux de 4 %. Pas de perte non plus.
+- Le run 2 est le seul où l'auto a gardé 8 threads (à partir de 05:25:02 Z,
+  scènes 7 à 10) : 25,3 ms contre 27,2 ms au run 3, resté à 4. Indice, un
+  seul run.
+- La 0.9.6 est sous les 38,8 fps de `20261227-164409` (f08d13b) : 34,6 et
+  34,9, GPU 20 ms contre 17,9. Netflix et Chrome étaient ouverts ;
+  régression ou charge, **pas départagé**.
+- **Piste suivante, non mesurée** : le lissage (`LARP_EVEN_FRAMES`) retient
+  1,4 à 2,3 ms par image en moyenne pendant ces runs. Les runs forcés du
+  27/12 (40,5 et 42,8 fps) étaient sans lissage. À tester en coupant le
+  lissage, toutes choses égales.
+
+### Pause du travail moteur (28/12), point de reprise
+
+L'utilisateur donne la priorité au mode en ligne ; aucun benchmark ni lot
+moteur avant son accord. État : 987291b et 513e9e1 sont dans `merged` et dans
+le moteur installé. Aucun gain de fps prouvé.
+
+À la reprise, dans l'ordre :
+
+1. **Coût du lissage** : quatre runs alternés, `LARP_EVEN_FRAMES` actif et
+   coupé, même source. Le lanceur retire les `LARP_*` hérités : passer par
+   deux builds de test. Demandé à l'utilisateur, reporté.
+2. **4 contre 8 threads à façon fixe** (`LARP_DEFER_THREADS`), lissage dans
+   l'état retenu au point 1 : l'auto n'a choisi 8 que dans un run sur deux.
+3. **0.9.6 contre f08d13b** au repos (34,6 et 34,9 fps contre 38,8) :
+   régression ou charge.
+4. Profil CPU de ce PC avec `LARP_REA_PROFILE=<fichier>`
+   (`crates/larp-loader/src/rea_prof.rs`), avant tout autre lot CPU.
+5. Benchmarks des autres PC (a private script), aucun reçu au 28/12.
+
+Conditions d'une mesure : PC au repos, jeu au premier plan, `frame_rate = 0`,
+Medal et lanceur fermés, aucune compilation. Script des runs alternés
+(`abba.sh`, `abba.py`) gardé dans le dossier de notes partagé des sessions,
+hors dépôt.
+
 ## 5. Pistes classées par rendement attendu (après les lots 0 à 2)
 
 | # | Piste | Gain attendu | Risque | Cache |
@@ -980,3 +1087,32 @@ logiques libres sur 20) ; (4) barrières groupées et (7) BLAS en file compute
 pour le GPU ; (6) plafond d'octets de textures par soumission pour les
 accrocs. Si après (1) et (2) le CPU reste au-dessus de 20 ms, la route A
 (disposition native, §5 ligne 8) devient la seule voie vers 60 fps.
+
+## 28/12 : carrés clairs dans les vitres (vitre du balcon)
+
+Demande directe de l'utilisateur, hors pause des performances. Des carrés
+clairs clignotent dans le reflet des vitres, quel que soit le mode RR.
+
+- **Cause.** Les six programmes `sr_tracing:CS_RaytraceVBuffer_*` testent la
+  transparence du triangle touché en lisant les UV de son maillage. L'adresse
+  passe par un `v_readfirstlane_b32` : sur PC, des rayons voisins d'une même
+  vague touchent des maillages différents, et tous prenaient les UV du
+  premier. Des rayons traversaient un mur plein ou s'arrêtaient sur un trou,
+  par blocs, différemment à chaque image. Le défaut est dans le tracé, donc
+  avant toute la chaîne RR.
+- **Correctif.** Ces lectures sont inscrites dans `own_lanes` : chaque rayon
+  prend sa propre valeur (mécanisme déjà utilisé par trois programmes
+  d'ombre). Repris de la pull request 459 du projet d'origine, de ZakME,
+  fermée là-bas et absente de notre base. Programmes : `6d7fe7745ab9c6d8`,
+  `41d9434155880e8a`, `0fa0a1fcb90a8d21`, `08e50a381bf0a55d`,
+  `381ef16494cc782d`, `8e5d070d8d4793ea`.
+- **Vérifié.** 838 tests de `larp-shader` verts. Sur les programmes du jeu :
+  6 sur 6 acceptés par `check_all`, validés par `dxil.dll`, pipelines créés
+  sur la RTX 5070 Ti ; DXIL 384 896 puis 384 556 octets.
+- **Pas vérifié.** Le rendu en jeu : l'utilisateur doit regarder la vitre du
+  balcon. Pas de mesure de fps (pause). Pas d'essai sur AMD.
+- **Cache.** Seuls ces six programmes sont retraduits. Pas de levier `LARP_*` :
+  c'est une correction de justesse ; retour arrière par le moteur précédent.
+- Si un grain fin reste dans les vitres, ce sera un autre défaut : les guides
+  de RR décrivent la surface derrière la vitre (pistes : pull requests 1139 et
+  1176 du projet d'origine).

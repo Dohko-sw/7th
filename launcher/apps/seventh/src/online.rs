@@ -1,8 +1,9 @@
 //! The "En ligne" screen and its background client (`docs/online.md`,
 //! "Launcher"): the server's HTTP API over `ureq`, the UDP INFO round trip
 //! through `seventh_proto`, every call on a thread so the window never waits,
-//! and the `[online]` keys of `lmb.toml`.
-use crate::{app::App, theme};
+//! and the `[online]` keys of `lmb.toml`. A build may carry its
+//! server ([`BuiltIn`]): its certificate is then the only one trusted there.
+use crate::{app::App, pack, theme, world};
 use eframe::egui::{self, Color32, CornerRadius, Stroke};
 use egui_phosphor::regular as ph;
 use larp_settings::lmb_config::LmbConfig;
@@ -15,51 +16,106 @@ use std::{
     thread,
     time::{Duration, Instant, SystemTime},
 };
+use ureq::tls::{Certificate, RootCerts, TlsConfig};
 
 pub const SECTION: &str = "online";
 pub const DEFAULT_API: &str = "http://127.0.0.1:7790";
 pub const DEFAULT_SERVER: &str = "127.0.0.1:7790";
 /// Every HTTP call gives up after this.
 pub const TIMEOUT: Duration = Duration::from_secs(5);
+/// The bytes of an INFO: the server answers nobody with more than it was sent,
+/// and its answer takes 65 at most.
+const INFO_BYTES: usize = 72;
 /// The UDP INFO round trip gives up after this.
 const INFO_TIMEOUT: Duration = Duration::from_secs(2);
 /// The server status is asked again after this while the tab is shown.
 const PROBE_EVERY: Duration = Duration::from_secs(20);
 
-/// Model choices for a new character: (label, 64-bit model key in hex). `0`
-/// is "the ped the game gives": the engine does not switch the player's model
-/// yet. The two lead characters' keys are those VI:MP 0.3.8 logged when it
-/// switched to them (`player model 0x...: done`), to be confirmed in game.
-pub const MODELS: &[(&str, &str)] = &[
-    ("Personnage par défaut", "0"),
-    ("Jason", "51ebb88a92dcc30f"),
-    ("Lucia", "fbf1dae41545b75d"),
-];
+// ---- the server of the build -------------------------------------------------------------------
 
-/// The label of a model key, or the key itself when unknown.
-pub fn model_label(hex: &str) -> String {
-    MODELS
-        .iter()
-        .find(|(_, key)| key.eq_ignore_ascii_case(hex.trim()))
-        .map_or_else(|| format!("modèle {}", hex.trim()), |(label, _)| label.to_string())
+/// The server a build is compiled with, never in the source. Its values
+/// are not shown, logged, or put in an error: the type has no `Debug`.
+struct BuiltIn {
+    api: Option<&'static str>,
+    server: Option<&'static str>,
+    /// The API's certificate: its PEM text, or that text in base64.
+    cert: Option<&'static str>,
+    /// What creating an account there asks for.
+    invite: Option<&'static str>,
+}
+
+const BUILT_IN: BuiltIn = BuiltIn {
+    api: option_env!("SEVENTH_ONLINE_API"),
+    server: option_env!("SEVENTH_ONLINE_SERVER"),
+    cert: option_env!("SEVENTH_ONLINE_CERT"),
+    invite: option_env!("SEVENTH_ONLINE_INVITE"),
+};
+
+fn given(value: Option<&'static str>) -> Option<&'static str> {
+    value.map(str::trim).filter(|v| !v.is_empty())
+}
+
+impl BuiltIn {
+    fn api(&self) -> &'static str {
+        given(self.api).unwrap_or(DEFAULT_API)
+    }
+
+    fn server(&self) -> &'static str {
+        given(self.server).unwrap_or(DEFAULT_SERVER)
+    }
+
+    /// Whether `api` is this build's: the certificate and the invite are for it alone.
+    fn owns(&self, api: &str) -> bool {
+        let bare = |s: &str| s.trim().trim_end_matches('/').to_ascii_lowercase();
+        bare(api) == bare(self.api())
+    }
+
+    /// `value` to show, or that it is the one of the build.
+    fn shown(value: &str, built_in: Option<&'static str>) -> String {
+        if given(built_in) == Some(value) { "serveur de 7th".into() } else { value.to_string() }
+    }
+}
+
+/// The certificate in `text`: PEM, or base64 of that PEM (one line, easier in a variable).
+fn certificate(text: &str) -> Option<Certificate<'static>> {
+    if text.contains("-----BEGIN") {
+        return Certificate::from_pem(text.as_bytes()).ok();
+    }
+    // Base64 is what a PEM holds between its marks: let the PEM reader decode it.
+    let wrapped = format!("-----BEGIN CERTIFICATE-----\n{text}\n-----END CERTIFICATE-----\n");
+    let inside = Certificate::from_pem(wrapped.as_bytes()).ok()?;
+    Certificate::from_pem(inside.der()).ok()
 }
 
 // ---- settings ----------------------------------------------------------------------------------
 
 /// The `[online]` section of `lmb.toml`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Settings {
     pub api: String,
     pub server: String,
     pub login: String,
     pub token: String,
-    pub character: Option<i64>,
-    pub character_name: String,
-    pub character_model: String,
+    /// What creating an account asks for: the build's, for its own server, or `invite`.
+    pub invite: String,
+}
+
+/// Neither the token, nor the invite, nor where the server is.
+impl fmt::Debug for Settings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Settings")
+            .field("logged_in", &self.logged_in())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Settings {
     pub fn read(doc: &LmbDoc) -> Self {
+        Self::read_with(doc, &BUILT_IN)
+    }
+
+    /// The server `lmb.toml` names goes before the one of the build.
+    fn read_with(doc: &LmbDoc, built_in: &BuiltIn) -> Self {
         let text = |key: &str| {
             doc.get(SECTION, key)
                 .and_then(|v| v.scalar_text())
@@ -67,23 +123,32 @@ impl Settings {
                 .unwrap_or_default()
         };
         let or = |value: String, default: &str| if value.is_empty() { default.to_string() } else { value };
+        let api = or(text("api"), built_in.api());
+        let invite = given(built_in.invite).filter(|_| built_in.owns(&api));
         Self {
-            api: or(text("api"), DEFAULT_API),
-            server: or(text("server"), DEFAULT_SERVER),
+            server: or(text("server"), built_in.server()),
             login: text("login"),
             token: text("token"),
-            character: text("character").parse().ok(),
-            character_name: text("character_name"),
-            character_model: text("character_model"),
+            invite: invite.map_or_else(|| text("invite"), str::to_string),
+            api,
         }
+    }
+
+    fn shown_api(&self) -> String {
+        BuiltIn::shown(&self.api, BUILT_IN.api)
+    }
+
+    fn shown_server(&self) -> String {
+        BuiltIn::shown(&self.server, BUILT_IN.server)
+    }
+
+    /// Where the server is, for the owner of a private build alone.
+    pub fn where_shown(&self) -> String {
+        if crate::PRIVATE { format!("API {}   ·   UDP {}", self.shown_api(), self.shown_server()) } else { "Serveur de 7th".into() }
     }
 
     pub fn logged_in(&self) -> bool {
         self.token.len() == 64 && self.token.bytes().all(|b| b.is_ascii_hexdigit())
-    }
-
-    pub fn has_character(&self) -> bool {
-        self.character.is_some() && !self.character_name.is_empty() && !self.character_model.is_empty()
     }
 }
 
@@ -138,15 +203,6 @@ pub struct Session {
     pub account_id: i64,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Character {
-    pub id: i64,
-    pub name: String,
-    pub model: String,
-    pub last_pos: Option<[f32; 4]>,
-    pub money: i64,
-}
-
 /// What the UDP INFO round trip says.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Info {
@@ -157,20 +213,32 @@ pub struct Info {
     pub ping_ms: u64,
 }
 
-fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
+/// The client for `api`. The build's own server is known by its certificate:
+/// that one is trusted there and nothing else is, over HTTPS only. Any other
+/// address goes by the web's authorities, as usual.
+fn agent(api: &str, built_in: &BuiltIn) -> Result<ureq::Agent, ApiError> {
+    let config = ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
         .http_status_as_error(false)
-        .user_agent("7th-launcher")
-        .build()
-        .new_agent()
+        .user_agent("7th-launcher");
+    let Some(cert) = given(built_in.cert).filter(|_| built_in.owns(api)) else {
+        return Ok(config.build().new_agent());
+    };
+    let cert = certificate(cert).ok_or_else(|| ApiError::offline("certificat du serveur illisible dans cette version"))?;
+    let tls = TlsConfig::builder().root_certs(RootCerts::new_with_certs(&[cert])).build();
+    Ok(config.https_only(true).max_redirects(0).tls_config(tls).build().new_agent())
 }
 
-fn describe(e: ureq::Error) -> ApiError {
+/// `hidden`: the address is the build's, so nothing that may quote it is repeated.
+fn describe(e: ureq::Error, hidden: bool) -> ApiError {
     ApiError::offline(match e {
         ureq::Error::Timeout(_) => "délai dépassé (5 s)".to_string(),
         ureq::Error::HostNotFound => "hôte introuvable".to_string(),
+        // A certificate that is refused comes out of the handshake as invalid data.
+        ureq::Error::Io(e) if e.kind() == std::io::ErrorKind::InvalidData => "certificat du serveur refusé".to_string(),
+        ureq::Error::Rustls(_) | ureq::Error::Tls(_) | ureq::Error::Pem(_) => "certificat du serveur refusé".to_string(),
         ureq::Error::ConnectionFailed | ureq::Error::Io(_) => "serveur injoignable".to_string(),
+        _ if hidden => "requête impossible".to_string(),
         ureq::Error::BadUri(u) => format!("adresse invalide : {u}"),
         other => other.to_string(),
     })
@@ -179,25 +247,23 @@ fn describe(e: ureq::Error) -> ApiError {
 enum Method {
     Get,
     Post(Value),
-    Delete,
 }
 
 /// One call of the design doc's API: JSON in, JSON out, `{"error"}` bodies
 /// turned into `ApiError` with their status.
 fn call(api: &str, path: &str, token: Option<&str>, method: Method) -> Result<Value, ApiError> {
+    call_with(&BUILT_IN, api, path, token, method)
+}
+
+fn call_with(built_in: &BuiltIn, api: &str, path: &str, token: Option<&str>, method: Method) -> Result<Value, ApiError> {
+    let hidden = given(built_in.api).is_some() && built_in.owns(api);
+    let describe = |e| describe(e, hidden);
     let url = format!("{}{}", api.trim().trim_end_matches('/'), path);
     let bearer = token.map(|t| format!("Bearer {t}"));
-    let agent = agent();
+    let agent = agent(api, built_in)?;
     let sent = match method {
         Method::Get => {
             let mut r = agent.get(url.as_str());
-            if let Some(b) = &bearer {
-                r = r.header("Authorization", b.as_str());
-            }
-            r.call()
-        }
-        Method::Delete => {
-            let mut r = agent.delete(url.as_str());
             if let Some(b) = &bearer {
                 r = r.header("Authorization", b.as_str());
             }
@@ -269,9 +335,74 @@ pub fn status(api: &str) -> Result<Status, ApiError> {
     })
 }
 
-/// `POST /api/register`.
-pub fn register(api: &str, login: &str, password: &str) -> Result<Session, ApiError> {
-    let body = serde_json::json!({ "login": login, "password": password });
+/// One of the account's characters, as the server has them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Character {
+    pub id: i64,
+    pub name: String,
+    pub level: u16,
+    /// Gained since that level, and what it takes to the next (0: the last).
+    pub xp: i64,
+    pub xp_next: i64,
+    /// In hand and in the bank.
+    pub money: i64,
+    /// Seconds.
+    pub played: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Roster {
+    /// How many there can be.
+    pub max: usize,
+    /// The one played last; 0: none.
+    pub last: i64,
+    pub characters: Vec<Character>,
+}
+
+/// `GET /api/characters`.
+pub fn characters(api: &str, token: &str) -> Result<Roster, ApiError> {
+    let v = call(api, "/api/characters", Some(token), Method::Get)?;
+    Ok(roster_of(&v))
+}
+
+fn roster_of(v: &Value) -> Roster {
+    let n = |v: &Value| int(v).unwrap_or_default().max(0);
+    let one = |c: &Value| Character {
+        id: n(&c["id"]),
+        name: text(&c["name"]),
+        level: n(&c["level"]).min(1000) as u16,
+        xp: n(&c["xp"]),
+        xp_next: n(&c["xp_next"]),
+        money: n(&c["money"]),
+        played: n(&c["played"]) as u64,
+    };
+    Roster {
+        max: n(&v["max"]).min(10) as usize,
+        last: n(&v["last"]),
+        characters: v["characters"].as_array().map(|all| all.iter().take(10).map(one).collect()).unwrap_or_default(),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Note {
+    pub date: String,
+    pub title: String,
+    pub text: String,
+}
+
+/// `GET /news`, the newest first.
+pub fn news(api: &str) -> Result<Vec<Note>, ApiError> {
+    let v = call(api, "/news", None, Method::Get)?;
+    let one = |n: &Value| Note { date: text(&n["date"]), title: text(&n["title"]), text: text(&n["text"]) };
+    Ok(v["news"].as_array().map(|all| all.iter().take(12).map(one).collect()).unwrap_or_default())
+}
+
+/// `POST /api/register`; an empty `invite` is not sent.
+pub fn register(api: &str, login: &str, password: &str, invite: &str) -> Result<Session, ApiError> {
+    let mut body = serde_json::json!({ "login": login, "password": password });
+    if !invite.is_empty() {
+        body["invite"] = invite.into();
+    }
     session_of(&call(api, "/api/register", None, Method::Post(body))?)
 }
 
@@ -281,52 +412,36 @@ pub fn login(api: &str, login: &str, password: &str) -> Result<Session, ApiError
     session_of(&call(api, "/api/login", None, Method::Post(body))?)
 }
 
-/// Parse the `characters` array of `GET /api/characters`.
-pub fn parse_characters(v: &Value) -> Vec<Character> {
-    v["characters"]
-        .as_array()
-        .map(|list| {
-            list.iter()
-                .filter_map(|c| {
-                    Some(Character {
-                        id: int(&c["id"])?,
-                        name: text(&c["name"]),
-                        model: text(&c["model"]),
-                        last_pos: c["last_pos"].as_array().and_then(|p| {
-                            let mut out = [0f32; 4];
-                            for (slot, x) in out.iter_mut().zip(p.iter()) {
-                                *slot = x.as_f64()? as f32;
-                            }
-                            (p.len() >= 3).then_some(out)
-                        }),
-                        money: int(&c["money"]).unwrap_or_default(),
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+/// Why a login or a new account was refused, for the player.
+fn refused(e: ApiError) -> String {
+    match e.status {
+        Some(401) => "Identifiant ou mot de passe refusé.".into(),
+        Some(403) => "Code d'invitation refusé.".into(),
+        Some(409) => "Cet identifiant est déjà pris.".into(),
+        Some(429) => "Trop d'essais : réessaie dans un quart d'heure, ou demain pour créer un compte.".into(),
+        Some(503) => "Le serveur est occupé : réessaie dans un instant.".into(),
+        _ => e.message,
+    }
 }
 
-/// `GET /api/characters`.
-pub fn characters(api: &str, token: &str) -> Result<Vec<Character>, ApiError> {
-    Ok(parse_characters(&call(api, "/api/characters", Some(token), Method::Get)?))
+/// The server's `banned` or `banned 2026-12-28 14:05` (UTC), for the player.
+fn banned(e: &ApiError) -> Option<String> {
+    let until = e.message.strip_prefix("banned").filter(|_| e.status == Some(403))?.trim();
+    Some(if until.is_empty() {
+        "Tu es banni de ce serveur.".into()
+    } else {
+        format!("Tu es banni de ce serveur jusqu'au {until} (heure UTC).")
+    })
 }
 
-/// `POST /api/characters`: the new character's id.
-pub fn create_character(api: &str, token: &str, name: &str, model_hex: &str) -> Result<i64, ApiError> {
-    let body = serde_json::json!({ "name": name, "model": model_hex });
-    let v = call(api, "/api/characters", Some(token), Method::Post(body))?;
-    int(&v["id"]).ok_or_else(|| ApiError::offline("le serveur n'a pas renvoyé d'identifiant"))
-}
-
-/// `POST /api/characters/<id>/select`.
-pub fn select_character(api: &str, token: &str, id: i64) -> Result<(), ApiError> {
-    call(api, &format!("/api/characters/{id}/select"), Some(token), Method::Post(Value::Null)).map(|_| ())
-}
-
-/// `DELETE /api/characters/<id>`.
-pub fn delete_character(api: &str, token: &str, id: i64) -> Result<(), ApiError> {
-    call(api, &format!("/api/characters/{id}"), Some(token), Method::Delete).map(|_| ())
+/// `POST /api/join`: what the game joins with, in place of the session's token
+/// (the game's traffic is not encrypted).
+pub fn ticket(api: &str, token: &str) -> Result<String, ApiError> {
+    let v = call(api, "/api/join", Some(token), Method::Post(Value::Null))?;
+    match v["ticket"].as_str() {
+        Some(t) if t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit()) => Ok(t.to_string()),
+        _ => Err(ApiError::offline("réponse inattendue du serveur")),
+    }
 }
 
 // ---- UDP INFO ----------------------------------------------------------------------------------
@@ -352,8 +467,10 @@ pub fn info(server: &str) -> Result<Info, String> {
     socket.connect(addr).map_err(|e| e.to_string())?;
     let started = Instant::now();
     let t = unix_ms();
+    let mut ask = seventh_proto::info_request(t);
+    ask.resize(INFO_BYTES, 0);
     socket
-        .send(&seventh_proto::info_request(t))
+        .send(&ask)
         .map_err(|_| "serveur injoignable".to_string())?;
     let mut buf = [0u8; 1500];
     loop {
@@ -390,16 +507,11 @@ pub enum Reply {
         login: String,
         result: Result<Session, ApiError>,
     },
-    Characters(Result<Vec<Character>, ApiError>),
-    Created(Result<i64, ApiError>),
-    Selected {
-        id: i64,
-        result: Result<(), ApiError>,
-    },
-    Deleted {
-        id: i64,
-        result: Result<(), ApiError>,
-    },
+    /// For the session it was asked with.
+    Roster(String, Result<Roster, ApiError>),
+    News(Result<Vec<Note>, ApiError>),
+    /// The game starts when it comes.
+    Ticket(Result<String, ApiError>),
 }
 
 /// Threads that each answer once through a channel the UI drains every frame.
@@ -444,18 +556,18 @@ pub struct View {
     pub password: String,
     pub status: Option<Result<Status, ApiError>>,
     pub info: Option<Result<Info, String>>,
-    pub characters: Option<Vec<Character>>,
-    pub new_name: String,
-    pub new_model: usize,
-    pub confirm_delete: Option<i64>,
     pub error: Option<String>,
-    pub notice: Option<String>,
+    pub roster: Option<Result<Roster, ApiError>>,
+    pub news: Vec<Note>,
+    /// The character clicked; until then the one played last is shown.
+    pub picked: Option<i64>,
+    pub photos: world::Photos,
     pub edit_address: bool,
     pub api_edit: String,
     pub server_edit: String,
     last_probe: Option<Instant>,
-    characters_for: Option<String>,
     auth_pending: bool,
+    join_pending: bool,
 }
 
 impl View {
@@ -463,19 +575,38 @@ impl View {
         matches!(self.status, Some(Ok(_))) || matches!(self.info, Some(Ok(_)))
     }
 
-    fn chosen_model(&self) -> String {
-        MODELS.get(self.new_model).map_or_else(|| "0".to_string(), |(_, key)| key.to_string())
+    pub fn auth_pending(&self) -> bool {
+        self.auth_pending
+    }
+
+    /// The character on the screen.
+    pub fn shown(&self) -> Option<&Character> {
+        let Some(Ok(roster)) = &self.roster else { return None };
+        let find = |id: i64| roster.characters.iter().find(|c| c.id == id);
+        self.picked.and_then(find).or_else(|| find(roster.last)).or_else(|| roster.characters.first())
+    }
+
+    /// Whether the server is there, in a few words.
+    pub fn server_line(&self) -> (Color32, String) {
+        let ping = match &self.info {
+            Some(Ok(i)) => format!("  ·  {} ms", i.ping_ms),
+            _ => String::new(),
+        };
+        let count = |players: u32, max: u32| (theme::OK, format!("{players} / {max} joueurs{ping}"));
+        match (&self.status, &self.info) {
+            (Some(Ok(s)), _) => count(s.players, s.max),
+            (_, Some(Ok(i))) => count(i.players as u32, i.max as u32),
+            (None, _) | (_, None) => (theme::WARN, "Connexion au serveur…".into()),
+            _ => (theme::BAD, "Serveur hors ligne".into()),
+        }
     }
 }
 
-enum Action {
+pub enum Action {
     Probe,
+    EditAddress,
     Auth { register: bool },
     Logout,
-    LoadCharacters,
-    Create,
-    Select(i64),
-    Delete(i64),
     SaveAddress,
     Join,
 }
@@ -488,13 +619,36 @@ fn persist(app: &mut App, pairs: &[(&str, &str)]) {
     }
 }
 
-fn forget_selection(app: &mut App) {
-    persist(app, &[("character", ""), ("character_name", ""), ("character_model", "")]);
-}
-
-fn handle(app: &mut App, reply: Reply) {
+fn handle(app: &mut App, ctx: &egui::Context, reply: Reply) {
     match reply {
+        Reply::Ticket(result) => {
+            app.online.join_pending = false;
+            match result {
+                Ok(ticket) => {
+                    app.online.error = None;
+                    app.start_online(ctx, ticket);
+                }
+                Err(e) if e.status == Some(401) => {
+                    app.online.error = Some("Session expirée : reconnecte-toi.".into());
+                    persist(app, &[("token", "")]);
+                }
+                Err(e) => app.online.error = Some(banned(&e).unwrap_or_else(|| format!("Connexion au serveur : {e}"))),
+            }
+        }
         Reply::Status(r) => app.online.status = Some(r),
+        // The answer to a session that was left meanwhile is nobody's.
+        Reply::Roster(token, r) if token == Settings::read(&app.doc).token => match r {
+            Err(e) if e.status == Some(401) => {
+                app.online.error = Some("Session expirée : reconnecte-toi.".into());
+                persist(app, &[("token", "")]);
+            }
+            // What was shown stays while the server is away.
+            Err(_) if matches!(app.online.roster, Some(Ok(_))) => {}
+            r => app.online.roster = Some(r),
+        },
+        Reply::Roster(..) => {}
+        Reply::News(Ok(news)) => app.online.news = news,
+        Reply::News(Err(_)) => {}
         Reply::Info(r) => app.online.info = Some(r),
         Reply::Session { login, result } => {
             app.online.auth_pending = false;
@@ -502,96 +656,22 @@ fn handle(app: &mut App, reply: Reply) {
                 Ok(s) => {
                     app.online.password.clear();
                     app.online.error = None;
-                    app.online.notice = Some(format!("Connecté en tant que {login}"));
-                    app.online.characters = None;
-                    app.online.characters_for = None;
-                    persist(app, &[("token", s.token.as_str()), ("login", login.as_str())]);
+                    (app.online.roster, app.online.picked, app.online.last_probe) = (None, None, None);
+                    // The last three are an earlier version's: the character is chosen in the game now.
+                    persist(
+                        app,
+                        &[("token", s.token.as_str()), ("login", login.as_str()), ("character", ""), ("character_name", ""), ("character_model", "")],
+                    );
                 }
                 Err(e) => {
-                    app.online.error = Some(match e.status {
-                        Some(401) => "Identifiant ou mot de passe refusé.".into(),
-                        Some(409) => "Cet identifiant est déjà pris.".into(),
-                        _ => e.message,
-                    });
+                    app.online.error = Some(refused(e));
                 }
             }
         }
-        Reply::Characters(result) => match result {
-            Ok(list) => {
-                let settings = Settings::read(&app.doc);
-                if let Some(id) = settings.character
-                    && !list.iter().any(|c| c.id == id)
-                {
-                    forget_selection(app);
-                }
-                app.online.characters = Some(list);
-            }
-            Err(e) => {
-                if e.status == Some(401) {
-                    app.online.error = Some("Session expirée : reconnecte-toi.".into());
-                    app.online.characters = None;
-                    persist(app, &[("token", "")]);
-                } else {
-                    app.online.error = Some(format!("Personnages : {e}"));
-                    app.online.characters_for = None;
-                }
-            }
-        },
-        Reply::Created(result) => match result {
-            Ok(_) => {
-                app.online.new_name.clear();
-                app.online.error = None;
-                app.online.notice = Some("Personnage créé".into());
-                reload_characters(app);
-            }
-            Err(e) => app.online.error = Some(format!("Création : {e}")),
-        },
-        Reply::Selected { id, result } => match result {
-            Ok(()) => {
-                let found = app
-                    .online
-                    .characters
-                    .as_ref()
-                    .and_then(|list| list.iter().find(|c| c.id == id))
-                    .map(|c| (c.name.clone(), c.model.clone()));
-                if let Some((name, model)) = found {
-                    let id = id.to_string();
-                    app.online.error = None;
-                    app.online.notice = Some(format!("{name} sélectionné"));
-                    persist(app, &[("character", id.as_str()), ("character_name", name.as_str()), ("character_model", model.as_str())]);
-                }
-                reload_characters(app);
-            }
-            Err(e) => app.online.error = Some(format!("Sélection : {e}")),
-        },
-        Reply::Deleted { id, result } => match result {
-            Ok(()) => {
-                if Settings::read(&app.doc).character == Some(id) {
-                    forget_selection(app);
-                }
-                app.online.error = None;
-                app.online.notice = Some("Personnage supprimé".into());
-                reload_characters(app);
-            }
-            Err(e) => app.online.error = Some(format!("Suppression : {e}")),
-        },
     }
 }
 
-/// Ask the server for the character list again, right now (after a create,
-/// a delete or a selection), without waiting for a logout.
-fn reload_characters(app: &mut App) {
-    let settings = Settings::read(&app.doc);
-    if !settings.logged_in() {
-        return;
-    }
-    app.online.characters_for = Some(settings.token.clone());
-    let api = settings.api.clone();
-    let token = settings.token.clone();
-    app.online.jobs.spawn(move || Reply::Characters(characters(&api, &token)));
-}
-
-fn act(app: &mut App, ctx: &egui::Context, action: Action) {
+fn act(app: &mut App, action: Action) {
     let settings = Settings::read(&app.doc);
     match action {
         Action::Probe => {
@@ -600,6 +680,14 @@ fn act(app: &mut App, ctx: &egui::Context, action: Action) {
             app.online.jobs.spawn(move || Reply::Status(status(&api)));
             let server = settings.server.clone();
             app.online.jobs.spawn(move || Reply::Info(info(&server)));
+            let api = settings.api.clone();
+            app.online.jobs.spawn(move || Reply::News(news(&api)));
+            if settings.logged_in() {
+                app.online.jobs.spawn(move || {
+                    let r = characters(&settings.api, &settings.token);
+                    Reply::Roster(settings.token, r)
+                });
+            }
         }
         Action::Auth { register: wants_account } => {
             let login_name = app.online.login.trim().to_string();
@@ -615,9 +703,10 @@ fn act(app: &mut App, ctx: &egui::Context, action: Action) {
             app.online.error = None;
             app.online.auth_pending = true;
             let api = settings.api.clone();
+            let invite = settings.invite.clone();
             app.online.jobs.spawn(move || {
                 let result = if wants_account {
-                    register(&api, &login_name, &password)
+                    register(&api, &login_name, &password, &invite)
                 } else {
                     login(&api, &login_name, &password)
                 };
@@ -628,51 +717,24 @@ fn act(app: &mut App, ctx: &egui::Context, action: Action) {
             });
         }
         Action::Logout => {
-            app.online.characters = None;
-            app.online.characters_for = None;
-            app.online.confirm_delete = None;
             app.online.error = None;
-            app.online.notice = Some("Déconnecté".into());
+            (app.online.roster, app.online.picked) = (None, None);
             persist(app, &[("token", "")]);
         }
-        Action::LoadCharacters => {
-            app.online.characters_for = Some(settings.token.clone());
-            let api = settings.api.clone();
-            let token = settings.token.clone();
-            app.online.jobs.spawn(move || Reply::Characters(characters(&api, &token)));
-        }
-        Action::Create => {
-            let name = app.online.new_name.trim().to_string();
-            let model = app.online.chosen_model();
-            if name.len() < 2 || name.len() > 32 {
-                app.online.error = Some("Le nom fait 2 à 32 caractères.".into());
-                return;
-            }
-            app.online.error = None;
-            let api = settings.api.clone();
-            let token = settings.token.clone();
-            app.online.jobs.spawn(move || Reply::Created(create_character(&api, &token, &name, &model)));
-        }
-        Action::Select(id) => {
-            let api = settings.api.clone();
-            let token = settings.token.clone();
-            app.online.jobs.spawn(move || Reply::Selected {
-                id,
-                result: select_character(&api, &token, id),
-            });
-        }
-        Action::Delete(id) => {
-            app.online.confirm_delete = None;
-            let api = settings.api.clone();
-            let token = settings.token.clone();
-            app.online.jobs.spawn(move || Reply::Deleted {
-                id,
-                result: delete_character(&api, &token, id),
-            });
+        Action::EditAddress => {
+            let view = &mut app.online;
+            view.edit_address = !view.edit_address;
+            let typed = |value: &str, built_in: Option<&'static str>| {
+                if given(built_in) == Some(value) { String::new() } else { value.to_string() }
+            };
+            view.api_edit = typed(&settings.api, BUILT_IN.api);
+            view.server_edit = typed(&settings.server, BUILT_IN.server);
         }
         Action::SaveAddress => {
-            let api = app.online.api_edit.trim().to_string();
-            let server = app.online.server_edit.trim().to_string();
+            // An empty field is the address of the build, which is not written down.
+            let or = |typed: &str, default: &str| if typed.is_empty() { default.to_string() } else { typed.to_string() };
+            let api = or(app.online.api_edit.trim(), BUILT_IN.api());
+            let server = or(app.online.server_edit.trim(), BUILT_IN.server());
             if !api.starts_with("http://") && !api.starts_with("https://") {
                 app.online.error = Some("L'adresse de l'API commence par http:// ou https://".into());
                 return;
@@ -686,23 +748,21 @@ fn act(app: &mut App, ctx: &egui::Context, action: Action) {
             app.online.status = None;
             app.online.info = None;
             app.online.last_probe = None;
-            let api_value = if api == DEFAULT_API { String::new() } else { api };
-            let server_value = if server == DEFAULT_SERVER { String::new() } else { server };
+            let api_value = if api == BUILT_IN.api() { String::new() } else { api };
+            let server_value = if server == BUILT_IN.server() { String::new() } else { server };
             persist(app, &[("api", api_value.as_str()), ("server", server_value.as_str())]);
         }
-        Action::Join => app.start_online(ctx),
+        Action::Join => {
+            if app.online.join_pending {
+                return;
+            }
+            app.online.join_pending = true;
+            app.online.error = None;
+            let api = settings.api.clone();
+            let token = settings.token.clone();
+            app.online.jobs.spawn(move || Reply::Ticket(ticket(&api, &token)));
+        }
     }
-}
-
-fn pill(ui: &mut egui::Ui, text: &str, color: Color32) {
-    egui::Frame::new()
-        .fill(color.gamma_multiply(0.18))
-        .stroke(Stroke::new(1.0, color))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(egui::Margin::symmetric(10, 3))
-        .show(ui, |ui| {
-            ui.label(egui::RichText::new(text).size(12.5).family(theme::semibold()).color(color));
-        });
 }
 
 fn action_button(text: String, fill: Color32, stroke: Color32, color: Color32) -> egui::Button<'static> {
@@ -712,16 +772,16 @@ fn action_button(text: String, fill: Color32, stroke: Color32, color: Color32) -
         .corner_radius(CornerRadius::same(10))
 }
 
-fn address_card(view: &mut View, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+pub fn address_card(view: &mut View, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         theme::section(ui, "Adresse du serveur");
         egui::Grid::new(ui.scope_id().with("online-address")).num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
             theme::muted(ui, "API HTTP");
-            ui.add(egui::TextEdit::singleline(&mut view.api_edit).desired_width(360.0).hint_text(DEFAULT_API));
+            ui.add(egui::TextEdit::singleline(&mut view.api_edit).desired_width(360.0).hint_text(BuiltIn::shown(BUILT_IN.api(), BUILT_IN.api)));
             ui.end_row();
             theme::muted(ui, "Serveur UDP (hôte:port)");
-            ui.add(egui::TextEdit::singleline(&mut view.server_edit).desired_width(360.0).hint_text(DEFAULT_SERVER));
+            ui.add(egui::TextEdit::singleline(&mut view.server_edit).desired_width(360.0).hint_text(BuiltIn::shown(BUILT_IN.server(), BUILT_IN.server)));
             ui.end_row();
         });
         ui.horizontal(|ui| {
@@ -735,154 +795,8 @@ fn address_card(view: &mut View, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
     });
 }
 
-fn auth_card(view: &mut View, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-    theme::card().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.label(theme::icon(ph::USER_CIRCLE, 22.0, theme::ACCENT));
-            theme::section(ui, "Compte");
-        });
-        theme::muted(ui, "Identifiant : 3 à 24 caractères (a-z, 0-9, _). Mot de passe : 8 caractères au moins.");
-        ui.add_space(6.0);
-        let mut submit = false;
-        egui::Grid::new(ui.scope_id().with("online-auth")).num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
-            theme::muted(ui, "Identifiant");
-            let r = ui.add(egui::TextEdit::singleline(&mut view.login).desired_width(260.0));
-            submit |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            ui.end_row();
-            theme::muted(ui, "Mot de passe");
-            let r = ui.add(egui::TextEdit::singleline(&mut view.password).password(true).desired_width(260.0));
-            submit |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            ui.end_row();
-        });
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let busy = view.auth_pending;
-            if ui.add_enabled(!busy, action_button(format!("{}  Se connecter", ph::SIGN_IN), theme::ACCENT, Color32::TRANSPARENT, Color32::WHITE)).clicked() || (submit && !busy) {
-                actions.push(Action::Auth { register: false });
-            }
-            if ui.add_enabled(!busy, action_button(format!("{}  Créer un compte", ph::USER_PLUS), theme::FIELD, theme::ACCENT, theme::ACCENT)).clicked() {
-                actions.push(Action::Auth { register: true });
-            }
-            if busy {
-                ui.spinner();
-            }
-        });
-    });
-}
-
-fn position_text(c: &Character) -> String {
-    match c.last_pos {
-        Some([x, y, z, _]) => format!("dernière position {}, {}, {}", x.round(), y.round(), z.round()),
-        None => "nouveau".to_string(),
-    }
-}
-
-fn characters_card(view: &mut View, ui: &mut egui::Ui, settings: &Settings, actions: &mut Vec<Action>) {
-    theme::card().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.label(theme::icon(ph::USERS_THREE, 22.0, theme::ACCENT));
-            theme::section(ui, "Personnages");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(action_button(format!("{}  Se déconnecter", ph::SIGN_OUT), theme::FIELD, theme::CARD_EDGE, theme::TEXT)).clicked() {
-                    actions.push(Action::Logout);
-                }
-                theme::muted(ui, &format!("compte {}", settings.login));
-            });
-        });
-        ui.add_space(6.0);
-        match &view.characters {
-            None => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    theme::muted(ui, "Lecture des personnages…");
-                });
-            }
-            Some(list) if list.is_empty() => {
-                theme::muted(ui, "Aucun personnage : crée le premier ci-dessous.");
-            }
-            Some(list) => {
-                let list = list.clone();
-                for c in &list {
-                    let selected = settings.character == Some(c.id);
-                    let frame = egui::Frame::new()
-                        .fill(if selected { theme::ACCENT.gamma_multiply(0.16) } else { theme::FIELD })
-                        .stroke(Stroke::new(1.0, if selected { theme::ACCENT } else { theme::CARD_EDGE }))
-                        .corner_radius(CornerRadius::same(12))
-                        .inner_margin(egui::Margin::symmetric(14, 10));
-                    frame.show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new(&c.name).size(16.0).family(theme::semibold()).color(Color32::WHITE));
-                                    if selected {
-                                        pill(ui, "sélectionné", theme::ACCENT);
-                                    }
-                                });
-                                theme::muted(ui, &format!("{} · {} · {} $", model_label(&c.model), position_text(c), c.money));
-                            });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if view.confirm_delete == Some(c.id) {
-                                    if ui.add(action_button("Confirmer la suppression".into(), theme::BAD, Color32::TRANSPARENT, Color32::WHITE)).clicked() {
-                                        actions.push(Action::Delete(c.id));
-                                    }
-                                    if ui.add(egui::Button::new("Annuler").corner_radius(CornerRadius::same(10))).clicked() {
-                                        view.confirm_delete = None;
-                                    }
-                                } else {
-                                    if ui.add(action_button(format!("{} Supprimer", ph::TRASH), theme::FIELD, theme::BAD, theme::BAD)).clicked() {
-                                        view.confirm_delete = Some(c.id);
-                                    }
-                                    if !selected && ui.add(action_button(format!("{} Sélectionner", ph::CHECK), theme::FIELD, theme::ACCENT, theme::ACCENT)).clicked() {
-                                        actions.push(Action::Select(c.id));
-                                    }
-                                }
-                            });
-                        });
-                    });
-                    ui.add_space(4.0);
-                }
-            }
-        }
-        ui.add_space(10.0);
-        ui.separator();
-        ui.add_space(6.0);
-        theme::section(ui, "Créer un personnage");
-        theme::muted(ui, "Trois personnages par compte au plus.");
-        egui::Grid::new(ui.scope_id().with("online-create")).num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
-            theme::muted(ui, "Nom");
-            ui.add(egui::TextEdit::singleline(&mut view.new_name).desired_width(260.0).char_limit(32));
-            ui.end_row();
-            theme::muted(ui, "Modèle");
-            let current = MODELS.get(view.new_model).map_or("", |(label, _)| *label);
-            egui::ComboBox::from_id_salt(ui.scope_id().with("online-model"))
-                .selected_text(current)
-                .width(320.0)
-                .show_ui(ui, |ui| {
-                    for (i, (label, _)) in MODELS.iter().enumerate() {
-                        ui.selectable_value(&mut view.new_model, i, *label);
-                    }
-                });
-            ui.end_row();
-        });
-        ui.add_space(4.0);
-        let full = view.characters.as_ref().is_some_and(|l| l.len() >= 3);
-        let r = ui.add_enabled(!full, action_button(format!("{}  Créer un personnage", ph::PLUS), theme::ACCENT, Color32::TRANSPARENT, Color32::WHITE));
-        if r.clicked() {
-            actions.push(Action::Create);
-        }
-        if full {
-            r.on_disabled_hover_text("Trois personnages au plus par compte.");
-        }
-    });
-}
-
-/// The whole screen. Replies from the background threads are applied first,
-/// then the cards are drawn and the clicks they produced are acted on.
-/// The screen of a build without the online mode: no address, no account, no request.
-fn coming_soon(ui: &mut egui::Ui) {
+/// The screen of a build made without a server: no address, no account, no request.
+fn no_server(ui: &mut egui::Ui) {
     theme::header(ui, ph::GLOBE, "En ligne", "");
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -890,148 +804,44 @@ fn coming_soon(ui: &mut egui::Ui) {
             ui.add_space(36.0);
             ui.label(theme::icon(ph::LOCK_SIMPLE, 46.0, theme::ACCENT));
             ui.add_space(8.0);
-            ui.label(egui::RichText::new("Bientôt").size(30.0).family(theme::bold()).color(Color32::WHITE));
-            theme::muted(ui, "Le mode en ligne est en préparation. Il s'ouvrira dans une prochaine version.");
+            ui.label(egui::RichText::new("Pas de serveur").size(30.0).family(theme::bold()).color(Color32::WHITE));
+            theme::muted(ui, "Ce launcher a été compilé sans l'adresse du serveur. La version publiée sur GitHub l'a.");
             ui.add_space(36.0);
         });
     });
 }
 
+/// The whole screen. Replies from the background threads are applied first,
+/// then the cards are drawn and the clicks they produced are acted on.
 pub fn online_panel(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
-    if !crate::ONLINE {
-        coming_soon(ui);
+    if !crate::PRIVATE && given(BUILT_IN.server).is_none() {
+        no_server(ui);
+        return;
+    }
+    let idle = app.launch.is_none();
+    if app.pack.state(&app.root) != pack::State::On || app.pack.busy() {
+        theme::header(ui, ph::GLOBE, "En ligne", "");
+        let root = app.root.clone();
+        app.pack.offer(ui, &root, idle);
         return;
     }
     for reply in app.online.jobs.poll() {
-        handle(app, reply);
+        handle(app, ctx, reply);
     }
     if app.online.jobs.pending > 0 {
         ctx.request_repaint_after(Duration::from_millis(100));
     }
     let settings = Settings::read(&app.doc);
     let mut actions = Vec::new();
-    if app.online.last_probe.is_none_or(|t| t.elapsed() > PROBE_EVERY) && app.online.jobs.pending == 0 {
+    if app.online.last_probe.is_none_or(|t| t.elapsed() > PROBE_EVERY) && app.online.jobs.pending == 0 && app.launch.is_none() {
         actions.push(Action::Probe);
-    }
-    if settings.logged_in() && app.online.characters.is_none() && app.online.characters_for.as_deref() != Some(settings.token.as_str()) {
-        actions.push(Action::LoadCharacters);
     }
     if !settings.logged_in() && app.online.login.is_empty() {
         app.online.login = settings.login.clone();
     }
-
-    theme::header(ui, ph::GLOBE, "En ligne", "Un serveur, un personnage gardé sur le serveur, le monde en liberté. Le profil de jeu en ligne est séparé des sauvegardes de l'histoire.");
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        let mut toggle_address = false;
-        theme::card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(theme::icon(ph::BROADCAST, 22.0, theme::ACCENT));
-                theme::section(ui, "Serveur");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if app.online.jobs.pending > 0 {
-                        ui.spinner();
-                    }
-                    if ui.add(egui::Button::new(format!("{} Actualiser", ph::ARROWS_CLOCKWISE)).corner_radius(CornerRadius::same(10))).clicked() {
-                        actions.push(Action::Probe);
-                    }
-                    if ui.add(egui::Button::new(format!("{} Adresse", ph::GEAR)).corner_radius(CornerRadius::same(10))).clicked() {
-                        toggle_address = true;
-                    }
-                });
-            });
-            ui.add_space(4.0);
-            let view = &app.online;
-            let (dot, line) = match (&view.status, &view.info) {
-                (None, None) => (theme::WARN, "Interrogation du serveur…".to_string()),
-                (Some(Ok(s)), info) => {
-                    let ping = match info {
-                        Some(Ok(i)) => format!(" · ping {} ms", i.ping_ms),
-                        _ => String::new(),
-                    };
-                    let name = if s.name.is_empty() { settings.server.clone() } else { s.name.clone() };
-                    (theme::OK, format!("{name} · {} / {} joueurs · version {}{ping}", s.players, s.max, s.version))
-                }
-                (_, Some(Ok(i))) => (
-                    theme::OK,
-                    format!("{} · {} / {} joueurs · protocole v{} · ping {} ms · API HTTP injoignable", i.name, i.players, i.max, i.version, i.ping_ms),
-                ),
-                (Some(Err(e)), _) => (theme::BAD, format!("hors ligne · {e}")),
-                (None, Some(Err(e))) => (theme::BAD, format!("hors ligne · {e}")),
-            };
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-                ui.painter().circle_filled(r.center(), 5.0, dot);
-                ui.label(egui::RichText::new(line).size(15.0));
-            });
-            theme::muted(ui, &format!("API {}   ·   UDP {}", settings.api, settings.server));
-        });
-        if toggle_address {
-            app.online.edit_address = !app.online.edit_address;
-            if app.online.edit_address {
-                app.online.api_edit = settings.api.clone();
-                app.online.server_edit = settings.server.clone();
-            }
-        }
-        ui.add_space(12.0);
-        if app.online.edit_address {
-            address_card(&mut app.online, ui, &mut actions);
-            ui.add_space(12.0);
-        }
-        if settings.logged_in() {
-            characters_card(&mut app.online, ui, &settings, &mut actions);
-        } else {
-            auth_card(&mut app.online, ui, &mut actions);
-        }
-        if let Some(e) = &app.online.error {
-            ui.add_space(8.0);
-            ui.label(egui::RichText::new(format!("{} {e}", ph::WARNING)).color(theme::BAD));
-        } else if let Some(n) = &app.online.notice {
-            ui.add_space(8.0);
-            ui.label(egui::RichText::new(format!("{} {n}", ph::CHECK)).color(theme::OK));
-        }
-        ui.add_space(18.0);
-        let ready = settings.logged_in() && settings.has_character() && app.online.online() && app.ready_to_play();
-        let join = egui::Button::new(
-            egui::RichText::new(format!("{}   REJOINDRE", ph::GLOBE)).size(18.0).family(theme::bold()).color(Color32::WHITE),
-        )
-        .fill(if ready { theme::ACCENT } else { theme::ACCENT_DIM })
-        .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(14))
-        .min_size(egui::vec2(360.0, 64.0));
-        let r = ui.add_enabled(ready, join);
-        let r = if ready {
-            r
-        } else if !settings.logged_in() {
-            r.on_disabled_hover_text("Connecte-toi d'abord.")
-        } else if !settings.has_character() {
-            r.on_disabled_hover_text("Sélectionne un personnage.")
-        } else if !app.online.online() {
-            r.on_disabled_hover_text("Le serveur ne répond pas.")
-        } else if app.launch.is_some() {
-            r.on_disabled_hover_text("Le jeu tourne déjà.")
-        } else {
-            r.on_disabled_hover_text("Le moteur ou le matériel n'est pas encore vérifié.")
-        };
-        if r.clicked() {
-            actions.push(Action::Join);
-        }
-        if settings.has_character() {
-            theme::muted(
-                ui,
-                &format!(
-                    "Rejoint avec {} ({}) sur {}, {}.",
-                    settings.character_name,
-                    model_label(&settings.character_model),
-                    settings.server,
-                    "monde vide : pas d'histoire, pas de sauvegarde"
-                ),
-            );
-        }
-        ui.add_space(12.0);
-    });
+    world::screen(app, ui, ctx, &settings, &mut actions);
     for action in actions {
-        act(app, ctx, action);
+        act(app, action);
     }
 }
 
@@ -1041,12 +851,26 @@ mod tests {
     use larp_launcher::store;
 
     #[test]
+    fn the_character_shown_is_the_one_clicked_or_the_last_played() {
+        let v = serde_json::json!({ "max": 5, "last": 7, "characters": [
+            { "id": 3, "name": "Ana", "level": 0, "xp": 0, "xp_next": 109, "money": 5000, "played": 0 },
+            { "id": 7, "name": "Beto", "level": 12, "xp": 40, "xp_next": 347, "money": -4, "played": 90 }] });
+        let mut view = View { roster: Some(Ok(roster_of(&v))), ..View::default() };
+        assert_eq!(view.shown().map(|c| (c.id, c.level, c.money)), Some((7, 12, 0)));
+        view.picked = Some(3);
+        assert_eq!(view.shown().map(|c| c.name.as_str()), Some("Ana"));
+        view.picked = Some(99);
+        assert_eq!(view.shown().map(|c| c.id), Some(7));
+        view.roster = Some(Ok(roster_of(&Value::Null)));
+        assert_eq!(view.shown(), None);
+    }
+
+    #[test]
     fn online_settings_read_defaults_and_round_trip_through_lmb_toml() {
         let empty = Settings::read(&LmbDoc::new());
-        assert_eq!(empty.api, DEFAULT_API);
-        assert_eq!(empty.server, DEFAULT_SERVER);
+        assert_eq!(empty.api, BUILT_IN.api());
+        assert_eq!(empty.server, BUILT_IN.server());
         assert!(!empty.logged_in());
-        assert!(!empty.has_character());
 
         let mut cfg = LmbConfig::default();
         let token = "0f".repeat(32);
@@ -1057,9 +881,6 @@ mod tests {
                 ("server", "play.example.net:7790"),
                 ("login", "dohko"),
                 ("token", token.as_str()),
-                ("character", "7"),
-                ("character_name", "Dohko"),
-                ("character_model", "1a2b"),
             ],
         );
         let doc = cfg.document();
@@ -1068,8 +889,7 @@ mod tests {
         assert_eq!(s.server, "play.example.net:7790");
         assert_eq!(s.login, "dohko");
         assert_eq!(s.token, token);
-        assert_eq!(s.character, Some(7));
-        assert!(s.logged_in() && s.has_character());
+        assert!(s.logged_in());
 
         let dir = std::env::temp_dir().join(format!("7th-online-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1080,36 +900,15 @@ mod tests {
         let loaded = store::load_lmb(&dir).unwrap();
         assert_eq!(Settings::read(&loaded.document()), s);
 
-        // Logging out removes the token and the selection, keeps the rest.
+        // Logging out removes the token, keeps the rest.
         let mut loaded = loaded;
-        write(&mut loaded, &[("token", ""), ("character", ""), ("character_name", ""), ("character_model", "")]);
+        write(&mut loaded, &[("token", "")]);
         store::save_lmb(&dir, &loaded, "logout").unwrap();
         let again = Settings::read(&store::load_lmb(&dir).unwrap().document());
         assert_eq!(again.login, "dohko");
-        assert!(again.token.is_empty() && again.character.is_none());
+        assert!(again.token.is_empty());
         assert!(!again.logged_in());
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn characters_parse_from_the_api_shape_and_models_have_labels() {
-        let v: Value = serde_json::from_str(
-            r#"{"characters":[
-                {"id":1,"name":"Dohko","model":"1a2b","created":10,"last_pos":[-2283.9,-5936.5,2.9,0.0],"money":500},
-                {"id":"2","name":"Shiryu","model":"0","created":11,"last_pos":null,"money":0}
-            ]}"#,
-        )
-        .unwrap();
-        let list = parse_characters(&v);
-        assert_eq!(list.len(), 2);
-        assert_eq!(list[0].id, 1);
-        assert_eq!(list[0].last_pos.map(|p| p[0].round()), Some(-2284.0));
-        assert_eq!(position_text(&list[0]), "dernière position -2284, -5937, 3");
-        assert_eq!(list[1].id, 2);
-        assert_eq!(position_text(&list[1]), "nouveau");
-        assert_eq!(model_label("0"), "Personnage par défaut");
-        assert_eq!(model_label("dead"), "modèle dead");
-        assert_eq!(parse_characters(&Value::Null), vec![]);
     }
 
     #[test]
@@ -1126,11 +925,167 @@ mod tests {
         assert!(ApiError::offline("x").to_string() == "x");
     }
 
+    fn leak(s: String) -> Option<&'static str> {
+        Some(s.leak())
+    }
+
+    /// The build's server, `cert` for its certificate.
+    fn build_of(api: String, cert: String) -> BuiltIn {
+        BuiltIn {
+            api: leak(api),
+            server: Some("192.0.2.7:7791"),
+            cert: leak(cert),
+            invite: Some("open-sesame"),
+        }
+    }
+
+    /// A certificate for the address `ip` that signs itself, as `install-online.sh` makes it.
+    fn self_signed(ip: &str) -> (rcgen::Certificate, rcgen::KeyPair) {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut params = rcgen::CertificateParams::new(vec![ip.to_string()]).unwrap();
+        params.is_ca = rcgen::IsCa::ExplicitNoCa;
+        params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+        (params.self_signed(&key).unwrap(), key)
+    }
+
+    /// An HTTPS server on 127.0.0.1 with this certificate; it answers every request with its body.
+    fn https_echo(cert: &rcgen::Certificate, key: &rcgen::KeyPair) -> String {
+        use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+        use std::io::{BufRead, BufReader, Read, Write};
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
+        let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.der().clone()], key)
+            .unwrap();
+        let config = std::sync::Arc::new(config);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = format!("https://{}", listener.local_addr().unwrap());
+        thread::spawn(move || {
+            for tcp in listener.incoming().flatten() {
+                let conn = rustls::ServerConnection::new(config.clone()).unwrap();
+                let mut s = BufReader::new(rustls::StreamOwned::new(conn, tcp));
+                let (mut line, mut len) = (String::new(), 0);
+                while s.read_line(&mut line).is_ok_and(|n| n > 2) {
+                    let l = line.to_ascii_lowercase();
+                    len = l.strip_prefix("content-length:").map_or(len, |v| v.trim().parse().unwrap());
+                    line.clear();
+                }
+                let mut body = vec![0; len];
+                if s.read_exact(&mut body).is_err() {
+                    continue;
+                }
+                if body.is_empty() {
+                    body = b"{}".to_vec();
+                }
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = s.get_mut().write_all(&[head.as_bytes(), &body].concat());
+            }
+        });
+        api
+    }
+
+    #[test]
+    fn the_builds_online_server_is_known_by_its_certificate_alone() {
+        use rcgen::PublicKeyData as _;
+        let (cert, key) = self_signed("127.0.0.1");
+        let api = https_echo(&cert, &key);
+        let get = |b: &BuiltIn, api: &str| call_with(b, api, "/status", None, Method::Get);
+
+        let pinned = build_of(api.clone(), cert.pem());
+        assert_eq!(get(&pinned, &api), Ok(serde_json::json!({})));
+        let sent = serde_json::json!({ "login": "ana_01" });
+        assert_eq!(call_with(&pinned, &api, "/api/login", None, Method::Post(sent.clone())), Ok(sent));
+
+        // Same address, same names, another key; then no certificate, so the web's authorities.
+        let (other, other_key) = self_signed("127.0.0.1");
+        assert_ne!(key.der_bytes(), other_key.der_bytes());
+        for refuses in [
+            build_of(api.clone(), other.pem()),
+            build_of(api.clone(), String::new()),
+            build_of("https://192.0.2.7:7791".into(), cert.pem()),
+        ] {
+            let e = get(&refuses, &api).unwrap_err();
+            assert_eq!((e.status, e.message.as_str()), (None, "certificat du serveur refusé"));
+        }
+        // The right certificate at an address it is not for.
+        let (elsewhere, its_key) = self_signed("192.0.2.7");
+        let api = https_echo(&elsewhere, &its_key);
+        let e = get(&build_of(api.clone(), elsewhere.pem()), &api).unwrap_err();
+        assert_eq!(e.message, "certificat du serveur refusé");
+    }
+
+    #[test]
+    fn a_certificate_of_the_online_build_is_pem_or_its_base64() {
+        // Base64 of "-----BEGIN CERTIFICATE-----\nAAEC\n-----END CERTIFICATE-----\n".
+        let pem = "-----BEGIN CERTIFICATE-----\nAAEC\n-----END CERTIFICATE-----\n";
+        let base64 = "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCkFBRUMKLS0tLS1FTkQgQ0VSVElGSUNBVEUtLS0tLQo=";
+        assert_eq!(certificate(pem).unwrap().der(), [0, 1, 2]);
+        assert_eq!(certificate(base64).unwrap().der(), [0, 1, 2]);
+        assert!(certificate("not one").is_none() && certificate("AAEC").is_none());
+        // One that cannot be read stops the call: it is not a build without a certificate.
+        let api = "https://192.0.2.7:7791";
+        let e = call_with(&build_of(api.into(), "not one".into()), api, "/status", None, Method::Get).unwrap_err();
+        assert_eq!(e.message, "certificat du serveur illisible dans cette version");
+    }
+
+    #[test]
+    fn the_online_builds_values_are_the_defaults_and_are_never_told() {
+        let api = "https://192.0.2.7:7791";
+        let build = build_of(api.into(), "not one".into());
+        let ours = Settings::read_with(&LmbDoc::new(), &build);
+        assert_eq!((ours.api.as_str(), ours.server.as_str(), ours.invite.as_str()), (api, "192.0.2.7:7791", "open-sesame"));
+        let said = format!("{ours:?}");
+        assert!(!said.contains("192.0.2.7") && !said.contains("sesame"), "{said}");
+        assert_eq!(BuiltIn::shown(api, build.api), "serveur de 7th");
+        assert_eq!(BuiltIn::shown("http://a:1", build.api), "http://a:1");
+
+        // Set by hand they win, and the build's invite does not go to another server.
+        let mut cfg = LmbConfig::default();
+        write(&mut cfg, &[("api", "https://play.example.net"), ("server", "play.example.net:7790")]);
+        let theirs = Settings::read_with(&cfg.document(), &build);
+        assert_eq!((theirs.api.as_str(), theirs.server.as_str()), ("https://play.example.net", "play.example.net:7790"));
+        assert_eq!(theirs.invite, "");
+        write(&mut cfg, &[("invite", "theirs")]);
+        assert_eq!(Settings::read_with(&cfg.document(), &build).invite, "theirs");
+        assert!(build.owns("HTTPS://192.0.2.7:7791/") && !build.owns("https://192.0.2.70:7791"));
+
+        // Plain HTTP to a server known by its certificate is refused, without its address.
+        let plain = build_of("http://192.0.2.7:7791".into(), "-----BEGIN CERTIFICATE-----\nAAEC\n-----END CERTIFICATE-----\n".into());
+        let e = call_with(&plain, "http://192.0.2.7:7791", "/status", None, Method::Get).unwrap_err();
+        assert_eq!(e.message, "requête impossible");
+    }
+
+    #[test]
+    fn an_online_refusal_says_what_to_do() {
+        let e = |status| ApiError { status: Some(status), message: "bad invite".into() };
+        assert_eq!(refused(e(403)), "Code d'invitation refusé.");
+        let ban = |message: &str| banned(&ApiError { status: Some(403), message: message.into() });
+        assert_eq!(ban("banned").unwrap(), "Tu es banni de ce serveur.");
+        assert!(ban("banned 2026-12-28 14:05").unwrap().contains("2026-12-28 14:05"));
+        assert_eq!(ban("bad invite"), None);
+        assert!(refused(e(429)).starts_with("Trop d'essais"));
+        assert_eq!(refused(e(500)), "bad invite");
+    }
+
+    /// `cargo test -p seventh-launcher --features online built_in_online_server -- --ignored`, with
+    /// the build's variables set: its real server answers, by its certificate and over UDP.
+    #[test]
+    #[ignore = "asks the server the build is made for"]
+    fn the_built_in_online_server_answers() {
+        assert!(given(BUILT_IN.cert).is_some(), "SEVENTH_ONLINE_CERT is not set");
+        assert!(status(BUILT_IN.api()).is_ok_and(|s| s.max > 0));
+        assert!(info(BUILT_IN.server()).is_ok_and(|i| i.max > 0));
+    }
+
     #[test]
     fn jobs_answer_once_each_through_the_channel() {
         let mut jobs = Jobs::default();
         jobs.spawn(|| Reply::Info(Err("a".into())));
-        jobs.spawn(|| Reply::Created(Ok(3)));
+        jobs.spawn(|| Reply::Ticket(Ok("b".into())));
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut got = 0;
         while got < 2 && Instant::now() < deadline {

@@ -4,7 +4,8 @@
 //! The title draws a control's prompt as an icon of one UI movie, picked by
 //! an icon number, and has icons for gamepad controls only. [`key_caps`]
 //! redraws that movie: each icon becomes the key that the keyboard's stand-in
-//! gamepad binds to the icon's control. [`playstation`] redraws the letters
+//! gamepad binds to the icon's control, or a mouse for the right stick when the
+//! mouse is that stick. [`playstation`] redraws the letters
 //! of the buttons as a PlayStation pad's symbols. [`hook`] hands the redrawn
 //! movie to the title. The movie is recognised by its structure, and nothing
 //! of it is kept here.
@@ -250,21 +251,25 @@ static BOUND_KEYS: OnceLock<Vec<(PadControl, Vec<u8>)>> = OnceLock::new();
 
 /// Has the prompts show `keys` (each control's keys, first choice first)
 /// instead of the stand-in pad's. Called before the hook is placed; `false`
-/// when keys were given already. A control that none of its keys can name
-/// (bound to the mouse wheel, or not at all: the right stick is the mouse)
-/// keeps its gamepad picture.
+/// when keys were given already. The right stick's directions show a mouse
+/// ([`mouse_picture`]): the mouse is that stick. Any other control that none
+/// of its keys can name (bound to the mouse wheel, or not at all) keeps its
+/// gamepad picture.
 pub fn use_bound_keys(keys: Vec<(PadControl, Vec<u8>)>) -> bool {
     BOUND_KEYS.set(keys).is_ok()
 }
 
-fn input_labels(controls: &[PadControl]) -> Option<Vec<&'static str>> {
-    labels_for(BOUND_KEYS.get().map(Vec::as_slice), controls)
+/// The keys bound to each control.
+type BoundKeys = [(PadControl, Vec<u8>)];
+
+fn bound_keys() -> Option<&'static BoundKeys> {
+    BOUND_KEYS.get().map(Vec::as_slice)
 }
 
-/// [`input_labels`] with the bound keys given: with them, a control shows
+/// The labels of `controls`: with the bound keys given, a control shows
 /// the first of its keys that has a label; without, the stand-in pad's key.
 fn labels_for(
-    bound: Option<&[(PadControl, Vec<u8>)]>,
+    bound: Option<&BoundKeys>,
     controls: &[PadControl],
 ) -> Option<Vec<&'static str>> {
     controls
@@ -302,6 +307,116 @@ fn cap() -> Contour {
             corner(low, low, near, low),
         ],
     }
+}
+
+/// The picture for `controls` when the mouse drives them: with bound keys
+/// given, the right stick's directions. The stand-in pad has keys for them.
+fn mouse_for(bound: Option<&BoundKeys>, controls: &[PadControl]) -> Option<Vec<Contour>> {
+    use PadControl as C;
+    const DIRECTIONS: [PadControl; 4] =
+        [C::RightStickUp, C::RightStickDown, C::RightStickLeft, C::RightStickRight];
+    (bound.is_some() && !controls.is_empty() && controls.iter().all(|c| DIRECTIONS.contains(c)))
+        .then(|| mouse_picture(DIRECTIONS.map(|direction| controls.contains(&direction))))
+}
+
+/// The mouse's outline in the middle of the cell: half its width and height,
+/// and how thick its line is.
+const MOUSE_HALF_WIDTH_TWIPS: i32 = 165;
+const MOUSE_HALF_HEIGHT_TWIPS: i32 = 235;
+const MOUSE_LINE_TWIPS: i32 = 62;
+/// An arrow beside it: how far its tip is from the cell's middle, its length
+/// and half its width.
+const ARROW_TIP_TWIPS: i32 = 470;
+const ARROW_LENGTH_TWIPS: i32 = 165;
+const ARROW_HALF_WIDTH_TWIPS: i32 = 145;
+
+/// The outline of a mouse with its wheel, and an arrow on each side to push it
+/// to: `up`, `down`, `left`, `right`.
+fn mouse_picture([up, down, left, right]: [bool; 4]) -> Vec<Contour> {
+    let middle = CELL_TWIPS / 2;
+    let (width, height) = (MOUSE_HALF_WIDTH_TWIPS, MOUSE_HALF_HEIGHT_TWIPS);
+    let inner = width - MOUSE_LINE_TWIPS;
+    let wheel_top = middle - height + 2 * MOUSE_LINE_TWIPS;
+    let mut contours = vec![
+        rounded(middle, middle, width, height, width),
+        // The other way round, as the hole of a letter.
+        reversed(&rounded(middle, middle, inner, height - MOUSE_LINE_TWIPS, inner)),
+        rounded(middle, wheel_top + 50, 28, 50, 28),
+    ];
+    // An arrow's three points for the right side, turned to each other one.
+    let arrow = |turn: fn(i32, i32) -> (i32, i32)| {
+        let at = |x, y| {
+            let (x, y) = turn(x, y);
+            Point { x: middle + x, y: middle + y }
+        };
+        let base = ARROW_TIP_TWIPS - ARROW_LENGTH_TWIPS;
+        let start = at(base, -ARROW_HALF_WIDTH_TWIPS);
+        Contour {
+            start,
+            edges: vec![
+                Edge::Line(at(ARROW_TIP_TWIPS, 0)),
+                Edge::Line(at(base, ARROW_HALF_WIDTH_TWIPS)),
+                Edge::Line(start),
+            ],
+        }
+    };
+    let turns: [(bool, fn(i32, i32) -> (i32, i32)); 4] = [
+        (up, |x, y| (y, -x)),
+        (down, |x, y| (-y, x)),
+        (left, |x, y| (-x, -y)),
+        (right, |x, y| (x, y)),
+    ];
+    contours.extend(turns.into_iter().filter(|(wanted, _)| *wanted).map(|(_, turn)| arrow(turn)));
+    contours
+}
+
+/// A rounded rectangle around `x`, `y`, clockwise.
+fn rounded(x: i32, y: i32, half_width: i32, half_height: i32, radius: i32) -> Contour {
+    let (left, right) = (x - half_width, x + half_width);
+    let (top, bottom) = (y - half_height, y + half_height);
+    let point = |x, y| Point { x, y };
+    // An eighth of a circle at a time: one quadratic curve for a quarter
+    // draws a visibly pointed corner at this radius. 1 - tan(22.5 degrees)
+    // and 1 - cos(45 degrees), in thousandths.
+    let (near, cut) = (radius * 586 / 1000, radius * 293 / 1000);
+    let start = point(left + radius, top);
+    let mut at = start;
+    let mut edges = Vec::new();
+    let mut corner = |corner: Point, (dx, dy): (i32, i32), (ex, ey): (i32, i32)| {
+        // From `corner - d * radius` to `corner + e * radius`.
+        let along = |by: i32| point(corner.x - dx * by, corner.y - dy * by);
+        let after = |by: i32| point(corner.x + ex * by, corner.y + ey * by);
+        // No side is left between two corners of a full half circle.
+        if along(radius) != at {
+            edges.push(Edge::Line(along(radius)));
+        }
+        at = after(radius);
+        edges.push(Edge::Curve {
+            control: along(near),
+            to: point(corner.x - dx * cut + ex * cut, corner.y - dy * cut + ey * cut),
+        });
+        edges.push(Edge::Curve { control: after(near), to: after(radius) });
+    };
+    corner(point(right, top), (1, 0), (0, 1));
+    corner(point(right, bottom), (0, 1), (-1, 0));
+    corner(point(left, bottom), (-1, 0), (0, -1));
+    corner(point(left, top), (0, -1), (1, 0));
+    Contour { start, edges }
+}
+
+/// `contour` drawn the other way round.
+fn reversed(contour: &Contour) -> Contour {
+    let mut from = contour.start;
+    let mut edges = Vec::new();
+    for edge in &contour.edges {
+        edges.push(match *edge {
+            Edge::Line(_) => Edge::Line(from),
+            Edge::Curve { control, .. } => Edge::Curve { control, to: from },
+        });
+        from = edge.points()[1];
+    }
+    edges.reverse();
+    Contour { start: from, edges }
 }
 
 /// The labels of `keys` placed in the cell, from `glyphs`: in one row, or
@@ -511,13 +626,22 @@ pub(crate) fn key_caps(
     movie: &[u8],
     glyph: &dyn Fn(char) -> Option<Glyph>,
 ) -> Result<Vec<u8>, Refusal> {
+    key_caps_of(movie, glyph, bound_keys())
+}
+
+/// [`key_caps`] with the bound keys given.
+fn key_caps_of(
+    movie: &[u8],
+    glyph: &dyn Fn(char) -> Option<Glyph>,
+    bound: Option<&BoundKeys>,
+) -> Result<Vec<u8>, Refusal> {
     let Icons { movie, icons } = read_icons(movie)?;
     // The font is asked for each character once.
     let mut asked = HashSet::new();
     let mut glyphs: HashMap<char, Glyph> = HashMap::new();
     for character in icons
         .iter()
-        .filter_map(|&(number, _)| input_labels(controls(number)?))
+        .filter_map(|&(number, _)| labels_for(bound, controls(number)?))
         .flatten()
         .flat_map(str::chars)
     {
@@ -529,16 +653,18 @@ pub(crate) fn key_caps(
     }
     let mut bodies: Vec<ShapeBody> = Vec::new();
     for (number, shapes) in &icons {
-        // The back shape becomes the cap, the next one the label, and any
-        // further ones nothing.
+        // The back shape becomes the cap, the next one the label or the
+        // mouse, and any further ones nothing.
         let [back, front, rest @ ..] = shapes.as_slice() else {
             continue;
         };
-        let Some(keys) = controls(*number).and_then(input_labels) else {
+        let Some(controls) = controls(*number) else {
             continue;
         };
-        let Some(label) = label(&keys, &glyphs).and_then(|label| gfx::shape(*front, BLACK, &label))
-        else {
+        let picture = labels_for(bound, controls)
+            .and_then(|keys| label(&keys, &glyphs))
+            .or_else(|| mouse_for(bound, controls));
+        let Some(label) = picture.and_then(|picture| gfx::shape(*front, BLACK, &picture)) else {
             continue;
         };
         // Fill style 0, as the title's own shapes have it: with the cap's
@@ -909,14 +1035,17 @@ mod tests {
         DEFINE_SHAPE_3, PLACE_OBJECT_3, SHOW_FRAME, icon_movie, known_icons, mask, parts, picture,
         place, tag,
     };
-    use super::{Glyph, ICONS, Refusal, controls, icon_number, input_labels, key_caps, key_label, label};
+    use super::{
+        CAP_MARGIN_TWIPS, CELL_TWIPS, Glyph, ICONS, Refusal, controls, icon_number, key_caps,
+        key_caps_of, key_label, label, labels_for, mouse_for, mouse_picture,
+    };
 
     #[test]
     fn look_prompts_match_the_stock_controls() {
         use PadControl as C;
         let move_right_stick = [C::RightStickUp, C::RightStickLeft];
-        assert_eq!(input_labels(&move_right_stick), Some(vec!["I", "J"]));
-        assert_eq!(input_labels(&[C::RightStick]), Some(vec!["H"]));
+        assert_eq!(labels_for(None, &move_right_stick), Some(vec!["I", "J"]));
+        assert_eq!(labels_for(None, &[C::RightStick]), Some(vec!["H"]));
     }
 
     /// A square half an em wide on the baseline, clockwise with y up.
@@ -1268,7 +1397,6 @@ mod tests {
 
     #[test]
     fn bound_keys_name_each_control_by_its_first_key_with_a_label() {
-        use super::labels_for;
         let bound = vec![
             (PadControl::A, vec![0x0E, 0x10, 0x0D]),
             (PadControl::RightTrigger, vec![0x01]),
@@ -1278,10 +1406,121 @@ mod tests {
         assert_eq!(labels_for(Some(&bound), &[PadControl::A]), Some(vec!["Shift"]));
         assert_eq!(labels_for(Some(&bound), &[PadControl::RightTrigger]), Some(vec!["LMB"]));
         assert_eq!(labels_for(Some(&bound), &[PadControl::X, PadControl::Y]), Some(vec!["Space", "5"]));
-        // Not bound (the right stick is the mouse): the gamepad picture stays.
+        // Not bound: no key names it (the right stick shows a mouse, `mouse_for`).
         assert_eq!(labels_for(Some(&bound), &[PadControl::RightStickUp]), None);
         // Without bindings, the stand-in pad's keys.
         assert_eq!(labels_for(None, &[PadControl::A]), Some(vec!["\u{21B5}"]));
+    }
+
+    /// Keys for every control but the right stick's directions, as the mouse
+    /// and keyboard bindings give them.
+    fn mouse_and_keyboard() -> Vec<(PadControl, Vec<u8>)> {
+        ICONS
+            .iter()
+            .flat_map(|(_, controls)| controls.iter())
+            .filter(|&&control| !RIGHT_STICK_ICONS.iter().any(|&n| controls(n).unwrap().contains(&control)))
+            .map(|&control| (control, vec![fallback_key(control)]))
+            .collect()
+    }
+
+    /// The icons of the right stick's directions; 25 is its click.
+    const RIGHT_STICK_ICONS: [u32; 9] = [21, 22, 23, 24, 26, 27, 28, 29, 59];
+
+    #[test]
+    fn right_stick_icons_show_a_mouse_where_the_mouse_is_the_stick() {
+        let original = icon_movie(&known_icons());
+        let bound = mouse_and_keyboard();
+        let front = |movie: &[u8], number: u32| -> Vec<u8> {
+            let id = u16::try_from(100 * number + 1).unwrap();
+            shape_bodies(movie).into_iter().find(|&(shape, _)| shape == id).unwrap().1.to_vec()
+        };
+
+        // With no glyph for any key, the mice are all that is drawn: no
+        // letter stands for the stick.
+        let mice = key_caps_of(&original, &|_| None, Some(&bound)).unwrap();
+        redrawn_only(&mice, |id| RIGHT_STICK_ICONS.contains(&u32::from(id / 100)));
+        for number in RIGHT_STICK_ICONS {
+            let body = front(&mice, number);
+            assert_eq!(fill(&body), BLACK_FILL, "{number}");
+            let drawn = mouse_for(Some(&bound), controls(number).unwrap()).unwrap();
+            assert_eq!(drawn.len(), 3 + controls(number).unwrap().len(), "{number}: an arrow a direction");
+        }
+
+        // With glyphs every icon is redrawn, the stick's click with its key.
+        let all = key_caps_of(&original, &square, Some(&bound)).unwrap();
+        redrawn_only(&all, |_| true);
+        assert_eq!(front(&all, 21), front(&mice, 21));
+        assert_eq!(labels_for(Some(&bound), controls(25).unwrap()), Some(vec!["H"]));
+        assert_eq!(mouse_for(Some(&bound), controls(25).unwrap()), None);
+        assert_eq!(mouse_for(Some(&bound), controls(17).unwrap()), None);
+
+        // The stand-in pad's keys drive the stick themselves: no mouse.
+        assert_eq!(mouse_for(None, controls(26).unwrap()), None);
+    }
+
+    #[test]
+    fn pad_looks_never_show_a_mouse() {
+        use super::Style;
+        use super::playstation::tests::title_like;
+
+        let own = title_like();
+        let before = super::read_icons(&own).unwrap();
+        for style in [Style::PlayStation, Style::Steam] {
+            let redrawn = style.redraw(&own, &square).unwrap();
+            let bodies = |movie: &[u8], shape: u16| -> Vec<Vec<u8>> {
+                shape_bodies(movie)
+                    .into_iter()
+                    .filter(|&(id, _)| id == shape)
+                    .map(|(_, body)| body.to_vec())
+                    .collect()
+            };
+            for (number, shapes) in &before.icons {
+                if RIGHT_STICK_ICONS.contains(number) {
+                    for &shape in shapes {
+                        assert_eq!(bodies(&redrawn, shape), bodies(&own, shape), "{style:?} {number}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Twice the area a contour encloses, positive when it is clockwise on
+    /// screen.
+    fn turned_area(contour: &Contour) -> i64 {
+        let points: Vec<Point> = contour.points().collect();
+        points
+            .windows(2)
+            .map(|p| i64::from(p[0].x) * i64::from(p[1].y) - i64::from(p[1].x) * i64::from(p[0].y))
+            .sum()
+    }
+
+    #[test]
+    fn the_mouse_is_an_outline_with_its_arrows_on_the_cap() {
+        let middle = CELL_TWIPS / 2;
+        let picture = mouse_picture([true, true, true, true]);
+        assert!(larp_formats::gfx::shape(1, super::BLACK, &picture).is_some(), "every contour is closed");
+        for (index, contour) in picture.iter().enumerate() {
+            // The second contour is the hole, drawn as a letter's.
+            assert_eq!(turned_area(contour) > 0, index != 1, "{index}");
+            for Point { x, y } in contour.points() {
+                let on_cap = 2 * CAP_MARGIN_TWIPS..CELL_TWIPS - 2 * CAP_MARGIN_TWIPS;
+                assert!(on_cap.contains(&x) && on_cap.contains(&y), "{index}: {x} {y}");
+            }
+        }
+        // Each arrow's tip points its own way, clear of the mouse.
+        let edge = |contour: &Contour| contour.edges[0].points()[1];
+        for (wanted, (dx, dy)) in [(0, -1), (0, 1), (-1, 0), (1, 0)].into_iter().enumerate() {
+            let mut directions = [false; 4];
+            directions[wanted] = true;
+            let one = mouse_picture(directions);
+            assert_eq!(one.len(), 4);
+            let tip = edge(&one[3]);
+            assert_eq!(((tip.x - middle).signum(), (tip.y - middle).signum()), (dx, dy));
+            for point in one[3].points() {
+                let out = (point.x - middle) * dx + (point.y - middle) * dy;
+                assert!(out > if dx == 0 { 235 } else { 165 }, "{wanted}: {out}");
+            }
+        }
     }
 
     fn line(x: i32, y: i32) -> Edge {

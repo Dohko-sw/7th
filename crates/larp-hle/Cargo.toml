@@ -24,7 +24,8 @@ zlib-rs.workspace = true
 blake3.workspace = true
 tracing.workspace = true
 larp-tracy.workspace = true
-# File dialog (`settings/share.rs`) and DualSense audio/haptics (`gameinput/haptics.rs`).
+# DualSense audio/haptics (`gameinput/haptics.rs`). `Win32_UI_Shell` and `Win32_UI_Shell_Common` have no user left; they stay
+# because another set of features changes the symbol names the release profiles are keyed on.
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Media_Audio",

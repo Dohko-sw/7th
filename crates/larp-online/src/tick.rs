@@ -1,4 +1,26 @@
-//! The state machine run on the game's script threads, one step per frame:
+//! The state machine run on the game's script threads, one step per frame.
+//!
+//! **The world** (whatever the server says: the story must not play because a server is down):
+//!
+//! - The world is up once the player ped exists, no loading screen shows and the screen is faded
+//!   in, for 3 s without a break. Nothing is touched before: the prologue is what brings a new
+//!   game's world up (ended earlier, the title loads forever, seen 2026-12-26).
+//! - **Hand-over**, one frame: the story's scripts are *told to end* and clean up after
+//!   themselves (`_REQUEST_THREAD_EXIT`, once each; `TERMINATE_THREAD` left the player in the
+//!   prologue's animation and its helpers running); the gate closes, so none starts again
+//!   ([`crate::gate`]); the player is given back once (the game unpaused, script cameras off,
+//!   tasks cleared, position unfrozen). As VI:MP does it (`client/freeroam.h`).
+//! - From then on until the next loading screen: scripts that should not run are told to end when
+//!   seen (in an empty world, `LARP_ONLINE_SCRIPTS=only`, also the prologue's helpers, 3 s after
+//!   they are first seen: they mostly leave alone); the game's pause is held off, with a watchdog
+//!   on its clock; the map is kept open and free of the story; the police stays away until
+//!   freeroam. The player
+//!   is not released or moved again: doing it at every restart of the prologue is what made the
+//!   character "reset all the time".
+//! - A loading screen opens the gate and starts all this over. If the story ran in that loading,
+//!   the player goes back to where they were.
+//!
+//! **The connection**:
 //!
 //! ```text
 //! Connecting -> WaitWorld -> Arrive -> Freeroam
@@ -7,55 +29,62 @@
 //!      +------- (not welcomed any more) --+
 //! ```
 //!
-//! - **WaitWorld**: the world is up (the player ped exists, no loading screen, the screen faded
-//!   in, the collision loaded around the ped) for 3 s; or at once, the frame a story script is
-//!   ended, as VI:MP does (its teleport is in the same frame as the end of the prologue).
 //! - **Arrive**: the spawn the server sent: up to 8 tries 1.5 s apart, `SET_ENTITY_COORDS_NO_OFFSET`
-//!   and `START_PLAYER_TELEPORT` turn about, done when within 3 m.
-//! - **Freeroam**: every second the police kept away; every 50 ms the own pose sent; every frame
-//!   the remote peds ([`crate::remotes`]).
-//! - **Story cut** (every phase but Connecting, every frame the world is up): the kill list (the
-//!   story's scripts, [`crate::config::STORY_SCRIPTS`], and `LARP_ONLINE_KILL`) is looked for and
-//!   ended, so the prologue of a new game never gets a frame in the world, as VI:MP does it
-//!   ("first 0 ms after the world was up"). Never during the loading screen or before the fade
-//!   in: the prologue is what brings the world up, and ending it there leaves the title loading
-//!   forever (seen 2026-12-26). The frame a script is ended, the player is given back: the game
-//!   unpaused, script cameras off, tasks cleared, position unfrozen (VI:MP's `release`: a story
-//!   script that froze the player leaves a ped that animates in place, seen 2026-12-26), and the
-//!   arrival starts. The same release once more at arrival.
-//! - **Empty world** (`LARP_ONLINE_SCRIPTS=only`): every game script but the tick's own thread
-//!   and the keep list ([`crate::config::WORLD_SCRIPTS`], `LARP_ONLINE_KEEP`) is ended, every
-//!   frame the world is up: a new game's prologue leaves helper scripts behind that keep acting
-//!   on the player (seen 2026-12-26: `E6902700`, `EA3310E8`), and VI:MP's world runs with the
-//!   main thread and the ambient script alone.
-//! - **Under the pause menu**: the owner thread is set not to pause with the game
-//!   (`SET_THIS_SCRIPT_CAN_BE_PAUSED(false)`, once per elected thread), VI:MP's
-//!   `pause_keep_running`.
-//! - **Pause watchdog** (while the world is up): the game timer standing still for 300 ms of wall
-//!   time means the game paused itself (a story script does that while it sets up; ended, it
-//!   never unpauses: a black frame of 2 draws, seen 2026-12-26): `SET_GAME_PAUSED(false)`.
+//!   and `START_PLAYER_TELEPORT` turn about, done when within 3 m (on the ground plan: the height
+//!   is the ground's).
+//! - **Menu**: with an account, before all that and whenever no character is in the world: the
+//!   character menu ([`crate::menu`]) over its stage ([`crate::stage`]), also while the server
+//!   does not answer. The chosen character's SPAWN comes with the server's yes.
+//! - **Freeroam**: every 50 ms the own pose sent; every frame the remote peds ([`crate::remotes`])
+//!   and the player's own body ([`crate::body`]), and what the player did ([`crate::deeds`]).
 //!
-//! Which script thread runs the step: of all the threads calling `PLAYER_PED_ID`, the one that
-//! called most often over 60 frames is the owner ([`Election`], as `bench_route` does it); when it
-//! falls silent for 90 frames another is elected. One step per frame, whoever calls first.
+//! Which script thread runs the step: the game mode's main script as soon as it calls (it never
+//! ends), else the thread that called most often over 60 frames ([`Election`]), a story script
+//! only when nobody else calls; when the owner falls silent for 90 frames, or was told to end,
+//! another is elected. One step per frame.
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
-use seventh_proto::{Pose, tdiff};
+use seventh_proto::roster::Ask;
+use seventh_proto::{Look, Pose, tdiff};
 
+use crate::body::Body;
+use crate::config::MAIN_SCRIPT;
+use crate::deeds::Deeds;
+use crate::shops::Shops;
+use crate::gate::Rule;
+use crate::keep::Saver;
+use crate::menu::{Feed, Known, Wish};
 use crate::natives::{Entity, Game, pose_flags};
 use crate::net::{Outgoing, Shared};
 use crate::remotes::{RemoteInfo, RemotePeds, STALE_MS};
+use crate::stage::Stage;
+use crate::wallet::Purse;
 use crate::Config;
 
-/// Seconds the world must be ready before arrival.
+/// The world must be up this long without a break before the story is ended.
 pub const WORLD_SETTLE_MS: u64 = 3_000;
+/// A script of the prologue's that is not the story's own is left this long to leave alone.
+pub const HELPER_LEAVES_MS: u64 = 3_000;
+/// The scripts running are listed this often after the hand-over.
+const SCAN_EVERY_MS: u64 = 100;
+/// A script still running this long after it was told to end is worth a line in the log.
+const STUBBORN_MS: u64 = 10_000;
+/// The world not up, or the screen black, this long: said in the log.
+const NOT_UP_MS: u64 = 60_000;
+const BLACK_MS: u64 = 10_000;
 /// Waiting this long for a SPAWN after the world is ready: freeroam where we are.
 pub const SPAWN_WAIT_MS: u64 = 10_000;
 pub const ARRIVE_TRIES: u8 = 8;
 pub const ARRIVE_RETRY_MS: u64 = 1_500;
 pub const ARRIVE_WITHIN_M: f32 = 3.0;
+/// The spawn's height may be off the ground's by this much.
+pub const ARRIVE_HEIGHT_M: f32 = 30.0;
+/// The server says where players come in within this long; the menu's stage waits for it.
+const PLACE_WAIT_MS: u64 = 3_000;
+/// The way into the world is covered until the character is there, at most this long.
+const COVER_MS: u64 = 20_000;
 pub const POSE_EVERY_MS: u64 = 50;
 pub const SECOND_MS: u64 = 1_000;
 /// The game timer standing still this long while the world is up: the game is paused, unpause it.
@@ -64,29 +93,98 @@ pub const PAUSE_STALL_MS: u64 = 300;
 pub const PLAYBACK_DELAY_MS: u32 = 120;
 const ELECTION_WINDOW_FRAMES: u32 = 60;
 const ELECTION_SILENCE_FRAMES: u32 = 90;
+/// After an owner was told to end: the others are already calling, no need to count for long.
+const ELECTION_SHORT_FRAMES: u32 = 5;
+/// While another thread owns the tick, the main script is looked for once in so many frames.
+const MAIN_LOOK_FRAMES: u32 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Phase {
     Connecting,
-    WaitWorld { ready_since: Option<u64> },
-    Arrive { target: [f32; 4], tries: u8, next: u64 },
+    WaitWorld,
+    Menu,
+    Arrive(Trip),
     Freeroam,
 }
 
-/// Which script thread owns the tick (`bench_route`'s algorithm).
+/// The player on the way to a place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Trip {
+    target: [f32; 4],
+    pub tries: u8,
+    next: u64,
+}
+
+impl Trip {
+    pub fn to(target: [f32; 4], now: u64) -> Trip {
+        Trip { target, tries: 0, next: now }
+    }
+
+    /// One try when it is due. Over within 3 m (`Some(true)`) or after 8 tries.
+    pub fn step(&mut self, g: &mut impl Game, ped: Entity, now: u64) -> Option<bool> {
+        if now < self.next {
+            return None;
+        }
+        let target = self.target;
+        let dist = g.coords(ped).map(|p| {
+            let flat = (p[0] - target[0]).hypot(p[1] - target[1]);
+            if (p[2] - target[2]).abs() <= ARRIVE_HEIGHT_M { flat } else { flat.max((p[2] - target[2]).abs()) }
+        });
+        if self.tries > 0 && dist.is_some_and(|d| d <= ARRIVE_WITHIN_M) {
+            tracing::info!("online: arrived after {} tr{}", self.tries, if self.tries == 1 { "y" } else { "ies" });
+            return Some(true);
+        }
+        if self.tries >= ARRIVE_TRIES {
+            let far = dist.unwrap_or(f32::NAN);
+            tracing::warn!("online: still {far:.0} m away after {} tries: staying here", self.tries);
+            return Some(false);
+        }
+        let pos = [target[0], target[1], target[2]];
+        if self.tries % 2 == 0 {
+            g.set_coords_no_offset(ped, pos);
+            g.set_heading(ped, target[3]);
+        } else {
+            g.player_teleport(pos, target[3]);
+        }
+        (self.tries, self.next) = (self.tries + 1, now + ARRIVE_RETRY_MS);
+        None
+    }
+}
+
+/// What a script thread is to the election.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    /// Told to end: never.
+    Leaving,
+    /// The story's: only when nobody else calls.
+    Story,
+    Other,
+    /// The game mode's main script: at once.
+    Main,
+}
+
+/// Which script thread owns the tick.
 #[derive(Debug, Default)]
 pub struct Election {
     started: Option<u32>,
-    owner: Option<(u32, u32)>,
-    seen: BTreeMap<u32, (u32, u32)>,
+    owner: Option<(u32, u32, Kind)>,
+    seen: BTreeMap<u32, (Kind, u32, u32)>,
+    short: bool,
 }
 
 impl Election {
     /// Whether the call from `script` at `frame` runs the step.
-    pub fn accepts(&mut self, frame: u32, script: u32) -> bool {
-        if let Some((id, last_seen)) = self.owner {
+    pub fn accepts(&mut self, frame: u32, script: u32, kind: Kind) -> bool {
+        if kind == Kind::Leaving {
+            return false;
+        }
+        if kind == Kind::Main {
+            self.own(frame, script, kind);
+            return true;
+        }
+        if let Some((id, last_seen, _)) = self.owner {
             if id == script {
-                self.owner = Some((id, frame));
+                self.owner = Some((id, frame, kind));
                 return true;
             }
             if frame.wrapping_sub(last_seen) < ELECTION_SILENCE_FRAMES {
@@ -95,25 +193,46 @@ impl Election {
             self.owner = None;
         }
         let start = *self.started.get_or_insert(frame);
-        let seen = self.seen.entry(script).or_default();
-        if seen.0 == 0 || seen.1 != frame {
-            seen.0 += 1;
-            seen.1 = frame;
+        let seen = self.seen.entry(script).or_insert((kind, 0, 0));
+        if seen.1 == 0 || seen.2 != frame {
+            seen.1 += 1;
+            seen.2 = frame;
         }
-        if frame.wrapping_sub(start) < ELECTION_WINDOW_FRAMES {
+        let window = if self.short { ELECTION_SHORT_FRAMES } else { ELECTION_WINDOW_FRAMES };
+        if frame.wrapping_sub(start) < window {
             return false;
         }
-        let Some((&best, _)) = self.seen.iter().max_by_key(|(id, (count, _))| (*count, Reverse(**id))) else {
+        let Some((&best, &(kind, ..))) = self.seen.iter().max_by_key(|(id, (kind, count, _))| (*kind, *count, Reverse(**id)))
+        else {
             return false;
         };
-        self.owner = Some((best, frame));
+        self.own(frame, best, kind);
+        best == script
+    }
+
+    fn own(&mut self, frame: u32, script: u32, kind: Kind) {
+        self.owner = Some((script, frame, kind));
         self.seen.clear();
         self.started = None;
-        best == script
+        self.short = false;
+    }
+
+    /// `script` was told to end: if it owns the tick, the next one is found quickly.
+    pub fn leaves(&mut self, script: u32) {
+        self.seen.remove(&script);
+        if self.owner.is_some_and(|o| o.0 == script) {
+            self.owner = None;
+            self.started = None;
+            self.short = true;
+        }
     }
 
     pub fn owner(&self) -> Option<u32> {
         self.owner.map(|o| o.0)
+    }
+
+    fn owner_is_main(&self) -> bool {
+        self.owner.is_some_and(|o| o.2 == Kind::Main)
     }
 }
 
@@ -122,34 +241,75 @@ pub struct Stats {
     pub steps: u64,
     pub poses_sent: u64,
     pub arrivals: u32,
+    /// Scripts told to end.
     pub scripts_ended: u32,
+    /// Times the player was given back.
+    pub releases: u32,
     pub unpauses: u32,
+}
+
+/// A script told to end.
+#[derive(Clone, Copy, Debug)]
+struct Asked {
+    hash: u32,
+    at: u64,
+    said: bool,
 }
 
 pub struct Machine {
     pub phase: Phase,
     election: Election,
     last_frame: Option<u32>,
-    /// The SPAWN count acted on.
-    spawn_seen: u32,
-    world_ready_at: Option<u64>,
-    last_pose_at: u64,
-    prev_pos: Option<([f32; 3], u64)>,
-    last_second: u64,
-    scripts_logged: bool,
-    kill: Vec<u32>,
-    only_kept: bool,
-    keep: Vec<u32>,
-    /// The thread set not to pause with the game.
-    unpausable: Option<u32>,
-    /// How many times each hash of the kill list was ended, for the arrival report.
-    ended: BTreeMap<u32, u32>,
+    /// Each thread's script, looked up once.
+    hashes: BTreeMap<u32, u32>,
+    rule: Rule,
+
+    // The world.
+    ped_since: Option<u64>,
+    up_since: Option<u64>,
+    said_not_up: bool,
+    /// When this world was taken over from the story.
+    handed_at: Option<u64>,
+    asked: BTreeMap<u32, Asked>,
+    /// Scripts that should not be there but may leave alone: when first seen.
+    helpers: BTreeMap<u32, u64>,
+    next_scan: u64,
+    black_since: Option<u64>,
     /// The game timer last read and when (wall ms) it last changed.
     timer_seen: Option<(u32, u64)>,
-    /// A story script was ended: the world is ours, no need to let it settle before arriving.
-    released: bool,
+    last_second: u64,
+    /// The thread set not to pause with the game.
+    unpausable: Option<u32>,
+    /// Where the player last was in freeroam: where they go back to if a loading replays the story.
+    home: Option<[f32; 4]>,
+    go_home: bool,
+
+    // The connection.
+    /// The SPAWN count acted on.
+    spawn_seen: u32,
+    scripts_logged: bool,
+    last_pose_at: u64,
+    /// Whether the server was told the player is dead: it lets the game bring them back elsewhere.
+    said_dead: bool,
+    prev_pos: Option<([f32; 3], u64)>,
     peds_enabled: bool,
+    fallback_known: bool,
     pub peds: RemotePeds,
+    body: Body,
+    manner: crate::manner::Keeper,
+    /// The walks and moods the panel lists.
+    lister: crate::manner::Lister,
+    /// What the player changed on the character, on its way to the server.
+    saver: Saver,
+    purse: Purse,
+    deeds: Deeds,
+    shops: Shops,
+    stage: Stage,
+    wish: Wish,
+    booth: crate::photo::Booth,
+    menu_since: u64,
+    /// Chosen, and on the way in since then.
+    entering: Option<u64>,
     pub stats: Stats,
     /// Our own last position, for the overlay (distance, players in range).
     pub my_pos: Option<[f32; 3]>,
@@ -161,38 +321,71 @@ impl Machine {
             phase: Phase::Connecting,
             election: Election::default(),
             last_frame: None,
-            spawn_seen: 0,
-            world_ready_at: None,
-            last_pose_at: 0,
-            prev_pos: None,
-            last_second: 0,
-            scripts_logged: false,
-            kill: cfg.kill.clone(),
-            only_kept: cfg.only_kept,
-            keep: cfg.keep.clone(),
-            unpausable: None,
-            ended: BTreeMap::new(),
+            hashes: BTreeMap::new(),
+            rule: Rule::of(cfg),
+            ped_since: None,
+            up_since: None,
+            said_not_up: false,
+            handed_at: None,
+            asked: BTreeMap::new(),
+            helpers: BTreeMap::new(),
+            next_scan: 0,
+            black_since: None,
             timer_seen: None,
-            released: false,
+            last_second: 0,
+            unpausable: None,
+            home: None,
+            go_home: false,
+            spawn_seen: 0,
+            scripts_logged: false,
+            last_pose_at: 0,
+            said_dead: false,
+            prev_pos: None,
             peds_enabled: cfg.peds,
+            fallback_known: false,
             peds: RemotePeds::new(cfg.model),
+            body: Body::new(if cfg.model == 0 { Look::default() } else { Look::plain(cfg.model) }),
+            manner: Default::default(),
+            lister: Default::default(),
+            saver: Saver::default(),
+            purse: Purse::default(),
+            deeds: Deeds::default(),
+            shops: Shops::default(),
+            stage: Stage::default(),
+            wish: Wish::default(),
+            booth: crate::photo::Booth::new(cfg.photos.clone()),
+            menu_since: 0,
+            entering: None,
             stats: Stats::default(),
             my_pos: None,
         }
+    }
+
+    /// Whether the player has the world: the story is over and the map key is ours.
+    pub fn in_world(&self) -> bool {
+        self.handed_at.is_some()
     }
 
     pub fn owner_thread(&self) -> Option<u32> {
         self.election.owner()
     }
 
-    /// One call of `PLAYER_PED_ID`: a step if this is the frame's first call from the owner thread.
+    /// One call from a script thread: a step if this is the frame's first call from the owner.
     pub fn step(&mut self, g: &mut impl Game, now: u64, net: &Shared, out: &mut Vec<Outgoing>) {
         let Some(frame) = g.frame_count() else { return };
-        if self.last_frame == Some(frame) {
+        let stepped = self.last_frame == Some(frame);
+        if stepped && (self.election.owner_is_main() || frame % MAIN_LOOK_FRAMES != 0) {
             return;
         }
         let Some(thread) = g.this_thread() else { return };
-        if !self.election.accepts(frame, thread) {
+        let kind = self.kind(g, thread);
+        if stepped {
+            if kind == Kind::Main {
+                self.election.accepts(frame, thread, kind);
+            }
+            return;
+        }
+        if !self.election.accepts(frame, thread, kind) {
             return;
         }
         self.last_frame = Some(frame);
@@ -200,100 +393,131 @@ impl Machine {
         if self.unpausable != Some(thread) {
             self.unpausable = Some(thread);
             g.keep_this_script_running();
-            tracing::info!("online: tick on script thread {thread}: set not to pause with the game");
+            let hash = self.hashes.get(&thread).copied().unwrap_or(0);
+            tracing::info!("online: tick on script {hash:08x} (thread {thread}), set not to pause with the game");
         }
         self.run(g, now, net, out);
     }
 
+    fn kind(&mut self, g: &mut impl Game, thread: u32) -> Kind {
+        if self.asked.contains_key(&thread) {
+            return Kind::Leaving;
+        }
+        let hash = match self.hashes.get(&thread) {
+            Some(&h) => h,
+            None => {
+                let h = g.hash_of_thread(thread);
+                if h != 0 {
+                    self.hashes.insert(thread, h);
+                }
+                h
+            }
+        };
+        if hash == MAIN_SCRIPT {
+            Kind::Main
+        } else if self.rule.is_story(hash) {
+            Kind::Story
+        } else {
+            Kind::Other
+        }
+    }
+
     fn run(&mut self, g: &mut impl Game, now: u64, net: &Shared, out: &mut Vec<Outgoing>) {
+        let ped = g.player_ped().filter(|&p| g.entity_exists(p));
+        let loading = g.loading_screen();
+        if loading {
+            self.world_gone(g);
+        }
+        self.world(g, now, ped, loading);
+        self.peds.sweep(g);
+        g.upkeep(now);
+        if net.state.is_welcomed()
+            && let Some((number, ask)) = self.saver.step(now, net.saved.as_ref())
+        {
+            out.push(Outgoing::Ask { number, ask });
+        }
+
+        if net.choosing() {
+            if let (Some(_), Some(ped)) = (self.handed_at, ped) {
+                self.choose(g, now, ped, net, out);
+            }
+            return;
+        }
+        if self.phase == Phase::Menu {
+            self.chosen(g, now);
+        }
+        if let Some(c) = &net.playing {
+            self.body.become_(self.saver.look_of(c.id).unwrap_or(c.look));
+        }
+        if let Some(since) = self.entering {
+            let there = self.phase == Phase::Freeroam && self.body.settled();
+            let over = there || now.saturating_sub(since) >= COVER_MS;
+            g.menu((!over).then_some(Feed::Entering));
+            if over {
+                self.entering = None;
+            }
+        }
+
         if !net.state.is_welcomed() {
             if self.phase != Phase::Connecting {
                 tracing::info!("online: not connected: waiting for the server");
                 self.peds.clear(g);
                 self.phase = Phase::Connecting;
-                self.released = false;
+                // The next session starts from a living player.
+                self.said_dead = false;
             }
             return;
         }
         if self.phase == Phase::Connecting {
-            self.phase = Phase::WaitWorld { ready_since: None };
-            self.world_ready_at = None;
+            self.phase = Phase::WaitWorld;
         }
-        let loading = g.loading_screen();
-        if loading && !matches!(self.phase, Phase::WaitWorld { .. } | Phase::Connecting) {
-            tracing::info!("online: loading screen: waiting for the world again");
-            self.peds.clear(g);
-            self.phase = Phase::WaitWorld { ready_since: None };
-            self.released = false;
-            self.world_ready_at = None;
-        }
-        let ped = g.player_ped().filter(|&p| g.entity_exists(p));
-        let world_up = match ped {
-            Some(p) => !loading && !g.screen_faded_out() && g.screen_faded_in() && g.collision_loaded_around(p),
-            None => false,
-        };
-        if world_up {
-            self.watch_pause(g, now);
-            if self.cut_story(g) > 0
-                && let Some(p) = ped
-            {
-                Self::release(g, p);
-                self.released = true;
+        let (Some(handed_at), Some(ped)) = (self.handed_at, ped) else { return };
+        if self.phase == Phase::WaitWorld {
+            match net.spawn {
+                Some((target, seq)) if seq != self.spawn_seen => {
+                    self.spawn_seen = seq;
+                    self.go_home = false;
+                    tracing::info!("online: world ready: going to the spawn");
+                    self.phase = Phase::Arrive(Trip::to(target, now));
+                }
+                _ if self.go_home && self.home.is_some() => {
+                    self.go_home = false;
+                    tracing::info!("online: the story ran again in a loading: going back to where the player was");
+                    self.phase = Phase::Arrive(Trip::to(self.home.unwrap_or_default(), now));
+                }
+                Some(_) => self.enter_freeroam(g, ped),
+                None if now.saturating_sub(handed_at) >= SPAWN_WAIT_MS => {
+                    tracing::warn!("online: no spawn from the server after {} s: freeroam here", SPAWN_WAIT_MS / 1000);
+                    self.enter_freeroam(g, ped);
+                }
+                None => {}
             }
-        } else {
-            self.timer_seen = None;
+        } else if self.phase == Phase::Freeroam
+            && let Some((target, seq)) = net.spawn
+            && seq != self.spawn_seen
+        {
+            self.spawn_seen = seq;
+            tracing::info!("online: a new spawn from the server: going there");
+            self.phase = Phase::Arrive(Trip::to(target, now));
         }
         match self.phase {
-            Phase::Connecting => {}
-            Phase::WaitWorld { ready_since } => {
-                if !world_up {
-                    self.phase = Phase::WaitWorld { ready_since: None };
-                    return;
-                }
-                let since = ready_since.unwrap_or(now);
-                self.phase = Phase::WaitWorld { ready_since: Some(since) };
-                if !self.released && now.saturating_sub(since) < WORLD_SETTLE_MS {
-                    return;
-                }
-                let ready_at = *self.world_ready_at.get_or_insert(now);
-                match net.spawn {
-                    Some((target, seq)) if seq != self.spawn_seen => {
-                        self.spawn_seen = seq;
-                        tracing::info!("online: world ready: going to the spawn");
-                        self.phase = Phase::Arrive { target, tries: 0, next: now };
-                        if let Some(ped) = ped {
-                            self.arrive(g, ped, now);
-                        }
-                    }
-                    Some(_) => self.enter_freeroam(g, now, ped),
-                    None if now.saturating_sub(ready_at) >= SPAWN_WAIT_MS => {
-                        tracing::warn!("online: no spawn from the server after {} s: freeroam here", SPAWN_WAIT_MS / 1000);
-                        self.enter_freeroam(g, now, ped);
-                    }
-                    None => {}
-                }
-            }
-            Phase::Arrive { .. } => {
-                if let Some(ped) = ped {
-                    self.arrive(g, ped, now);
+            Phase::Connecting | Phase::WaitWorld | Phase::Menu => {}
+            Phase::Arrive(mut trip) => {
+                let over = trip.step(g, ped, now);
+                self.phase = Phase::Arrive(trip);
+                if let Some(there) = over {
+                    self.stats.arrivals += there as u32;
+                    self.enter_freeroam(g, ped);
                 }
             }
             Phase::Freeroam => {
-                if let Some((target, seq)) = net.spawn
-                    && seq != self.spawn_seen
-                {
-                    self.spawn_seen = seq;
-                    tracing::info!("online: a new spawn from the server: going there");
-                    self.phase = Phase::Arrive { target, tries: 0, next: now };
-                    if let Some(ped) = ped {
-                        self.arrive(g, ped, now);
-                    }
-                    return;
-                }
-                let Some(ped) = ped else { return };
-                if now.saturating_sub(self.last_second) >= SECOND_MS {
-                    self.last_second = now;
-                    self.every_second(g, ped);
+                g.no_phone();
+                let dead = g.is_dead(ped);
+                if dead != self.said_dead {
+                    self.said_dead = dead;
+                    let data = seventh_proto::health(if dead { 0 } else { -1 }, dead);
+                    out.push(Outgoing::Node { node: seventh_proto::NODE_HEALTH, data });
+                    tracing::info!("online: the player {}", if dead { "died" } else { "is alive again" });
                 }
                 if now.saturating_sub(self.last_pose_at) >= POSE_EVERY_MS {
                     self.last_pose_at = now;
@@ -303,113 +527,261 @@ impl Machine {
                     }
                 }
                 if self.peds_enabled {
+                    if !self.fallback_known
+                        && let Some(model) = g.model_of(ped)
+                    {
+                        // The model of our own body is loaded and surely a ped's.
+                        self.fallback_known = true;
+                        self.peds.set_fallback(model);
+                    }
                     let infos = remote_infos(net, now);
                     self.peds.update(g, now, &infos);
                 }
+                self.body.step(g, now, ped);
+                if let (Some(look), Some(c)) = (self.body.take_new_look(), &net.playing) {
+                    tracing::info!("online: the player changed their look: sent to the server");
+                    self.saver.keep(c.id, look);
+                }
+                if let Some(c) = net.playing.as_ref().filter(|_| self.body.settled()) {
+                    self.manner.own(g, now, ped, c.manner);
+                    if let Some((walks, moods)) = self.lister.step(g, now, ped) {
+                        crate::hub::set_manners(walks, moods);
+                    }
+                    let has = self.saver.money_of(c.id).unwrap_or((c.money, net.dues_in));
+                    if let Some(money) = self.purse.step(g, now, c.id, ped, has, &net.dues) {
+                        self.saver.keep_money(c.id, money);
+                    }
+                    out.extend(self.deeds.step(g, now, ped).into_iter().map(Outgoing::Deed));
+                } else {
+                    // Another body may come under the same handle.
+                    (self.manner, self.lister) = Default::default();
+                }
+                let ours = net.playing.is_some() && self.body.settled();
+                out.extend(self.shops.step(g, now, ped, &mut self.body, ours, &net.teller).into_iter().map(Outgoing::Call));
             }
         }
     }
 
-    /// One try of the arrival when it is due: done within 3 m, given up after 8 tries.
-    fn arrive(&mut self, g: &mut impl Game, ped: Entity, now: u64) {
-        let Phase::Arrive { target, tries, next } = self.phase else { return };
-        if now < next {
-            return;
+    /// One frame of the character menu.
+    fn choose(&mut self, g: &mut impl Game, now: u64, ped: Entity, net: &Shared, out: &mut Vec<Outgoing>) {
+        if self.phase != Phase::Menu {
+            tracing::info!("online: the character menu");
+            self.peds.clear(g);
+            self.phase = Phase::Menu;
+            self.menu_since = now;
+            self.entering = None;
+            self.wish = Wish::default();
+            // The character that comes in next is alive.
+            self.said_dead = false;
         }
-        let dist = g.coords(ped).map(|p| {
-            let d = [p[0] - target[0], p[1] - target[1], p[2] - target[2]];
-            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
-        });
-        if tries > 0 && dist.is_some_and(|d| d <= ARRIVE_WITHIN_M) {
-            tracing::info!("online: arrived at the spawn after {tries} tr{}", if tries == 1 { "y" } else { "ies" });
-            self.stats.arrivals += 1;
-            self.enter_freeroam(g, now, Some(ped));
-            return;
-        }
-        if tries >= ARRIVE_TRIES {
-            tracing::warn!(
-                "online: still {:.0} m from the spawn after {tries} tries: freeroam here",
-                dist.unwrap_or(f32::NAN)
-            );
-            self.enter_freeroam(g, now, Some(ped));
-            return;
-        }
-        let pos = [target[0], target[1], target[2]];
-        if tries % 2 == 0 {
-            g.set_coords_no_offset(ped, pos);
-            g.set_heading(ped, target[3]);
+        let seen = if self.stage.is_open() || net.place.is_some() || now.saturating_sub(self.menu_since) >= PLACE_WAIT_MS {
+            self.stage.step(g, now, ped, net.place, self.wish.look.as_ref(), self.wish.view)
         } else {
-            g.player_teleport(pos, target[3]);
+            Default::default()
+        };
+        // The person shown is the one of the last wish.
+        let still = seen.ready && !seen.busy && seen.posed && seen.failed.is_none();
+        let who = self.wish.photo_of.as_ref().filter(|(_, look)| still && look.model == seen.model);
+        self.booth.step(now, who.map(|(id, look)| (*id, look)), crate::photo::take);
+        let known = Known {
+            roster: net.roster.clone(),
+            answer: net.answer.clone(),
+            trouble: crate::ui::trouble(&net.state, net.socket_error.as_deref()),
+            seen,
+            colours: self.wish.colours_of.map(|item| (item, g.colours_of(item))),
+        };
+        self.wish = g.menu(Some(Feed::Choosing(known)));
+        if let Some((number, ask)) = self.wish.ask.take() {
+            if let Ask::Play { .. } | Ask::Change { .. } = ask {
+                self.saver.forget();
+            }
+            out.push(Outgoing::Ask { number, ask });
         }
-        self.phase = Phase::Arrive { target, tries: tries + 1, next: now + ARRIVE_RETRY_MS };
     }
 
-    /// The player given back after a story script was ended (VI:MP's `release`): the game
-    /// unpaused, script cameras off, the ped's tasks cleared and its position unfrozen.
-    fn release(g: &mut impl Game, ped: Entity) {
+    /// A character goes into the world: the stage is cleared, the way there covered.
+    fn chosen(&mut self, g: &mut impl Game, now: u64) {
+        if let Some(late) = self.stage.close(g) {
+            self.peds.abandon(late);
+        }
+        self.phase = Phase::Connecting;
+        self.entering = Some(now);
+    }
+
+    // ---- the world -----------------------------------------------------------------------------
+
+    /// A loading screen: the next world is the story's until it is up.
+    fn world_gone(&mut self, g: &mut impl Game) {
+        g.refuse_scripts(false);
+        g.hold_pause(false);
+        g.map_key(false, false);
+        self.up_since = None;
+        self.timer_seen = None;
+        if self.handed_at.take().is_none() {
+            return;
+        }
+        tracing::info!("online: loading screen: waiting for the world again");
+        self.asked.clear();
+        self.helpers.clear();
+        self.hashes.clear();
+        self.black_since = None;
+        self.peds.clear(g);
+        self.body.world_gone();
+        self.shops.world_gone();
+        self.stage.world_gone(g);
+        g.world_gone();
+        if self.phase != Phase::Connecting {
+            self.phase = Phase::WaitWorld;
+        }
+    }
+
+    fn world(&mut self, g: &mut impl Game, now: u64, ped: Option<Entity>, loading: bool) {
+        let shown = !loading && !g.screen_faded_out() && g.screen_faded_in();
+        if self.handed_at.is_none() {
+            let Some(ped) = ped else {
+                self.up_since = None;
+                return;
+            };
+            let ped_since = *self.ped_since.get_or_insert(now);
+            if !shown {
+                self.up_since = None;
+                if !self.said_not_up && now.saturating_sub(ped_since) >= NOT_UP_MS {
+                    self.said_not_up = true;
+                    tracing::warn!(
+                        "online: the world is not up 60 s after the player exists (loading screen {}): the story is not ended until it is",
+                        if loading { "on" } else { "off, the screen black" }
+                    );
+                }
+                return;
+            }
+            if now.saturating_sub(*self.up_since.get_or_insert(now)) < WORLD_SETTLE_MS {
+                return;
+            }
+            self.hand_over(g, now, ped);
+        } else if now >= self.next_scan {
+            self.scan(g, now);
+        }
+        // After a death the screen goes black: the world stays ours.
+        self.watch_black(now, shown);
+        self.watch_pause(g, now);
+        g.no_solo(ped);
+        if let Some(ped) = ped
+            && now.saturating_sub(self.last_second) >= SECOND_MS
+        {
+            self.last_second = now;
+            // Not in the menu, nor on the way in.
+            if self.phase == Phase::Freeroam {
+                g.allow_wanted();
+            } else {
+                g.no_wanted(ped);
+            }
+        }
+        g.map_upkeep(now);
+        let ready = g.map_available();
+        let open = ready && g.map_open();
+        if g.map_key(ready, open) && ready && !open && ped.is_some() {
+            g.launch_map();
+        }
+    }
+
+    /// The story ends and the player gets the world, once per world.
+    fn hand_over(&mut self, g: &mut impl Game, now: u64, ped: Entity) {
+        self.handed_at = Some(now);
+        g.refuse_scripts(true);
+        let story = self.scan(g, now);
+        self.go_home = story > 0;
+        g.hold_pause(true);
+        self.release(g, ped);
+        tracing::info!("online: the world is up: {story} script(s) of the story told to end, no more start; the player is released");
+    }
+
+    /// The scripts that must not run are told to end, each once; returns how many of the story's.
+    fn scan(&mut self, g: &mut impl Game, now: u64) -> u32 {
+        self.next_scan = now + SCAN_EVERY_MS;
+        let running = g.running_scripts();
+        let here = |thread: &u32| running.iter().any(|(t, _)| t == thread);
+        self.asked.retain(|t, _| here(t));
+        self.helpers.retain(|t, _| here(t));
+        let owner = self.election.owner();
+        let mut story = 0;
+        for &(thread, hash) in &running {
+            if let Some(a) = self.asked.get_mut(&thread) {
+                if !a.said && now.saturating_sub(a.at) >= STUBBORN_MS {
+                    a.said = true;
+                    tracing::warn!("online: script {:08x} (thread {thread}) still runs 10 s after it was told to end", a.hash);
+                }
+                continue;
+            }
+            if self.rule.allows(hash) {
+                continue;
+            }
+            let is_story = self.rule.is_story(hash);
+            if !is_story {
+                // The tick runs in it: it stays, whatever it is.
+                if owner == Some(thread) {
+                    continue;
+                }
+                if now.saturating_sub(*self.helpers.entry(thread).or_insert(now)) < HELPER_LEAVES_MS {
+                    continue;
+                }
+            }
+            g.request_exit(thread);
+            self.asked.insert(thread, Asked { hash, at: now, said: false });
+            self.election.leaves(thread);
+            self.stats.scripts_ended += 1;
+            story += is_story as u32;
+            if self.stats.scripts_ended <= 40 {
+                tracing::info!("online: script {hash:08x} (thread {thread}) told to end");
+            }
+        }
+        story
+    }
+
+    fn watch_black(&mut self, now: u64, shown: bool) {
+        if shown {
+            self.black_since = None;
+            return;
+        }
+        let since = *self.black_since.get_or_insert(now);
+        if since != u64::MAX && now.saturating_sub(since) >= BLACK_MS {
+            // Said once per black screen.
+            self.black_since = Some(u64::MAX);
+            tracing::warn!("online: the screen has been black for 10 s with the world ours");
+        }
+    }
+
+    /// The player given back after the story (VI:MP's `releasePlayer`): the game unpaused, script
+    /// cameras off, the ped's tasks cleared and its position unfrozen.
+    fn release(&mut self, g: &mut impl Game, ped: Entity) {
         g.unpause();
         g.script_cams_off();
         g.clear_tasks(ped);
-        g.unfreeze(ped);
+        g.freeze(ped, false);
+        self.stats.releases += 1;
     }
 
-    fn enter_freeroam(&mut self, g: &mut impl Game, now: u64, ped: Option<Entity>) {
+    fn enter_freeroam(&mut self, g: &mut impl Game, ped: Entity) {
         self.phase = Phase::Freeroam;
-        self.last_second = 0;
+        self.deeds.forget();
+        self.shops.forget();
         self.last_pose_at = 0;
         self.prev_pos = None;
         if !self.scripts_logged {
             self.scripts_logged = true;
-            match ped {
-                Some(p) => Self::release(g, p),
-                None => g.script_cams_off(),
-            }
             let scripts = g.running_scripts();
             let list: Vec<String> = scripts.iter().map(|(t, h)| format!("{h:08x}:{t}")).collect();
-            let ended: Vec<String> = self.ended.iter().map(|(h, n)| format!("{h:08x} x{n}")).collect();
+            let at = g.coords(ped).unwrap_or_default();
             tracing::info!(
-                "online: at arrival: {} script threads running ({}); story scripts ended so far: {}; released (unpaused, script cameras off, tasks cleared, unfrozen)",
+                "online: in freeroam at {:.0} {:.0} {:.0}: {} scripts running ({}); {} told to end, {} starts refused",
+                at[0],
+                at[1],
+                at[2],
                 scripts.len(),
                 list.join(" "),
-                if ended.is_empty() { "none".to_string() } else { ended.join(", ") }
+                self.stats.scripts_ended,
+                crate::gate::refused()
             );
         }
-        let _ = now;
-    }
-
-    fn every_second(&mut self, g: &mut impl Game, ped: Entity) {
-        g.no_wanted(ped);
-    }
-
-    /// Ends every running thread of the kill list, this frame (in `only` mode: every thread but
-    /// ours and the keep list); returns how many. The first time a hash is ended is logged; the
-    /// rest is counted for the arrival report.
-    fn cut_story(&mut self, g: &mut impl Game) -> u32 {
-        if self.kill.is_empty() && !self.only_kept {
-            return 0;
-        }
-        let own = self.election.owner();
-        let mut ended = 0;
-        for (thread, hash) in g.running_scripts() {
-            let cut = if self.only_kept {
-                own != Some(thread) && !self.keep.contains(&hash)
-            } else {
-                self.kill.contains(&hash)
-            };
-            if cut {
-                g.terminate_thread(thread);
-                self.stats.scripts_ended += 1;
-                ended += 1;
-                let n = self.ended.entry(hash).or_insert(0);
-                *n += 1;
-                if *n == 1 {
-                    tracing::info!(
-                        "online: ended script {hash:08x} (thread {thread}): the story does not run online; released (unpaused, script cameras off, tasks cleared, unfrozen)"
-                    );
-                }
-            }
-        }
-        ended
     }
 
     /// The game timer standing still for [`PAUSE_STALL_MS`] while the world is up: unpause.
@@ -452,6 +824,7 @@ impl Machine {
         }
         self.prev_pos = Some((pos, now));
         self.my_pos = Some(pos);
+        self.home = Some([pos[0], pos[1], pos[2], heading]);
         Some(Pose { pos, heading, vel, flags: pose_flags(g.gait(ped)), rot: [0.0; 2] })
     }
 }
@@ -467,7 +840,7 @@ pub fn remote_infos(net: &Shared, now: u64) -> Vec<RemoteInfo> {
                 (Some(t), Some(last)) => tdiff(t, last) < STALE_MS as i32,
                 _ => false,
             };
-            RemoteInfo { net: r.net, model: r.model, pose, fresh }
+            RemoteInfo { net: r.net, look: r.look, manner: r.manner, pose, fresh }
         })
         .collect()
 }
@@ -479,17 +852,15 @@ mod tests {
     use crate::remotes::fake::FakeGame;
     use seventh_proto::Timeline;
 
+    const PROLOGUE: u32 = 0xF024_C932;
+    const HELPER: u32 = 0xE690_2700;
+    const AMBIENT: u32 = 0x71BD_9CF7;
+    /// The fake's calling thread.
+    const OURS: u32 = 42;
+
+    /// As the launcher starts it: an empty world, no model chosen.
     fn cfg() -> Config {
-        Config {
-            server: "s:1".into(),
-            name: "me".into(),
-            token: vec![],
-            model: 0xF00D,
-            kill: vec![0xDEAD],
-            only_kept: false,
-            keep: vec![],
-            peds: true,
-        }
+        Config::from_values(Some("s:1"), Some("me"), None, None, None, None, Some("only"), None).unwrap()
     }
 
     fn welcomed() -> Shared {
@@ -501,8 +872,16 @@ mod tests {
         s
     }
 
+    /// A world with the main script calling, and `scripts` besides.
+    fn world(scripts: &[(u32, u32)]) -> FakeGame {
+        let mut g = FakeGame::in_world();
+        g.scripts = vec![(OURS, MAIN_SCRIPT)];
+        g.scripts.extend(scripts);
+        g
+    }
+
     /// Runs one step per frame from `now`, `frames` frames 16 ms apart.
-    fn frames(m: &mut Machine, g: &mut FakeGame, net: &Shared, now: &mut u64, n: u32, out: &mut Vec<Outgoing>) {
+    fn frames(m: &mut Machine, g: &mut FakeGame, net: &Shared, now: &mut u64, n: u64, out: &mut Vec<Outgoing>) {
         for _ in 0..n {
             g.frame += 1;
             *now += 16;
@@ -510,259 +889,367 @@ mod tests {
         }
     }
 
+    const SETTLE: u64 = WORLD_SETTLE_MS / 16 + 2;
+
+    struct Run {
+        m: Machine,
+        g: FakeGame,
+        net: Shared,
+        now: u64,
+        out: Vec<Outgoing>,
+    }
+
+    impl Run {
+        fn new(scripts: &[(u32, u32)]) -> Run {
+            Run { m: Machine::new(&cfg()), g: world(scripts), net: welcomed(), now: 0, out: Vec::new() }
+        }
+
+        fn frames(&mut self, n: u64) {
+            frames(&mut self.m, &mut self.g, &self.net, &mut self.now, n, &mut self.out);
+        }
+
+        fn in_freeroam(scripts: &[(u32, u32)]) -> Run {
+            let mut r = Run::new(scripts);
+            r.frames(SETTLE + ARRIVE_RETRY_MS / 16 + 2);
+            assert_eq!(r.m.phase, Phase::Freeroam);
+            r
+        }
+    }
+
     #[test]
-    fn election_is_one_owner_and_one_step_per_frame() {
+    fn the_main_script_owns_the_tick_at_once_else_the_busiest_never_a_leaving_one() {
         let mut e = Election::default();
-        // Thread 5 calls every frame, thread 9 every other frame.
+        // Without the main script: 60 frames, the busiest, a story script last.
         for f in 0..ELECTION_WINDOW_FRAMES {
-            assert!(!e.accepts(f, 5));
+            assert!(!e.accepts(f, 5, Kind::Story));
             if f % 2 == 0 {
-                assert!(!e.accepts(f, 9));
+                assert!(!e.accepts(f, 9, Kind::Other));
             }
         }
-        assert!(e.accepts(ELECTION_WINDOW_FRAMES, 5));
-        assert_eq!(e.owner(), Some(5));
-        assert!(!e.accepts(ELECTION_WINDOW_FRAMES, 9));
-        assert!(e.accepts(ELECTION_WINDOW_FRAMES + 1, 5));
-        // The owner silent for 90 frames: a new election starts.
-        assert!(!e.accepts(ELECTION_WINDOW_FRAMES + 1 + ELECTION_SILENCE_FRAMES, 9));
+        assert!(!e.accepts(ELECTION_WINDOW_FRAMES, 5, Kind::Story), "it called more, but it is the story's");
+        assert_eq!(e.owner(), Some(9));
+        assert!(e.accepts(ELECTION_WINDOW_FRAMES + 1, 9, Kind::Other));
+        assert!(!e.accepts(ELECTION_WINDOW_FRAMES + 1, 5, Kind::Story));
+        // The owner told to end: another within 5 frames.
+        e.leaves(9);
+        for f in 100..100 + ELECTION_SHORT_FRAMES {
+            assert!(!e.accepts(f, 9, Kind::Leaving) && !e.accepts(f, 11, Kind::Other));
+        }
+        assert!(e.accepts(100 + ELECTION_SHORT_FRAMES, 11, Kind::Other));
+        // Silent for 90 frames: a new election.
+        assert!(!e.accepts(105 + ELECTION_SILENCE_FRAMES, 12, Kind::Other));
         assert_eq!(e.owner(), None);
+        // The main script as soon as it calls.
+        assert!(e.accepts(300, 2, Kind::Main));
+        assert!(!e.accepts(301, 12, Kind::Other) && e.owner() == Some(2));
 
-        // The machine takes one step per frame even when the owner calls several times.
-        let mut m = Machine::new(&cfg());
-        let mut g = FakeGame::in_world();
-        let net = welcomed();
-        let mut out = Vec::new();
-        let mut now = 0;
-        frames(&mut m, &mut g, &net, &mut now, ELECTION_WINDOW_FRAMES + 1, &mut out);
-        let steps = m.stats.steps;
-        assert!(steps >= 1);
-        m.step(&mut g, now, &net, &mut out);
-        m.step(&mut g, now, &net, &mut out);
-        assert_eq!(m.stats.steps, steps);
+        let mut r = Run::new(&[]);
+        r.frames(1);
+        assert_eq!(r.m.stats.steps, 1, "from the first frame");
+        r.m.step(&mut r.g, r.now, &r.net, &mut r.out);
+        assert_eq!(r.m.stats.steps, 1, "one step a frame");
+        assert_eq!(r.g.kept_running, vec![OURS], "set not to pause, once");
     }
 
     #[test]
-    fn waits_three_seconds_then_arrives_then_freeroams() {
-        let mut m = Machine::new(&cfg());
-        let mut g = FakeGame::in_world();
-        let mut net = welcomed();
-        let mut out = Vec::new();
-        let mut now = 0;
-        frames(&mut m, &mut g, &net, &mut now, ELECTION_WINDOW_FRAMES + 2, &mut out);
-        assert!(matches!(m.phase, Phase::WaitWorld { ready_since: Some(_) }));
-        // A loading screen resets the three seconds.
-        g.loading = true;
-        frames(&mut m, &mut g, &net, &mut now, 2, &mut out);
-        assert_eq!(m.phase, Phase::WaitWorld { ready_since: None });
-        g.loading = false;
-        frames(&mut m, &mut g, &net, &mut now, 2, &mut out);
-        let since = match m.phase {
-            Phase::WaitWorld { ready_since: Some(s) } => s,
-            p => panic!("{p:?}"),
-        };
-        now = since + WORLD_SETTLE_MS;
-        frames(&mut m, &mut g, &net, &mut now, 1, &mut out);
-        // The first try: SET_ENTITY_COORDS_NO_OFFSET. The fake does not move us until told.
-        assert!(matches!(m.phase, Phase::Arrive { tries: 1, .. }));
-        assert_eq!(g.set_coords, 1);
-        // But the fake applied the coords, so the next try finds us within 3 m.
-        now += ARRIVE_RETRY_MS;
-        frames(&mut m, &mut g, &net, &mut now, 1, &mut out);
-        assert_eq!(m.phase, Phase::Freeroam);
-        assert_eq!(m.stats.arrivals, 1);
-        // Freeroam: police off every second, the kill list every frame, a pose every 50 ms.
-        assert_eq!((g.cams_off, g.unfrozen, g.cleared_tasks), (1, 1, 1), "released once at arrival");
-        g.scripts = vec![(11, 0xDEAD), (12, 0xBEEF)];
-        out.clear();
-        frames(&mut m, &mut g, &net, &mut now, 1, &mut out);
-        assert_eq!(g.no_wanted, 1);
-        assert_eq!(g.terminated, vec![11]);
-        g.scripts.push((13, 0xDEAD));
-        frames(&mut m, &mut g, &net, &mut now, 1, &mut out);
-        assert_eq!(g.terminated, vec![11, 13], "the next frame, not the next second");
-        assert!(matches!(out.as_slice(), [Outgoing::Move(_)]));
-        frames(&mut m, &mut g, &net, &mut now, 2, &mut out);
-        assert_eq!(out.len(), 1, "not before 50 ms");
-        frames(&mut m, &mut g, &net, &mut now, 2, &mut out);
-        assert_eq!(out.len(), 2);
-        assert_eq!(g.no_wanted, 1, "once a second");
+    fn the_story_is_told_to_end_once_when_the_world_was_up_three_seconds() {
+        let mut r = Run::new(&[(28, PROLOGUE), (34, 0x02FF_4AE9), (40, AMBIENT)]);
+        r.g.loading = true;
+        r.frames(400);
+        assert!(r.g.exits.is_empty() && !r.g.gate, "nothing while loading: the prologue brings the world up");
+        r.g.loading = false;
+        r.g.faded_in = false;
+        r.frames(400);
+        assert!(r.g.exits.is_empty(), "nor on a black screen");
+        r.g.faded_in = true;
+        r.frames(150);
+        r.g.faded = true;
+        r.frames(1);
+        r.g.faded = false;
+        r.frames(150);
+        assert!(r.g.exits.is_empty() && !r.g.gate, "three seconds without a break");
+        r.frames(SETTLE - 150);
+        // In that one frame: both told to end, no other start, the player given back, off to the spawn.
+        assert_eq!(r.g.exits, vec![28, 34]);
+        assert!(r.g.gate && r.g.pause_held);
+        assert_eq!((r.g.unpaused, r.g.cams_off, r.g.cleared_tasks, r.g.unfrozen), (1, 1, 1, 1));
+        assert_eq!(r.g.set_coords, 1);
+        // They take some frames to go: not told again.
+        r.frames(100);
+        assert_eq!(r.g.exits, vec![28, 34]);
+        assert_eq!(r.m.stats.scripts_ended, 2);
+    }
+
+    #[test]
+    fn a_prologue_that_starts_again_does_not_take_the_player_back() {
+        let mut r = Run::in_freeroam(&[(28, PROLOGUE)]);
+        r.g.scripts.retain(|s| s.0 != 28);
+        let (moves, clears) = (r.g.set_coords + r.g.teleports, r.g.cleared_tasks);
+        assert_eq!((clears, r.m.stats.releases), (1, 1));
+        // Without the gate the game starts it again, over and over.
+        for t in 100..120 {
+            r.g.scripts.push((t, PROLOGUE));
+            r.frames(20);
+            assert_eq!(r.g.exits.last(), Some(&t), "told to end");
+            r.g.scripts.pop();
+        }
+        assert_eq!(r.g.exits.len(), 21);
+        assert_eq!(r.m.phase, Phase::Freeroam);
+        assert_eq!(r.g.set_coords + r.g.teleports, moves, "the player stays where they are");
+        assert_eq!((r.g.cleared_tasks, r.m.stats.releases), (1, 1), "and in what they do");
+    }
+
+    #[test]
+    fn the_prologues_helpers_are_given_time_to_leave() {
+        let mut r = Run::new(&[(28, PROLOGUE), (38, HELPER), (39, 0xEA33_10E8), (40, AMBIENT)]);
+        r.frames(SETTLE);
+        assert_eq!(r.g.exits, vec![28]);
+        r.g.scripts.retain(|s| s.0 != 38);
+        r.frames(HELPER_LEAVES_MS / 16 + 10);
+        assert_eq!(r.g.exits, vec![28, 39], "the one that stayed; the world's own never");
+    }
+
+    #[test]
+    fn a_tick_in_the_prologue_moves_to_another_script_when_it_ends() {
+        // The main script does not call; the prologue does, every frame.
+        let mut r = Run::new(&[]);
+        r.g.scripts = vec![(OURS, PROLOGUE), (50, AMBIENT)];
+        r.frames(u64::from(ELECTION_WINDOW_FRAMES) + SETTLE);
+        assert_eq!(r.g.exits, vec![OURS]);
+        assert_eq!(r.m.owner_thread(), None);
+        r.frames(10);
+        assert_eq!(r.m.owner_thread(), None, "a script on its way out runs nothing");
+        r.g.thread = 50;
+        r.frames(u64::from(ELECTION_SHORT_FRAMES) + 1);
+        assert_eq!(r.m.owner_thread(), Some(50));
+    }
+
+    #[test]
+    fn without_a_server_the_story_ends_all_the_same() {
+        let mut r = Run::new(&[(28, PROLOGUE)]);
+        r.net.state = ConnState::Connecting;
+        r.frames(SETTLE);
+        assert_eq!(r.g.exits, vec![28]);
+        assert!(r.g.gate && r.m.in_world());
+        assert_eq!((r.m.phase, r.g.set_coords), (Phase::Connecting, 0));
+        // The server answers later: the spawn then.
+        r.net.state = ConnState::Welcomed { id: 7 };
+        r.frames(1);
+        assert_eq!(r.g.set_coords, 1);
+        assert_eq!(r.m.stats.releases, 1);
+    }
+
+    #[test]
+    fn with_an_account_the_menu_comes_first_and_the_chosen_character_goes_in() {
+        use seventh_proto::roster::{Ask, Entry};
+        const ANA: u64 = 0xA4A;
+        let mut r = Run::new(&[(28, PROLOGUE)]);
+        r.g.loaded_models.insert(ANA);
+        r.net.account = true;
+        r.net.spawn = None;
+        r.net.state = ConnState::Connecting;
+        r.frames(SETTLE);
+        assert_eq!(r.m.phase, Phase::Menu, "before the server answers");
+        assert!(matches!(&r.g.fed, Some(Feed::Choosing(k)) if k.trouble.is_some() && k.roster.is_none()));
+        r.net.state = ConnState::Welcomed { id: 7 };
+        r.net.place = Some([100.0, 200.0, 30.0, 1.5]);
+        let look = Look { model: ANA, ..Look::default() };
+        r.g.wish.look = Some(look);
+        r.g.wish.colours_of = Some(5);
+        r.out.clear();
+        r.frames(200);
+        assert!(matches!(&r.g.fed, Some(Feed::Choosing(k)) if k.seen.ready && k.colours == Some((5, vec![5, 6]))));
+        assert!(r.g.shot.is_some() && r.out.is_empty(), "no pose from the menu: {:?}", r.out);
+        let (me, shown) = (r.g.player.unwrap(), r.g.created[0]);
+        r.g.wish.ask = Some((1, Ask::Play { id: 4 }));
+        r.frames(1);
+        assert_eq!(r.out, vec![Outgoing::Ask { number: 1, ask: Ask::Play { id: 4 } }]);
+        r.g.wish = Wish::default();
+        // The server says yes: its SPAWN is there with it.
+        r.net.spawn = Some(([500.0, 600.0, 30.0, 0.0], 1));
+        r.net.playing = Some(Entry { id: 4, name: "Ana".into(), look, money: 0, xp: 0, manner: Default::default() });
+        r.frames(1);
+        assert!(r.g.shot.is_none() && r.g.deleted == vec![shown] && r.g.hidden.last() == Some(&(me, false)));
+        assert_eq!(r.g.fed, Some(Feed::Entering));
+        r.frames(ARRIVE_RETRY_MS / 16 + 30);
+        assert_eq!((r.m.phase, r.g.fed.as_ref()), (Phase::Freeroam, None));
+        let body = r.g.player.unwrap();
+        assert!(body != me && r.g.models[&body] == ANA);
+        assert_eq!(r.g.coords(body), Some([500.0, 600.0, 30.0]));
+        // Back to the menu, and in again as they were: the same body.
+        r.net.playing = None;
+        r.frames(1);
+        assert_eq!(r.m.phase, Phase::Menu);
+        r.frames(150);
+        assert_eq!(r.g.hidden.last(), Some(&(body, true)));
+        r.net.playing = Some(Entry { id: 4, name: "Ana".into(), look, money: 0, xp: 0, manner: Default::default() });
+        r.net.spawn = Some(([500.0, 600.0, 30.0, 0.0], 2));
+        r.frames(200);
+        assert_eq!((r.m.phase, r.g.player), (Phase::Freeroam, Some(body)));
+        assert_eq!(r.g.hidden.last(), Some(&(body, false)));
+    }
+
+    #[test]
+    fn arrives_then_freeroams() {
+        let mut r = Run::in_freeroam(&[]);
+        assert_eq!(r.m.stats.arrivals, 1);
+        assert_eq!(r.g.set_coords, 1, "one try was enough");
+        r.frames(1);
+        r.out.clear();
+        r.frames(4);
+        assert!(matches!(r.out.as_slice(), [Outgoing::Move(_)]), "a pose every 50 ms: {:?}", r.out);
+        let police = |r: &Run| (r.g.no_wanted, r.g.log.iter().filter(|l| *l == "police").count());
+        let before = police(&r);
+        r.frames(63);
+        assert_eq!(police(&r), (before.0, before.1 + 1), "the police may come, said once a second");
+        assert!(r.g.upkeeps > 0);
         // A new spawn from the server: we go there.
-        net.spawn = Some(([500.0, 500.0, 10.0, 0.0], 2));
-        frames(&mut m, &mut g, &net, &mut now, 1, &mut out);
-        assert!(matches!(m.phase, Phase::Arrive { tries: 1, .. }));
-        // Dropped by the server: back to Connecting; welcomed again: the world is waited for
-        // again but the spawn already acted on does not teleport us again.
-        net.state = ConnState::Lost;
-        frames(&mut m, &mut g, &net, &mut now, 1, &mut out);
-        assert_eq!(m.phase, Phase::Connecting);
-        net.state = ConnState::Welcomed { id: 7 };
-        frames(&mut m, &mut g, &net, &mut now, 1, &mut out);
-        assert!(matches!(m.phase, Phase::WaitWorld { .. }));
-        now += WORLD_SETTLE_MS;
-        frames(&mut m, &mut g, &net, &mut now, 1, &mut out);
-        assert_eq!(m.phase, Phase::Freeroam);
+        r.net.spawn = Some(([500.0, 500.0, 10.0, 0.0], 2));
+        r.frames(1);
+        assert!(matches!(r.m.phase, Phase::Arrive(Trip { tries: 1, .. })));
+        // Dropped by the server and welcomed again: not moved a second time to a spawn acted on.
+        r.net.state = ConnState::Lost;
+        r.frames(1);
+        assert_eq!(r.m.phase, Phase::Connecting);
+        r.net.state = ConnState::Welcomed { id: 7 };
+        let moves = r.g.set_coords + r.g.teleports;
+        r.frames(1);
+        assert_eq!(r.m.phase, Phase::Freeroam);
+        assert_eq!(r.g.set_coords + r.g.teleports, moves);
+        assert_eq!(r.m.stats.releases, 1);
     }
 
     #[test]
-    fn story_scripts_are_ended_from_the_first_frame_the_world_is_up() {
-        let c = Config::from_values(Some("s:1"), Some("me"), None, None, None, None, None, None).unwrap();
-        let mut m = Machine::new(&c);
-        let mut g = FakeGame::in_world();
-        // The prologue and the story's script run during the loading screen: left alone there,
-        // the prologue is what brings the world up. Ours (2) is never touched.
-        g.scripts = vec![(2, 0x5B5E_EFFE), (28, 0xF024_C932), (34, 0x02FF_4AE9)];
-        g.loading = true;
-        let net = welcomed();
-        let mut out = Vec::new();
-        let mut now = 0;
-        frames(&mut m, &mut g, &net, &mut now, ELECTION_WINDOW_FRAMES + 1, &mut out);
-        assert!(g.terminated.is_empty(), "nothing ended while loading");
-        g.loading = false;
-        g.faded = true;
-        frames(&mut m, &mut g, &net, &mut now, 1, &mut out);
-        assert!(g.terminated.is_empty(), "nor while faded out");
-        g.faded = false;
-        g.faded_in = false;
-        frames(&mut m, &mut g, &net, &mut now, 1, &mut out);
-        assert!(g.terminated.is_empty(), "nor before the fade in");
-        g.faded_in = true;
-        g.collision = false;
-        frames(&mut m, &mut g, &net, &mut now, 1, &mut out);
-        assert!(g.terminated.is_empty(), "nor before the collision is in");
-        g.collision = true;
-        frames(&mut m, &mut g, &net, &mut now, 1, &mut out);
-        assert_eq!(g.terminated, vec![28, 34], "ended the first frame the world is up");
-        assert_eq!(g.scripts, vec![(2, 0x5B5E_EFFE)]);
-        // That same frame the player is given back and the arrival starts: no 3 s settle.
-        assert_eq!((g.unpaused, g.cams_off, g.cleared_tasks, g.unfrozen), (1, 1, 1, 1));
-        assert!(matches!(m.phase, Phase::Arrive { tries: 1, .. }), "{:?}", m.phase);
-        assert_eq!(g.set_coords, 1, "teleported the frame the prologue ended");
-        // The game starts the prologue again: ended again the same frame it shows up.
-        g.scripts.push((40, 0xF024_C932));
-        frames(&mut m, &mut g, &net, &mut now, 1, &mut out);
-        assert_eq!(g.terminated, vec![28, 34, 40]);
-        assert_eq!(m.stats.scripts_ended, 3);
+    fn what_is_for_one_player_is_kept_off_from_the_moment_the_world_is_ours() {
+        let mut r = Run::new(&[(28, PROLOGUE)]);
+        r.frames(10);
+        assert_eq!(r.g.solo_off, 0, "the prologue is the game's");
+        r.frames(SETTLE);
+        let before = r.g.solo_off;
+        r.frames(5);
+        assert!(r.m.in_world() && before > 0);
+        assert_eq!(r.g.solo_off, before + 5, "every frame, wherever the player is");
+        r.g.loading = true;
+        r.frames(5);
+        assert_eq!(r.g.solo_off, before + 5);
     }
 
     #[test]
-    fn an_empty_world_ends_every_script_but_ours_and_the_kept() {
-        let c = Config::from_values(Some("s:1"), Some("me"), None, None, None, None, Some("only"), Some("ABCD")).unwrap();
-        let mut m = Machine::new(&c);
-        let mut g = FakeGame::in_world();
-        // Our thread is 42 (the fake's), whatever its hash; main and ambient kept by hash.
-        g.scripts = vec![(42, 0x1111_1111), (2, 0x5B5E_EFFE), (38, 0xE690_2700), (39, 0xEA33_10E8), (40, 0x71BD_9CF7), (41, 0xABCD)];
-        let net = welcomed();
-        let mut out = Vec::new();
-        let mut now = 0;
-        frames(&mut m, &mut g, &net, &mut now, ELECTION_WINDOW_FRAMES + 1, &mut out);
-        assert_eq!(g.terminated, vec![38, 39], "the prologue's helpers, nothing else");
-        assert_eq!(g.kept_running, vec![42], "our thread set not to pause, once");
-        assert_eq!(m.stats.scripts_ended, 2);
+    fn a_loading_opens_the_gate_and_the_player_goes_back_where_they_were() {
+        let mut r = Run::in_freeroam(&[]);
+        let me = r.g.player.unwrap();
+        r.g.coords.insert(me, [700.0, 800.0, 20.0]);
+        r.frames(10);
+        r.g.loading = true;
+        r.frames(1);
+        assert!(!r.g.gate && !r.g.pause_held && !r.m.in_world());
+        assert_eq!(r.m.phase, Phase::WaitWorld);
+        // The story ran in it and put the player at its own place.
+        r.g.scripts.push((60, PROLOGUE));
+        r.g.coords.insert(me, [0.0, 0.0, 10.0]);
+        r.g.loading = false;
+        r.frames(SETTLE);
+        assert_eq!(r.g.exits, vec![60]);
+        assert_eq!(r.g.coords(me), Some([700.0, 800.0, 20.0]));
+        assert_eq!(r.m.stats.releases, 2, "once a world");
+        // A black screen (a death) is not a loading: the world stays ours.
+        r.g.faded_in = false;
+        r.frames(100);
+        assert!(r.g.gate && r.m.in_world());
+        assert_eq!(r.m.stats.releases, 2);
     }
 
     #[test]
-    fn a_game_paused_with_the_world_up_is_unpaused_after_300_ms() {
-        let mut m = Machine::new(&cfg());
-        let mut g = FakeGame::in_world();
-        let net = welcomed();
-        let mut out = Vec::new();
-        let mut now = 0;
-        m.phase = Phase::Freeroam;
-        m.spawn_seen = 1;
-        frames(&mut m, &mut g, &net, &mut now, ELECTION_WINDOW_FRAMES + 2, &mut out);
-        assert_eq!(g.unpaused, 0, "the timer moves: nothing to do");
-        g.paused = true;
-        frames(&mut m, &mut g, &net, &mut now, 18, &mut out);
-        assert_eq!(g.unpaused, 0, "288 ms: not yet");
-        frames(&mut m, &mut g, &net, &mut now, 1, &mut out);
-        assert_eq!((g.unpaused, m.stats.unpauses), (1, 1));
-        assert!(!g.paused);
-        frames(&mut m, &mut g, &net, &mut now, 30, &mut out);
-        assert_eq!(g.unpaused, 1, "the timer moves again: once was enough");
-        // Not while the world is down (a loading screen stops the timer legitimately).
-        g.paused = true;
-        g.loading = true;
-        frames(&mut m, &mut g, &net, &mut now, 40, &mut out);
-        assert_eq!(g.unpaused, 1);
+    fn the_map_key_opens_the_map_once_the_world_is_ours() {
+        let mut r = Run::in_freeroam(&[]);
+        assert_eq!(r.g.maps_opened, 0);
+        r.g.map_wish = true;
+        r.frames(3);
+        assert_eq!(r.g.maps_opened, 1);
+    }
+
+    #[test]
+    fn a_game_paused_with_the_world_ours_is_unpaused_after_300_ms() {
+        let mut r = Run::in_freeroam(&[]);
+        let before = r.g.unpaused;
+        r.g.paused = true;
+        r.frames(18);
+        assert_eq!(r.g.unpaused, before, "288 ms: not yet");
+        r.frames(1);
+        assert_eq!((r.g.unpaused, r.m.stats.unpauses), (before + 1, 1));
+        r.frames(30);
+        assert_eq!(r.g.unpaused, before + 1, "the timer moves again: once was enough");
+        // Not during a loading screen, which stops the timer legitimately.
+        r.g.paused = true;
+        r.g.loading = true;
+        r.frames(40);
+        assert_eq!(r.g.unpaused, before + 1);
     }
 
     #[test]
     fn arrival_alternates_and_gives_up_after_eight_tries() {
-        let mut m = Machine::new(&cfg());
-        let mut g = FakeGame::in_world();
-        let net = welcomed();
-        let mut out = Vec::new();
-        let mut now = 0;
-        frames(&mut m, &mut g, &net, &mut now, ELECTION_WINDOW_FRAMES + 1, &mut out);
-        now += WORLD_SETTLE_MS;
-        m.phase = Phase::WaitWorld { ready_since: Some(now - WORLD_SETTLE_MS) };
-        frames(&mut m, &mut g, &net, &mut now, 1, &mut out);
-        assert!(matches!(m.phase, Phase::Arrive { tries: 1, .. }));
+        let mut r = Run::new(&[]);
+        r.frames(SETTLE);
+        assert!(matches!(r.m.phase, Phase::Arrive(Trip { tries: 1, .. })));
         // The world keeps putting us back far away.
-        for i in 1..ARRIVE_TRIES {
-            g.coords.insert(g.player.unwrap(), [0.0, 0.0, 10.0]);
-            now += ARRIVE_RETRY_MS;
-            frames(&mut m, &mut g, &net, &mut now, 1, &mut out);
-            if i < ARRIVE_TRIES - 1 {
-                assert!(matches!(m.phase, Phase::Arrive { tries, .. } if tries == i + 1), "{:?}", m.phase);
-            }
+        for _ in 1..=ARRIVE_TRIES {
+            r.g.coords.insert(r.g.player.unwrap(), [0.0, 0.0, 10.0]);
+            r.now += ARRIVE_RETRY_MS;
+            r.frames(1);
         }
-        g.coords.insert(g.player.unwrap(), [0.0, 0.0, 10.0]);
-        now += ARRIVE_RETRY_MS;
-        frames(&mut m, &mut g, &net, &mut now, 1, &mut out);
-        assert_eq!(m.phase, Phase::Freeroam, "gave up");
-        assert_eq!(g.teleports, 4, "every odd try is START_PLAYER_TELEPORT");
-        assert_eq!(g.set_coords, 4);
-        assert_eq!(m.stats.arrivals, 0);
+        assert_eq!(r.m.phase, Phase::Freeroam, "gave up");
+        assert_eq!((r.g.set_coords, r.g.teleports), (4, 4), "every odd try is START_PLAYER_TELEPORT");
+        assert_eq!(r.m.stats.arrivals, 0);
+    }
+
+    #[test]
+    fn the_ground_may_be_lower_than_the_spawn_but_not_under_the_map() {
+        for (z, arrives) in [(12.0, true), (-900.0, false)] {
+            let mut r = Run::new(&[]);
+            r.frames(SETTLE);
+            r.g.coords.insert(r.g.player.unwrap(), [101.0, 200.0, z]);
+            r.now += ARRIVE_RETRY_MS;
+            r.frames(1);
+            assert_eq!(r.m.phase == Phase::Freeroam, arrives, "{z}");
+        }
     }
 
     #[test]
     fn own_pose_has_velocity_and_flags_and_remotes_are_placed_behind() {
-        let mut m = Machine::new(&cfg());
-        let mut g = FakeGame::in_world();
-        g.loaded_models.insert(0xF00D);
-        g.gait.running = true;
-        let mut net = welcomed();
+        let mut r = Run::in_freeroam(&[]);
+        let me = r.g.player.unwrap();
+        const OWN_MODEL: u64 = 0xF00D;
+        r.g.models.insert(me, OWN_MODEL);
+        r.g.loaded_models.insert(OWN_MODEL);
+        r.g.gait.running = true;
+        let clock = |now: u64| (now as i64 + 1_000_000) as u32;
+        let base = r.now;
         let mut tl = Timeline::default();
-        let server_now = |now: u64| (now as i64 + 1_000_000) as u32;
-        let base = 10_000u64;
-        tl.push(server_now(base) - 1000, Pose { pos: [0.0, 0.0, 0.0], vel: [1.0, 0.0, 0.0], ..Pose::default() });
-        tl.push(server_now(base), Pose { pos: [1.0, 0.0, 0.0], vel: [1.0, 0.0, 0.0], ..Pose::default() });
-        net.remotes.insert(
+        tl.push(clock(base) - 1000, Pose { pos: [0.0, 0.0, 0.0], vel: [1.0, 0.0, 0.0], ..Pose::default() });
+        tl.push(clock(base), Pose { pos: [1.0, 0.0, 0.0], vel: [1.0, 0.0, 0.0], ..Pose::default() });
+        r.net.remotes.insert(
             3,
-            RemoteView { net: 3, owner: 3, kind: 1, name: "Bob".into(), model: None, timeline: tl, last_rx: base },
+            RemoteView { net: 3, owner: 3, kind: 1, name: "Bob".into(), look: None, level: None, manner: Default::default(), timeline: tl, last_rx: base },
         );
-        m.phase = Phase::Freeroam;
-        m.spawn_seen = 1;
-        let mut out = Vec::new();
-        let mut now = base - 16;
-        // Elect first.
-        for _ in 0..=ELECTION_WINDOW_FRAMES {
-            g.frame += 1;
-            m.step(&mut g, now, &net, &mut out);
-        }
-        // The first step (at base - 16) took a pose at [0, 0, 10]; 100 ms later we are 1 m on.
-        assert!(matches!(out.as_slice(), [Outgoing::Move(_)]), "{out:?}");
-        out.clear();
-        g.coords.insert(g.player.unwrap(), [1.0, 0.0, 10.0]);
-        now = base - 16 + 100 - 16;
-        frames(&mut m, &mut g, &net, &mut now, 1, &mut out);
-        assert_eq!(now, base + 84);
-        let Some(Outgoing::Move(p)) = out.last() else { panic!("{out:?}") };
+        r.now += 200;
+        r.frames(1);
+        r.out.clear();
+        let from = r.g.coords(me).unwrap();
+        r.g.coords.insert(me, [from[0] + 1.0, from[1], from[2]]);
+        r.now += 84;
+        r.frames(1);
+        let Some(Outgoing::Move(p)) = r.out.last() else { panic!("{:?}", r.out) };
         assert!((p.vel[0] - 10.0).abs() < 0.01, "1 m in 100 ms: {:?}", p.vel);
         assert_eq!(p.flags & seventh_proto::GAIT_MASK, 2);
-        assert_eq!(m.my_pos, Some([1.0, 0.0, 10.0]));
-        // The remote ped was created (one per frame) and placed 120 ms behind the clock.
-        assert_eq!(g.created.len(), 1);
-        let infos = remote_infos(&net, now);
-        assert_eq!(infos.len(), 1);
+        // Bob has no model of his own: ours, which the game surely can make.
+        r.frames(3);
+        assert_eq!(r.g.created.len(), 1);
+        assert_eq!(r.g.models.get(&r.g.created[0]), Some(&OWN_MODEL));
+        // 84 ms after the last sample, played 120 ms behind: between the two.
+        let infos = remote_infos(&r.net, base + 84);
         assert!(infos[0].fresh);
         let at = infos[0].pose.unwrap().pos[0];
-        // now = base + 84: render time base - 36 ms, between the two samples: x = 0.964.
         assert!((at - 0.964).abs() < 0.01, "{at}");
-        // Six seconds later with no new sample it is stale.
-        let infos = remote_infos(&net, now + 6_000);
-        assert!(!infos[0].fresh);
+        assert!(!remote_infos(&r.net, base + 6_084)[0].fresh, "stale after 5 s");
     }
 }

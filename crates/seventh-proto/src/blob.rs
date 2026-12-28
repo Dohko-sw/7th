@@ -23,6 +23,20 @@ pub const KIND_STOP: u8 = 5;
 pub const KIND_STATE: u8 = 6;
 /// Server to client: a replicated convar. string name, string value.
 pub const KIND_CONVAR: u8 = 7;
+/// An account's characters and what is asked about them: see `roster`. ROSTER and ANSWER come from
+/// the server, CHARACTER from the game.
+pub const KIND_ROSTER: u8 = 8;
+pub const KIND_CHARACTER: u8 = 9;
+pub const KIND_ANSWER: u8 = 10;
+/// Levels: see `level`. LEVEL comes from the server, DEED from the game.
+pub const KIND_LEVEL: u8 = 11;
+pub const KIND_DEED: u8 = 12;
+/// Server to client: the player's group and invitations, see `group`.
+pub const KIND_GROUP: u8 = 13;
+/// The phone: see `phone`. PHONE comes from the game, the other two from the server.
+pub const KIND_PHONE: u8 = 14;
+pub const KIND_PHONE_SAYS: u8 = 15;
+pub const KIND_DUES: u8 = 16;
 
 /// The largest blob a receiver accepts (a resource file, a big event).
 pub const MAX_BLOB: usize = 4 << 20;
@@ -40,15 +54,27 @@ pub fn split(kind: u8, body: &[u8]) -> Vec<Item> {
 }
 
 /// Puts the pieces back together (one per direction and peer).
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Asm {
+    most: usize,
     kind: Option<u8>,
     buf: Vec<u8>,
     /// Too big: the rest of this blob is dropped.
     skip: bool,
 }
 
+impl Default for Asm {
+    fn default() -> Asm {
+        Asm::at_most(MAX_BLOB)
+    }
+}
+
 impl Asm {
+    /// One that accepts blobs of `most` bytes.
+    pub fn at_most(most: usize) -> Asm {
+        Asm { most, kind: None, buf: Vec::new(), skip: false }
+    }
+
     /// A BLOB item's fields; the whole blob once its last piece is in.
     pub fn push(&mut self, kind: u8, more: bool, data: &[u8]) -> Option<(u8, Vec<u8>)> {
         if self.kind != Some(kind) {
@@ -58,7 +84,7 @@ impl Asm {
             self.kind = Some(kind);
         }
         if !self.skip {
-            if self.buf.len() + data.len() > MAX_BLOB {
+            if self.buf.len() + data.len() > self.most {
                 self.skip = true;
                 self.buf = Vec::new();
             } else {

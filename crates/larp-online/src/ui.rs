@@ -1,19 +1,30 @@
-//! The overlay: a connection badge and the chat bottom left, name tags over the other players.
+//! The overlay: a connection badge under the game's map and the chat over it, the character's level at the top
+//! ([`crate::rank`]), name tags over the other players.
 //! Painted through `larp_ui`'s [`Painter`] by the in-game overlay's pass (the engine registers
 //! [`paint`] and [`active`] with `larp_ingame_ui::ext`); keys come through [`on_keys`] (the
 //! GameInput poll: virtual keys held) and typed characters through [`on_char`] (`WM_CHAR`).
 //!
 //! Chat: `T` opens the line, Enter sends, Esc cancels, Backspace erases; while the line is open
 //! every key is swallowed before the game sees it.
+//!
+//! The online menu's key (F5) opens the panel on the left ([`crate::hub`]); the key that shows the
+//! game's health and money shows the level too.
+//!
+//! The phone's key (F2) opens the phone ([`crate::phone`]).
+//!
+//! The map key (`M`, or what the player bound): once the story is over it opens and closes the
+//! full map itself ([`MapKey`]), the pause menu's map being greyed until the prologue was played.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use larp_ui::primitives::Rect;
-use larp_ui::theme::{Rgba, ty, vd};
-use larp_ui::views::Painter;
+use larp_ui::theme::{Rgba, TypeToken, vd};
+pub use larp_ui::views::Painter;
 
-use crate::net::{ChatLine, ConnState};
+use crate::net::{ChatLine, ConnState, News};
+use crate::{look, rank};
 
 /// The title's camera, as the engine reads it: rows right, up, back and position (a point of the
 /// camera's space times the matrix is the point in the world), vertical field of view in degrees
@@ -120,6 +131,96 @@ impl Chat {
     }
 }
 
+/// What the keys held this poll become.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Keys {
+    /// The chat line is open: none is the game's.
+    pub all: bool,
+    /// The map key is ours: the game is not given it.
+    pub map: bool,
+    /// The game is to see its "back" button held (it closes the map).
+    pub back: bool,
+    /// The online menu's key and the phone's are ours.
+    pub menu: bool,
+    /// The keys that move through the panel ([`crate::hub::KEYS`]) are ours.
+    pub panel: bool,
+    /// The one that uses things is ours: a shop of ours is offered ([`crate::shops`]).
+    pub act: bool,
+}
+
+/// What is held this poll (virtual keys), and the keys the player bound.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Down<'a> {
+    pub keys: &'a [u8],
+    pub map: &'a [u8],
+    pub menu: &'a [u8],
+    pub phone: &'a [u8],
+    pub act: &'a [u8],
+    /// The game's own "show health and money", from the keys or a pad.
+    pub hud: bool,
+}
+
+/// How long "back" is held to close the map.
+const BACK_MS: u64 = 150;
+
+static MAP_READY: AtomicBool = AtomicBool::new(false);
+static MAP_OPEN: AtomicBool = AtomicBool::new(false);
+static MAP_WISH: AtomicBool = AtomicBool::new(false);
+
+/// From the tick: whether the map key is ours, and whether the map shows.
+pub(crate) fn set_map(ready: bool, open: bool) {
+    MAP_READY.store(ready, Ordering::Relaxed);
+    MAP_OPEN.store(open, Ordering::Relaxed);
+}
+
+pub(crate) fn map_shows() -> bool {
+    MAP_OPEN.load(Ordering::Relaxed)
+}
+
+/// From the tick: whether the player asked for the map since the last call.
+pub(crate) fn take_map_wish() -> bool {
+    MAP_WISH.swap(false, Ordering::Relaxed)
+}
+
+/// The map key's edges.
+#[derive(Debug, Default)]
+pub struct MapKey {
+    held: bool,
+    back_until: u64,
+}
+
+impl MapKey {
+    /// One poll. Returns (open the map, the key is ours, "back" held).
+    pub fn poll(&mut self, held: bool, ready: bool, open: bool, now: u64) -> (bool, bool, bool) {
+        let pressed = held && !self.held;
+        self.held = held;
+        if !ready {
+            self.back_until = 0;
+            return (false, false, false);
+        }
+        if pressed && open {
+            self.back_until = now + BACK_MS;
+        }
+        (pressed && !open, held, now < self.back_until)
+    }
+}
+
+/// The keys that closed the chat line or the panel, until they are let go: Escape would open the
+/// game's pause menu.
+static LATCH: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+/// Whether keys taken a poll ago still are.
+fn latched(latch: &mut Vec<u8>, down: &[u8], taken: bool) -> bool {
+    if taken {
+        *latch = down.iter().copied().filter(|k| crate::hub::KEYS.contains(k)).collect();
+    } else {
+        latch.retain(|k| down.contains(k));
+    }
+    !latch.is_empty()
+}
+
+static MAP_KEY: Mutex<MapKey> = Mutex::new(MapKey { held: false, back_until: 0 });
+
 static CHAT: Mutex<Chat> = Mutex::new(Chat { open: false, input: String::new(), opened_at: 0, held: Vec::new() });
 
 fn chat() -> std::sync::MutexGuard<'static, Chat> {
@@ -128,6 +229,8 @@ fn chat() -> std::sync::MutexGuard<'static, Chat> {
 
 pub(crate) fn reset() {
     *chat() = Chat::default();
+    *crate::hub::hub() = None;
+    *crate::shops::desk() = None;
 }
 
 /// Whether the overlay has something to draw: the client is installed.
@@ -135,27 +238,102 @@ pub fn active() -> bool {
     crate::active() || crate::shared().is_some()
 }
 
+/// Whether something is typed: the chat line, or a name in the panel.
 pub fn chat_open() -> bool {
-    chat().open
+    chat().open || crate::hub::hub().as_ref().is_some_and(|h| h.open && h.typing.is_some())
 }
 
-/// The keys held this poll (virtual-key codes). `true`: the chat line is open and the keys are
-/// not the game's.
-pub fn on_keys(down: &[u8]) -> bool {
+/// The panel's turn with the keys.
+fn panel_keys(d: &Down, chatting: bool, now: u64) -> crate::hub::Taken {
+    let Some(shared) = crate::shared() else { return Default::default() };
+    let my_pos = crate::my_position();
+    let (known, may) = {
+        let sh = shared.lock().unwrap_or_else(|e| e.into_inner());
+        let may = sh.state.is_welcomed() && sh.playing.is_some() && !MAP_OPEN.load(Ordering::Relaxed);
+        (crate::hub::Known::of(&sh, my_pos), may)
+    };
+    let down = if chatting { &[][..] } else { d.keys };
+    let mut hub = crate::hub::hub();
+    let (taken, ask) = hub.get_or_insert_default().poll(down, d.menu, may, now, known);
+    if let Some((number, ask)) = ask {
+        crate::send(crate::net::Outgoing::Ask { number, ask });
+    }
+    taken
+}
+
+fn may_phone() -> bool {
+    crate::shared().is_some_and(|sh| {
+        let sh = sh.lock().unwrap_or_else(|e| e.into_inner());
+        sh.state.is_welcomed() && sh.playing.is_some() && !map_shows()
+    })
+}
+
+/// Our own shops' turn with the keys, when nothing else has them.
+fn shop_keys(d: &Down, free: bool, now: u64) -> crate::shops::Taken {
+    let may = free && may_phone() && !crate::phone::is_open() && crate::hub::hub().as_ref().is_none_or(|h| !h.open);
+    // The arrows move through the list: they do not open it.
+    let act: Vec<u8> = d.act.iter().copied().filter(|k| !crate::hub::KEYS.contains(k)).collect();
+    crate::shops::desk().as_mut().map_or_else(Default::default, |s| s.poll(d.keys, &act, may, now))
+}
+
+/// The keys held this poll: what the game gets of them.
+pub fn on_keys(d: Down) -> Keys {
     if !active() {
-        return false;
+        return Keys::default();
     }
-    let (act, open) = chat().keys(down, crate::now_ms());
+    let (down, map_keys) = (d.keys, d.map);
+    let now = crate::now_ms();
+    let typing = crate::hub::hub().as_ref().is_some_and(|h| h.open && h.typing.is_some());
+    // A name being typed has the letters; the chat line then sees none of them.
+    let was_open = chat().open;
+    let (act, open) = if typing { (Act::None, false) } else { chat().keys(down, now) };
+    let panel = panel_keys(&d, open || was_open, now);
     if let Act::Send(text) = act {
-        crate::send(crate::net::Outgoing::Say(text));
+        match text.as_str() {
+            "/perso" | "/personnages" => crate::send(crate::net::Outgoing::Ask {
+                number: crate::net::ASK_LEAVE,
+                ask: seventh_proto::roster::Ask::Leave,
+            }),
+            "/boutique" => crate::shops::bring_circle(),
+            _ => crate::send(crate::net::Outgoing::Say(text)),
+        }
     }
-    open
+    let all = open || panel.all;
+    let map_held = !all && down.iter().any(|k| map_keys.contains(k));
+    let (wish, map, back) = MAP_KEY.lock().unwrap_or_else(|e| e.into_inner()).poll(
+        map_held,
+        MAP_READY.load(Ordering::Relaxed) && crate::active(),
+        MAP_OPEN.load(Ordering::Relaxed),
+        crate::now_ms(),
+    );
+    if wish {
+        MAP_WISH.store(true, Ordering::Relaxed);
+    }
+    rank::meter().hud_key(d.hud && !all && !panel.panel, now);
+    let phoning = !all && down.iter().any(|k| d.phone.contains(k));
+    if crate::phone::key(phoning, may_phone()) && let Some(h) = crate::hub::hub().as_mut() {
+        h.open = false;
+    }
+    let shop = shop_keys(&d, !all && !was_open, now);
+    let closed = crate::phone::just_closed();
+    let mut latch = LATCH.lock().unwrap_or_else(|e| e.into_inner());
+    let held = latched(&mut latch, down, all || was_open || panel.panel || shop.panel || closed);
+    Keys { all, map, back, menu: true, panel: panel.panel || held, act: shop.act }
 }
 
 /// A typed character (`WM_CHAR`'s `wParam`). `true`: taken by the chat line.
 pub fn on_char(c: u32) -> bool {
     if !active() {
         return false;
+    }
+    if crate::menu::is_open() {
+        return crate::menu::char(c);
+    }
+    if crate::phone::char(c) {
+        return true;
+    }
+    if crate::hub::hub().as_mut().is_some_and(|h| h.char(c)) {
+        return true;
     }
     chat().char(c, crate::now_ms())
 }
@@ -183,20 +361,60 @@ pub fn world_to_screen(cam: &CameraPose, world: [f32; 3]) -> Option<(f32, f32)> 
     Some((nx * 0.5 + 0.5, 0.5 - ny * 0.5))
 }
 
-/// The connection badge's text and colour.
-pub fn badge(state: &ConnState, rtt_ms: Option<u64>, players: usize, socket_error: Option<&str>) -> (String, Rgba) {
+/// The connection badge's text and colour: `players` are all those on the server, me included,
+/// `max` how many it takes, once it said so.
+pub fn badge(state: &ConnState, rtt_ms: Option<u64>, players: usize, max: Option<u8>, socket_error: Option<&str>) -> (String, Rgba) {
     match state {
         ConnState::Welcomed { .. } => {
             let ping = rtt_ms.map_or("- ms".to_string(), |r| format!("{r} ms"));
-            let p = if players == 1 { "1 player".to_string() } else { format!("{players} players") };
-            (format!("7th online · {ping} · {p} near"), vd::STATUS_SUCCESS)
+            let count = match max {
+                Some(max) => format!("{players} / {max} joueurs"),
+                None if players == 1 => "1 joueur".to_string(),
+                None => format!("{players} joueurs"),
+            };
+            (format!("7th · {ping} · {count} en ligne"), vd::STATUS_SUCCESS)
         }
         ConnState::Connecting => match socket_error {
-            Some(e) => (format!("7th online · no socket: {e}"), vd::STATUS_DANGER),
-            None => ("7th online · connecting".to_string(), vd::STATUS_WARNING),
+            Some(_) => ("7th · serveur introuvable".to_string(), vd::STATUS_DANGER),
+            None => ("7th · connexion…".to_string(), vd::STATUS_WARNING),
         },
-        ConnState::Refused(why) => (format!("7th online · refused: {why}"), vd::STATUS_DANGER),
-        ConnState::Lost => ("7th online · connection lost, retrying".to_string(), vd::STATUS_WARNING),
+        ConnState::Refused(why) => (format!("7th · {}", refusal(why)), vd::STATUS_DANGER),
+        ConnState::Lost => ("7th · connexion perdue, nouvel essai".to_string(), vd::STATUS_WARNING),
+    }
+}
+
+/// What the character menu says while the server is not there.
+pub(crate) fn trouble(state: &ConnState, socket_error: Option<&str>) -> Option<String> {
+    match state {
+        ConnState::Welcomed { .. } => None,
+        ConnState::Connecting if socket_error.is_some() => Some("Serveur introuvable, nouvel essai…".into()),
+        ConnState::Connecting => Some("Connexion au serveur…".into()),
+        ConnState::Lost => Some("Connexion perdue, nouvel essai…".into()),
+        ConnState::Refused(why) => {
+            let why = refusal(why);
+            let mut c = why.chars();
+            Some(c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect()))
+        }
+    }
+}
+
+/// The server's reason, for the player.
+fn refusal(why: &str) -> String {
+    match why {
+        "bad token" => "session expirée : relance depuis le launcher".into(),
+        "no character" => "aucun personnage sélectionné".into(),
+        "server full" => "serveur plein".into(),
+        "banned" => "tu es banni de ce serveur".into(),
+        "kicked" => "expulsé par un administrateur".into(),
+        "cheat: moves" => "exclu : déplacements impossibles".into(),
+        "cheat: clock" => "exclu : vitesse du jeu modifiée".into(),
+        "cheat: check silent" => "exclu : la vérification anti-triche ne répond plus".into(),
+        _ if why.starts_with("banned ") => format!("banni jusqu'au {} UTC", &why[7..]),
+        _ if why.starts_with("kicked: ") => format!("expulsé : {}", &why[8..]),
+        _ if why.starts_with("mod: ") => format!("mod interdit en ligne : {}", &why[5..]),
+        _ if why.starts_with("protocol ") => "version du jeu trop ancienne : mets 7th à jour".into(),
+        _ if why.starts_with("logged in elsewhere") => "connecté ailleurs avec ce compte".into(),
+        other => format!("refusé : {other}"),
     }
 }
 
@@ -222,46 +440,96 @@ pub fn overlay_lines() -> Vec<(String, Rgba)> {
     for (from, text) in chat_lines(&sh.chat, now) {
         out.push((format!("{from}: {text}"), vd::TEXT_PRIMARY));
     }
-    let players = sh.players_near(None, TAG_RANGE_M, sh.server_now(now));
-    let (text, color) = badge(&sh.state, sh.rtt_ms, players, sh.socket_error.as_deref());
+    let (text, color) = badge(&sh.state, sh.rtt_ms, sh.players_online(), sh.count.map(|c| c.1), sh.socket_error.as_deref());
     out.push((text, color));
     out
 }
 
-const PLATE: Rgba = Rgba::hex(0x101318).with_alpha(220);
-const WHITE: Rgba = Rgba::hex(0xFFFFFF);
-const MARGIN: f32 = 24.0;
-const ROW_H: f32 = 20.0;
+/// `12345` as `12 345`.
+pub(crate) fn spaced(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(' ');
+        }
+        out.push(c);
+    }
+    out
+}
 
-/// Paints the badge, the chat and the name tags. Called inside an open slot of the packet, with
-/// the screen origin.
-pub fn paint(p: &mut Painter) {
+const ROW_H: f32 = 23.0;
+
+/// The badge, under the game's map: a point of its colour and the words.
+fn corner(p: &mut Painter, text: &str, color: Rgba) {
+    let y = p.full_h() - 9.0;
+    let dot = |p: &mut Painter, r: f32, color: Rgba| p.rect(Rect::new(look::LEFT + 5.0 - r, y - 4.6 - r, 2.0 * r, 2.0 * r), color, r);
+    dot(p, 5.5, look::INK);
+    dot(p, 4.0, color);
+    look::outlined(p, text, look::LEFT + 17.0, y, look::HINT, look::PAPER);
+}
+
+/// The chat over the game's map, or beside the panel (`x`); `input`: the line being typed.
+fn talk(p: &mut Painter, x: f32, rows: &[(String, String)], input: Option<&str>) {
+    let mut y = look::above_map(p) - 14.0;
+    if let Some(input) = input {
+        let line = format!("{input}_");
+        let tw = p.measure(&line, look::TEXT, false).max(300.0);
+        look::plate(p, Rect::new(x, y - 23.0, (tw + 60.0) * 1.12, 34.0), look::BLUE);
+        p.text(&line, x + 18.0, y, look::TEXT, look::PAPER, false);
+        y -= ROW_H + 16.0;
+    }
+    for (from, text) in rows.iter().rev() {
+        let w = look::outlined(p, from, x, y, look::SMALL, look::BLUE);
+        look::outlined(p, text, x + w + 8.0, y, SAID, look::PAPER);
+        y -= ROW_H;
+    }
+}
+
+const SAID: TypeToken = TypeToken { size: 15.0, line: 20.0, semibold: false };
+
+/// Paints the character menu, or the badge, the chat and the name tags. Called inside an open slot
+/// of the packet, with the screen origin. `behind`: the settings panel is open over the menu.
+pub fn paint(p: &mut Painter, behind: bool) {
     let Some(shared) = crate::shared() else { return };
+    if crate::menu::is_open() {
+        if !behind {
+            p.set_screen_origin();
+            p.set_opacity(1.0);
+            crate::menu::with(|m| crate::menu_paint::paint(p, m));
+        }
+        return;
+    }
     let now = crate::now_ms();
-    let (state, rtt, socket_error, chat_rows, tags, my_pos) = {
+    let ((text, color), chat_rows, tags, who, news, notices) = {
         let sh = shared.lock().unwrap_or_else(|e| e.into_inner());
         let server_now = sh.server_now(now);
-        let my_pos = crate::my_position();
-        let players = sh.players_near(my_pos, 300.0, server_now);
-        let tags: Vec<(String, [f32; 3])> = sh
+        let mates: Vec<u16> = sh.party.iter().filter_map(|p| p.group.as_ref()).flat_map(|g| &g.members).map(|m| m.net).collect();
+        let tags: Vec<(String, Option<u16>, [f32; 3], bool)> = sh
             .remotes
             .values()
             .filter_map(|r| {
                 let t = server_now?;
                 let pose = r.timeline.at(t.wrapping_sub(crate::tick::PLAYBACK_DELAY_MS))?;
-                Some((r.name.clone(), pose.pos))
+                Some((r.name.clone(), r.level, pose.pos, mates.contains(&r.net)))
             })
             .collect();
-        (sh.state.clone(), sh.rtt_ms, sh.socket_error.clone(), chat_lines(&sh.chat, now), tags, (players, my_pos))
+        let badge = badge(&sh.state, sh.rtt_ms, sh.players_online(), sh.count.map(|c| c.1), sh.socket_error.as_deref());
+        let notices: Vec<(String, u64)> = sh.notices.iter().cloned().collect();
+        let news: Vec<News> = sh.news.iter().copied().collect();
+        (badge, chat_lines(&sh.chat, now), tags, sh.playing.as_ref().map(|c| (c.id, c.xp)), news, notices)
     };
-    let (players, my_pos) = my_pos;
+    let my_pos = crate::my_position();
     p.set_screen_origin();
     p.set_opacity(1.0);
     let (w, h) = (p.full_w(), p.full_h());
 
     // Name tags.
     if let Some(cam) = CAMERA.get().and_then(|f| f()) {
-        for (name, pos) in &tags {
+        if !behind && !map_shows() {
+            crate::circle::paint(p, &cam, w, h);
+        }
+        for (name, level, pos, mate) in &tags {
             let dist = my_pos.map(|m| ((pos[0] - m[0]).powi(2) + (pos[1] - m[1]).powi(2) + (pos[2] - m[2]).powi(2)).sqrt());
             if dist.is_some_and(|d| d > TAG_RANGE_M) {
                 continue;
@@ -271,51 +539,108 @@ pub fn paint(p: &mut Painter) {
             if !(-0.1..=1.1).contains(&nx) || !(-0.1..=1.1).contains(&ny) {
                 continue;
             }
-            let (x, y) = (nx * w, ny * h);
-            let label = match dist {
-                Some(d) => format!("{name} · {d:.0} m"),
-                None => name.clone(),
-            };
-            let tw = p.measure(&label, ty::CAPTION, false);
-            p.rect(Rect::new(x - tw * 0.5 - 6.0, y - 15.0, tw + 12.0, ROW_H), PLATE, 4.0);
-            p.text_center(&label, x, y, ty::CAPTION, WHITE);
+            tag(p, nx * w, ny * h, name, *level, dist, *mate);
         }
     }
 
-    // Chat (above the badge) and its input line.
+    // The level, the chat and its input line, the badge.
     let (chat_open, input) = {
         let c = chat();
         (c.open, c.input.clone())
     };
-    let badge_y = h - MARGIN;
-    let mut y = badge_y - ROW_H - 8.0;
-    if chat_open {
-        let line = format!("> {input}_");
-        let tw = p.measure(&line, ty::BODY, false).max(240.0);
-        p.rect(Rect::new(MARGIN - 8.0, y - 16.0, tw + 16.0, ROW_H + 2.0), PLATE, 4.0);
-        p.text(&line, MARGIN, y, ty::BODY, WHITE, false);
-        y -= ROW_H + 4.0;
+    if let Some(v) = crate::rank::meter().step(now, who) {
+        crate::rank::paint(p, &v, &news, now);
     }
-    for (from, text) in chat_rows.iter().rev() {
-        let line = format!("{from}: {text}");
-        let tw = p.measure(&line, ty::CAPTION, false);
-        p.rect(Rect::new(MARGIN - 6.0, y - 14.0, tw + 12.0, ROW_H - 1.0), PLATE, 3.0);
-        p.text(&line, MARGIN, y, ty::CAPTION, vd::TEXT_PRIMARY, false);
-        y -= ROW_H;
-    }
+    let panel = !behind && crate::hub::hub().as_ref().is_some_and(|h| h.open);
+    let x = if panel { look::BESIDE } else { look::LEFT };
+    talk(p, x, &chat_rows, chat_open.then_some(input.as_str()));
+    corner(p, &text, color);
 
-    // The badge, bottom left.
-    let (text, color) = badge(&state, rtt, players, socket_error.as_deref());
-    let tw = p.measure(&text, ty::CAPTION, true);
-    let r = Rect::new(MARGIN - 8.0, badge_y - 15.0, tw + 16.0 + 14.0, ROW_H + 2.0);
-    p.rect(r, PLATE, 4.0);
-    p.rect(Rect::new(r.x + 6.0, r.y + 7.0, 8.0, 8.0), color, 4.0);
-    p.text(&text, MARGIN + 14.0, badge_y, ty::CAPTION, vd::TEXT_PRIMARY, true);
+    if behind {
+        return;
+    }
+    if let Some(d) = crate::shops::desk().as_mut().filter(|_| !map_shows()) {
+        crate::shops_paint::paint(p, d, now);
+    }
+    let mut hub = crate::hub::hub();
+    let Some(h) = hub.as_mut() else { return };
+    crate::hub_paint::notices(p, &notices, h.open, h.key, now);
+    if h.open {
+        crate::hub_paint::paint(p, h, now);
+    }
 }
 
+/// A player's name over their head, their level in its emblem before it; blue for one of the group.
+fn tag(p: &mut Painter, x: f32, y: f32, name: &str, level: Option<u16>, dist: Option<f32>, mate: bool) {
+    let far = dist.map(|d| format!("{d:.0} m")).unwrap_or_default();
+    let (nw, fw) = (p.measure(name, TAG, false), p.measure(&far, look::HINT, false));
+    let r = crate::rank::SMALL_R;
+    let lead = if level.is_some() { 2.0 * r + 6.0 } else { 0.0 };
+    let mut at = x - (lead + nw + 8.0 + fw) * 0.5;
+    if let Some(level) = level {
+        crate::rank::small(p, [at + r, y - 6.0], level);
+        at += lead;
+    }
+    look::outlined(p, name, at, y, TAG, if mate { look::BLUE } else { look::PAPER });
+    look::outlined(p, &far, at + nw + 8.0, y, look::HINT, look::SOFT);
+}
+
+const TAG: TypeToken = TypeToken { size: 17.0, line: 24.0, semibold: true };
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// `LARP_MENU_SHOTS=<dir>`: what `draw` puts on the screen, as a picture.
+    pub(crate) fn shot(name: &str, (w, h): (u32, u32), draw: impl FnOnce(&mut Painter)) {
+        let Some(dir) = std::env::var_os("LARP_MENU_SHOTS").map(std::path::PathBuf::from) else { return };
+        let mut scene = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            // A pale sky over a darker ground.
+            let sky = [150, 185, 215].map(|c: u32| if y < h / 2 { c + 40 * y / h } else { c / 2 });
+            for _ in 0..w {
+                scene.extend([sky[0] as u8, sky[1] as u8, sky[2] as u8, 255]);
+            }
+        }
+        over(&larp_ui::raster::Image { width: w, height: h, rgba: scene }, &dir.join(name), draw);
+    }
+
+    /// The same over every picture (PNG) of `LARP_MENU_SCENES`, in 1080 and 2160 lines, with the
+    /// place of the game's map marked; over a plain one without it.
+    pub(crate) fn shots(name: &str, draw: impl Fn(&mut Painter)) {
+        let Some(scenes) = std::env::var_os("LARP_MENU_SCENES") else { return shot(&format!("{name}.png"), (1920, 1080), draw) };
+        let Some(dir) = std::env::var_os("LARP_MENU_SHOTS").map(std::path::PathBuf::from) else { return };
+        for scene in std::fs::read_dir(scenes).unwrap().map(|f| f.unwrap().path()) {
+            let from = larp_ui::soft::decode_png(&std::fs::read(&scene).unwrap()).unwrap();
+            for (w, h) in [(1920u32, 1080u32), (3840, 2160)] {
+                let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+                for (y, x) in (0..h).flat_map(|y| (0..w).map(move |x| (y, x))) {
+                    let i = ((y * from.height / h * from.width + x * from.width / w) * 4) as usize;
+                    rgba.extend_from_slice(&from.rgba[i..i + 4]);
+                }
+                let file = format!("{name}-{}-{h}.png", scene.file_stem().unwrap().to_string_lossy());
+                over(&larp_ui::raster::Image { width: w, height: h, rgba }, &dir.join(file), |p| {
+                    p.rect(Rect::new(31.5, 883.5, 302.4, 168.0), Rgba::hex(0x808890).with_alpha(150), 14.0);
+                    draw(p);
+                });
+            }
+        }
+    }
+
+    fn over(scene: &larp_ui::raster::Image, file: &std::path::Path, draw: impl FnOnce(&mut Painter)) {
+        use larp_ui::primitives::{FramePacket, OutputSpec};
+        let mut text = larp_ui::text::TextSystem::new();
+        let mut packet = FramePacket::with_capacity();
+        packet.reset(OutputSpec::new(scene.width, scene.height, 1), 1);
+        let mut p = Painter::new(&mut packet, &mut text);
+        p.begin_slot(larp_ui::primitives::SLOT_MIDDLE);
+        p.set_screen_origin();
+        draw(&mut p);
+        assert!(p.error().is_none(), "{file:?}: {:?}", p.error());
+        packet.finish();
+        let img = larp_ui::raster::render(&packet, scene, text.atlas().pixels(), larp_ui::text::ATLAS_SIZE, larp_ui::shade::UiParams::default());
+        larp_ui::soft::write_png(&img, file).unwrap();
+    }
 
     #[test]
     fn chat_keys_open_type_send_cancel() {
@@ -345,6 +670,47 @@ mod tests {
     }
 
     #[test]
+    fn a_key_that_closed_something_is_not_the_games_until_let_go() {
+        let mut l = Vec::new();
+        assert!(!latched(&mut l, &[VK_ESCAPE], false), "pressed for the game");
+        assert!(latched(&mut l, &[VK_ESCAPE, 0x57], true));
+        assert!(latched(&mut l, &[VK_ESCAPE, 0x57], false), "still held");
+        assert!(!latched(&mut l, &[0x57], false));
+        assert!(!latched(&mut l, &[VK_ESCAPE], false), "pressed again");
+    }
+
+    #[test]
+    fn amounts_are_written_in_threes() {
+        assert_eq!([0, 999, 1_000, 10_000_000].map(spaced), ["0", "999", "1 000", "10 000 000"]);
+    }
+
+    #[test]
+    fn name_tags_the_chat_and_the_corner_as_pictures() {
+        shots("7-tags", |p| {
+            for (i, (name, level)) in [("Ana", Some(7)), ("Zoë", Some(128)), ("Marcus", Some(1000)), ("Invité", None)].into_iter().enumerate() {
+                tag(p, 700.0 + 170.0 * i as f32, 300.0 + 90.0 * i as f32, name, level, Some(12.0), i == 1);
+            }
+            let said = [("Zoë", "on se retrouve à la plage ?"), ("7th", "Lou est entré dans le monde"), ("Marcus", "j'arrive dans deux minutes")];
+            talk(p, look::LEFT, &said.map(|(a, b)| (a.into(), b.into())), Some("j'y suis"));
+            corner(p, "7th · 24 ms · 3 / 32 joueurs en ligne", vd::STATUS_SUCCESS);
+        });
+    }
+
+    #[test]
+    fn the_map_key_opens_then_closes_the_map_and_is_the_games_before() {
+        let mut m = MapKey::default();
+        assert_eq!(m.poll(true, false, false, 0), (false, false, false), "the story still runs: the game's key");
+        assert_eq!(m.poll(false, true, false, 10), (false, false, false));
+        assert_eq!(m.poll(true, true, false, 20), (true, true, false), "opens");
+        assert_eq!(m.poll(true, true, false, 30), (false, true, false), "held: once");
+        assert_eq!(m.poll(true, true, true, 40), (false, true, false), "still held as the map comes up: not closed");
+        assert_eq!(m.poll(false, true, true, 50), (false, false, false));
+        assert_eq!(m.poll(true, true, true, 60), (false, true, true), "closes with back");
+        assert_eq!(m.poll(false, true, true, 209), (false, false, true));
+        assert_eq!(m.poll(false, true, false, 210), (false, false, false));
+    }
+
+    #[test]
     fn world_to_screen_with_a_camera_looking_north() {
         // Camera at the origin, right = +x, up = +z, back = -y (looking along +y).
         let cam = CameraPose {
@@ -365,13 +731,17 @@ mod tests {
 
     #[test]
     fn badge_and_chat_lines() {
-        let (t, c) = badge(&ConnState::Welcomed { id: 1 }, Some(42), 1, None);
-        assert_eq!(t, "7th online · 42 ms · 1 player near");
+        let (t, c) = badge(&ConnState::Welcomed { id: 1 }, Some(42), 1, Some(32), None);
+        assert_eq!(t, "7th · 42 ms · 1 / 32 joueurs en ligne");
         assert_eq!(c, vd::STATUS_SUCCESS);
-        let (t, _) = badge(&ConnState::Welcomed { id: 1 }, None, 3, None);
-        assert_eq!(t, "7th online · - ms · 3 players near");
-        assert_eq!(badge(&ConnState::Refused("bad token".into()), None, 0, None).0, "7th online · refused: bad token");
-        assert_eq!(badge(&ConnState::Connecting, None, 0, Some("x: no address")).1, vd::STATUS_DANGER);
+        let (t, _) = badge(&ConnState::Welcomed { id: 1 }, None, 3, None, None);
+        assert_eq!(t, "7th · - ms · 3 joueurs en ligne");
+        let refused = badge(&ConnState::Refused("bad token".into()), None, 1, None, None).0;
+        assert_eq!(refused, "7th · session expirée : relance depuis le launcher");
+        assert_eq!(refusal("mod: vise-menu.asi"), "mod interdit en ligne : vise-menu.asi");
+        assert_eq!(refusal("banned 2026-12-28 14:05"), "banni jusqu'au 2026-12-28 14:05 UTC");
+        assert_eq!(refusal("kicked: insultes"), "expulsé : insultes");
+        assert_eq!(badge(&ConnState::Connecting, None, 1, None, Some("no address")).1, vd::STATUS_DANGER);
         let mut chat = VecDeque::new();
         for i in 0..12u64 {
             chat.push_back(ChatLine { from: format!("p{i}"), text: "x".into(), at: 1000 + i });

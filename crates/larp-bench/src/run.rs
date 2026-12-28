@@ -510,12 +510,12 @@ pub const MASKED: &str = "<masqué>";
 /// The `LARP_*` variables of `vars`, sorted by name; a value whose name
 /// contains `TOKEN`, `SECRET`, `KEY`, `PASSWORD` or `WEBHOOK` is replaced
 /// with [`MASKED`], so that `LARP_ONLINE_TOKEN` never reaches a file; so is a
-/// folder of the PC, which names the Windows account.
+/// folder of the PC, which names the Windows account, and the game server's address.
 pub fn larp_env(vars: impl Iterator<Item = (String, String)>) -> BTreeMap<String, String> {
     vars.filter(|(k, _)| k.starts_with("LARP_"))
         .map(|(k, v)| {
             let upper = k.to_ascii_uppercase();
-            let secret = ["TOKEN", "SECRET", "KEY", "PASSWORD", "WEBHOOK"].iter().any(|w| upper.contains(w));
+            let secret = ["TOKEN", "SECRET", "KEY", "PASSWORD", "WEBHOOK", "ONLINE_SERVER"].iter().any(|w| upper.contains(w));
             (k, if secret || names_a_folder(&v) { MASKED.to_owned() } else { v })
         })
         .collect()
@@ -867,6 +867,7 @@ mod tests {
             ("PATH", "C:\\x"),
             ("LARP_RR", "1"),
             ("LARP_ONLINE_TOKEN", "s3cret"),
+            ("LARP_ONLINE_SERVER", "192.0.2.7:7791"),
             ("LARP_SOME_WEBHOOK", "https://x"),
             ("larp_lower", "kept"),
             ("LARP_API_KEY_FILE", "k"),
@@ -876,12 +877,13 @@ mod tests {
             ("LARP_NET_DIR", "\\\\pc-ana\\jeu"),
         ];
         let env = larp_env(vars.iter().map(|(k, v)| (k.to_string(), v.to_string())));
-        assert_eq!(env.keys().map(String::as_str).collect::<Vec<_>>(), ["LARP_API_KEY_FILE", "LARP_BENCH_UPLOAD", "LARP_CACHE_DIR", "LARP_DATA_DIR", "LARP_NET_DIR", "LARP_ONLINE_TOKEN", "LARP_RR", "LARP_SOME_WEBHOOK"]);
+        assert_eq!(env.keys().map(String::as_str).collect::<Vec<_>>(), ["LARP_API_KEY_FILE", "LARP_BENCH_UPLOAD", "LARP_CACHE_DIR", "LARP_DATA_DIR", "LARP_NET_DIR", "LARP_ONLINE_SERVER", "LARP_ONLINE_TOKEN", "LARP_RR", "LARP_SOME_WEBHOOK"]);
         for folder in ["LARP_CACHE_DIR", "LARP_DATA_DIR", "LARP_NET_DIR"] {
             assert_eq!(env[folder], MASKED, "{folder}");
         }
         assert_eq!(env["LARP_BENCH_UPLOAD"], "http://192.0.2.1:7790");
         assert_eq!(env["LARP_ONLINE_TOKEN"], MASKED);
+        assert_eq!(env["LARP_ONLINE_SERVER"], MASKED);
         assert_eq!(env["LARP_SOME_WEBHOOK"], MASKED);
         assert_eq!(env["LARP_API_KEY_FILE"], MASKED);
         assert_eq!(env["LARP_RR"], "1");
@@ -890,7 +892,7 @@ mod tests {
         let json = serde_json::to_string(&run).unwrap();
         assert!(!json.contains("s3cret") && json.contains("<masqué>"));
         let text = report_fr(&run, None);
-        assert!(text.contains("Variables LARP_ : 8\n  LARP_API_KEY_FILE=<masqué>\n"), "{text}");
+        assert!(text.contains("Variables LARP_ : 9\n  LARP_API_KEY_FILE=<masqué>\n"), "{text}");
         assert!(text.contains("  LARP_RR=1\n") && !text.contains("s3cret"));
         let empty: Run = serde_json::from_str(&serde_json::to_string(&a_run()).unwrap()).unwrap();
         assert!(empty.env.is_empty());
