@@ -24,6 +24,9 @@ const SAME_COS: f32 = 0.999_997_6;
 const SAME_M: f32 = 0.004;
 /// Once a bone moved this much under its parent its place is sent too.
 const MOVED_M: f32 = 0.005;
+/// With more of them moving than one pose holds (a face has hundreds), those that move the most of
+/// the body are in each, and this many of the others take turns.
+const SHARE: usize = 48;
 /// Nothing of a body is further from it.
 const BODY_M: f32 = 30.0;
 
@@ -84,8 +87,11 @@ fn reach(d: &Drawn) -> Vec<f32> {
 pub struct Looker {
     due: u64,
     looked: Option<u64>,
-    /// The last one sent, and when.
-    sent: Option<(u64, Bones)>,
+    /// The places last sent, and when; each bone's turn as last sent.
+    sent: Option<(u64, Vec<(u16, [f32; 3])>)>,
+    said: Vec<Option<[f32; 4]>>,
+    /// Whose turn it is among those that share.
+    turn_of: usize,
     seq: u16,
     /// Each bone's place at first, and whether it ever left it.
     first: Vec<[f32; 3]>,
@@ -122,6 +128,7 @@ impl Looker {
         if self.first.len() != d.len() {
             self.first = self.joints.iter().map(|j| j.map_or([f32::NAN; 3], |j| j.1)).collect();
             self.moved = vec![false; d.len()];
+            self.said = vec![None; d.len()];
         }
         for (i, j) in self.joints.iter().enumerate() {
             let Some((_, at)) = j else { continue };
@@ -132,18 +139,28 @@ impl Looker {
         }
         let mut turns: Vec<usize> = (0..d.len()).filter(|&i| i < ROOTS || animated(i) && self.joints[i].is_some()).collect();
         let mut places: Vec<usize> = turns.iter().copied().filter(|&i| i < ROOT_PLACES || self.moved[i]).collect();
+        let at = |i: usize| self.joints[i].unwrap_or_default();
+        // Looked at before some are left for the next pose: those are still to be said.
+        let still = turns.iter().all(|&i| self.said[i].is_some_and(|q| same_turn(q, at(i).0)));
         if turns.len() > MAX_TURNS || places.len() > MAX_PLACES {
             // Those that move the most of the body.
             let reach = reach(d);
-            let most = |of: &mut Vec<usize>, first: usize, n: usize| {
-                of[first..].sort_by(|&a, &b| reach[b].total_cmp(&reach[a]).then(a.cmp(&b)));
-                of.truncate(n);
-                of.sort_unstable();
-            };
-            most(&mut turns, ROOTS, MAX_TURNS);
-            most(&mut places, ROOT_PLACES, MAX_PLACES);
+            let sort = |of: &mut [usize]| of.sort_by(|&a, &b| reach[b].total_cmp(&reach[a]).then(a.cmp(&b)));
+            if turns.len() > MAX_TURNS {
+                sort(&mut turns[ROOTS..]);
+                let mut rest = turns.split_off(MAX_TURNS - SHARE);
+                rest.sort_unstable();
+                let from = self.turn_of % rest.len();
+                turns.extend(rest.iter().cycle().skip(from).take(SHARE));
+                self.turn_of = (from + SHARE) % rest.len();
+                turns.sort_unstable();
+            }
+            if places.len() > MAX_PLACES {
+                sort(&mut places[ROOT_PLACES..]);
+                places.truncate(MAX_PLACES);
+                places.sort_unstable();
+            }
         }
-        let at = |i: usize| self.joints[i].unwrap_or_default();
         let b = Bones {
             seq: self.seq.wrapping_add(1),
             t: 0,
@@ -152,11 +169,12 @@ impl Looker {
             turns: turns.into_iter().map(|i| (i as u16, at(i).0)).collect(),
             places: places.into_iter().map(|i| (i as u16, at(i).1)).collect(),
         };
-        if self.sent.as_ref().is_some_and(|(t, s)| now.saturating_sub(*t) < STILL_EVERY_MS && same(s, &b)) {
+        if still && self.sent.as_ref().is_some_and(|(t, p)| now.saturating_sub(*t) < STILL_EVERY_MS && same_places(p, &b.places)) {
             return None;
         }
         self.seq = b.seq;
-        self.sent = Some((now, b.clone()));
+        self.sent = Some((now, b.places.clone()));
+        b.turns.iter().for_each(|&(i, q)| self.said[i as usize] = Some(q));
         Some(b)
     }
 
@@ -166,12 +184,12 @@ impl Looker {
     }
 }
 
-fn same(a: &Bones, b: &Bones) -> bool {
-    a.rig == b.rig
-        && a.turns.len() == b.turns.len()
-        && a.places.len() == b.places.len()
-        && a.turns.iter().zip(&b.turns).all(|(p, q)| p.0 == q.0 && (0..4).map(|k| p.1[k] * q.1[k]).sum::<f32>().abs() > SAME_COS)
-        && a.places.iter().zip(&b.places).all(|(p, q)| p.0 == q.0 && apart(p.1, q.1) < SAME_M)
+pub(super) fn same_turn(a: [f32; 4], b: [f32; 4]) -> bool {
+    (0..4).map(|k| a[k] * b[k]).sum::<f32>().abs() > SAME_COS
+}
+
+fn same_places(a: &[(u16, [f32; 3])], b: &[(u16, [f32; 3])]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(p, q)| p.0 == q.0 && apart(p.1, q.1) < SAME_M)
 }
 
 #[cfg(test)]
@@ -251,8 +269,27 @@ mod tests {
         let b = Looker::default().look(0, &d, |_| true).unwrap();
         assert_eq!(b.turns.len(), MAX_TURNS);
         // In one line the first reach the furthest.
-        assert!(b.turns.iter().enumerate().all(|(i, t)| i == t.0 as usize));
+        assert!(b.turns.iter().take(MAX_TURNS - SHARE).enumerate().all(|(i, t)| i == t.0 as usize));
         assert!(b.encode().len() < 1_190);
+    }
+
+    #[test]
+    fn the_others_take_turns_until_all_is_said_and_then_it_is_still() {
+        let mut body = Body::new(300);
+        let mut l = Looker::default();
+        let mut said = std::collections::BTreeSet::new();
+        let mut sent = 0;
+        for now in (0..100).step_by(16) {
+            let Some(b) = l.look(now, &drawn(&body), |_| true) else { break };
+            assert!(b.turns.windows(2).all(|w| w[0].0 < w[1].0), "in order, none twice");
+            said.extend(b.turns.iter().map(|t| t.0));
+            sent += 1;
+        }
+        assert_eq!((said.len(), sent), (300, (300 - MAX_TURNS + SHARE).div_ceil(SHARE)));
+        // A finger alone is told within as many poses.
+        body.draw(290, pitch(0.5), [0.0, 0.0, 29.0]);
+        let told = (1_000..1_100).step_by(16).filter_map(|now| l.look(now, &drawn(&body), |_| true));
+        assert!(told.into_iter().any(|b| b.turns.iter().any(|t| t.0 == 290)));
     }
 
     #[test]

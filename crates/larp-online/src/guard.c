@@ -321,12 +321,14 @@ struct larp_online_pose {
     uint64_t skeleton;
     uint32_t shared, turns, spots;
     float weight;
-    struct larp_online_turn turn[192];
+    struct larp_online_turn turn[320];
     struct larp_online_spot spot[8];
 };
 
 #define NO_ROOM 0x8000u
+/* A bone an animation moves: from this many steps on (title.rs); 0xFF is not known yet. */
 #define ANIMATED 60
+#define MOVED(is) ((is) >= ANIMATED && (is) != 0xFF)
 
 static int larp_online_bones_of(uintptr_t skeleton, uintptr_t *bones, uint32_t *shared, uint32_t *all) {
     *bones = *(const uintptr_t *)skeleton;
@@ -405,7 +407,7 @@ int larp_online_pose_write(uintptr_t skeleton, uintptr_t frame, uintptr_t map, c
             float *to, q[4];
             if (t->bone >= shared) continue;
             is = known[t->bone];
-            if (is != ANIMATED && !(t->bone < 4 && is == 0xFF)) continue;
+            if (!MOVED(is) && !(t->bone < 4 && is == 0xFF)) continue;
             at = ((const uint16_t *)(map + 12 * (uintptr_t)t->bone))[1];
             if (at & NO_ROOM) continue;
             to = (float *)(frame + 4 * (uintptr_t)at);
@@ -438,7 +440,7 @@ int larp_online_pose_write(uintptr_t skeleton, uintptr_t frame, uintptr_t map, c
             float *to, off = 0, own = 0, v[4] = {0};
             if (s->bone >= shared) continue;
             is = known[s->bone];
-            if (is != ANIMATED && !(s->bone < 4 && is == 0xFF)) continue;
+            if (!MOVED(is) && !(s->bone < 4 && is == 0xFF)) continue;
             at = ((const uint16_t *)(map + 12 * (uintptr_t)s->bone))[0];
             if (at & NO_ROOM) continue;
             to = (float *)(frame + 4 * (uintptr_t)at);

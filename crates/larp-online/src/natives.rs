@@ -290,6 +290,10 @@ pub mod id {
     /// `(v from, v to, i damage, b, h weapon, ped whose, b, f -1, b)`
     pub const SHOOT_SINGLE_BULLET_BETWEEN_COORDS: Id = id(0x389F_90D3_7989_AB34, "SHOOT_SINGLE_BULLET_BETWEEN_COORDS", 12);
     /// `(ped, i ms, b)`
+    /// `(ped, v to, v at, f pace, f near, i 1, i 16, h, entity)`: goes there with its weapon raised
+    /// at the other place, without firing (FasterMP, seen in the game: lower with other numbers).
+    pub const TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD: Id =
+        id(0xC7A4_753F_EECE_A54C, "TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD", 13);
     /// `(ped, vehicle, f m/s, i how, 0)`: drives about like anyone.
     pub const TASK_VEHICLE_DRIVE_WANDER: Id = id(0x62CC_82FF_B7FE_BD6A, "TASK_VEHICLE_DRIVE_WANDER", 7);
     /// `(ped, f, i)`: walks about.
@@ -461,7 +465,8 @@ pub struct Ways {
 const PHONE_ACTION: u32 = 0x4CF8_71D0;
 
 /// Every command, for the check at install.
-pub const ALL: [Id; 221] = [
+pub const ALL: [Id; 222] = [
+    id::TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD,
     id::CREATE_OBJECT,
     id::DELETE_OBJECT,
     id::GET_MODEL_DIMENSIONS,
@@ -957,6 +962,13 @@ pub trait Game {
     fn ways_of(&mut self, ped: Entity) -> Option<Ways>;
     /// `personality`: with that too, on a ped that is not the player's yet.
     fn give_ways(&mut self, ped: Entity, ways: Ways, personality: Option<u32>);
+    /// The personality of the player's own ped, which the command for it refuses. Whether it had
+    /// another; `None`: it cannot be given here.
+    fn keep_personality(&mut self, _ped: Entity, _personality: u32) -> Option<bool> {
+        None
+    }
+    /// The weapon raised at `at`, on the way to `to` at this pace; 0: on the spot.
+    fn aim_at(&mut self, _ped: Entity, _to: [f32; 3], _at: [f32; 3], _pace: f32) {}
     /// Keeps the button of the game's own phone from it, for this frame.
     fn no_phone(&mut self);
     /// Keeps what is for one player alone off, for this frame ([`crate::solo`]).
@@ -1945,6 +1957,19 @@ impl Game for GameNatives {
         let _ = self.call(&id::SET_PED_INTERACTION_PERSONALITY, &e2(ped, &[ways.interaction as u64]));
     }
 
+    fn keep_personality(&mut self, ped: Entity, personality: u32) -> Option<bool> {
+        self.bodies.personality(ped, personality)
+    }
+
+    fn aim_at(&mut self, ped: Entity, to: [f32; 3], at: [f32; 3], pace: f32) {
+        // It ends on arriving, which is measured flat, and the weapon drops: who stands is sent
+        // above their head.
+        let (up, near) = if pace > 0.0 { (0.0, 0.25) } else { (5.0, 0.0) };
+        let (to, at) = (vector_cells([to[0], to[1], to[2] + up]), vector_cells(at));
+        let args = [to[0], to[1], at[0], at[1], f32_cell(pace.max(1.0)), f32_cell(near), 1, 16, 0, 0, 0];
+        let _ = self.call(&id::TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD, &e2(ped, &args));
+    }
+
     fn no_phone(&mut self) {
         let _ = self.call(&id::DISABLE_CONTROL_ACTION, &[0, PHONE_ACTION as u64, 0]);
     }
@@ -2450,7 +2475,7 @@ mod tests {
         assert_eq!(id::GET_IS_LOADING_SCREEN_ACTIVE.hash, larp_weather::game::id::GET_IS_LOADING_SCREEN_ACTIVE);
         assert_eq!(id::IS_SCREEN_FADED_OUT.hash, larp_weather::game::id::IS_SCREEN_FADED_OUT);
         assert_eq!(id::GET_GAME_TIMER.hash, larp_weather::game::id::GET_GAME_TIMER);
-        assert_eq!(ALL.len(), 221);
+        assert_eq!(ALL.len(), 222);
         assert_eq!(PHONE_ACTION, crate::clothes::joaat("input_", "phone"));
     }
 

@@ -8,9 +8,10 @@
 
 use std::collections::VecDeque;
 
-use seventh_proto::pose::{Bones, Rig};
+use seventh_proto::pose::{Bones, MAX_SHARED, Rig};
 use seventh_proto::tdiff;
 
+use super::look::same_turn;
 use super::title::Frame;
 
 /// The least and the most behind the shared clock, and what is kept beyond what the last poses
@@ -32,6 +33,9 @@ pub const SILENT_MS: u64 = 300;
 const IN_MS: f32 = 120.0;
 const OUT_MS: f32 = 200.0;
 const KEPT: usize = 24;
+const _: () = assert!(KEPT < u8::MAX as usize);
+/// A bone that is not in the poses any more keeps its last turn so long.
+const HELD_MS: i32 = 400;
 /// A pose from further ahead or behind on the clock is nobody's.
 const AHEAD_MS: i32 = 500;
 const LATE_MS: i32 = 2_000;
@@ -77,6 +81,11 @@ impl Play {
     /// How far behind the shared clock the player is shown.
     pub fn behind(&self) -> u32 {
         self.behind.round().max(0.0) as u32
+    }
+
+    /// How long until the last pose that came is shown, in ms.
+    pub fn lag(&self, clock: u32) -> u32 {
+        self.samples.back().map_or(0, |s| tdiff(s.t, self.at(clock)).max(0) as u32)
     }
 
     /// A pose that arrived at `now`, `clock` on the shared clock.
@@ -154,7 +163,12 @@ impl Play {
     /// The last pose is not the one before it.
     fn moves(&self) -> bool {
         let n = self.samples.len();
-        n > 1 && self.samples[n - 1].turns != self.samples[n - 2].turns
+        if n < 2 {
+            return false;
+        }
+        let mut moves = false;
+        both(&self.samples[n - 1].turns, &self.samples[n - 2].turns, |_, p, q| moves |= !same_turn(p, q));
+        moves
     }
 
     /// The bones at the cursor.
@@ -170,8 +184,44 @@ impl Play {
         let b = after.filter(|b| (1..=APART_MS).contains(&tdiff(b.t, a.t))).unwrap_or(a);
         let f = tdiff(at, a.t).max(0) as f32 / tdiff(b.t, a.t).max(1) as f32;
         let f = if std::ptr::eq(a, b) { 0.0 } else { f };
-        both(&a.turns, &b.turns, |bone, p, q| out.turned(bone, between(p, q, f)));
+        self.turns_at(at, i, out);
         both(&a.places, &b.places, |bone, p, q| out.placed(bone, std::array::from_fn(|k| p[k] + (q[k] - p[k]) * f)));
+    }
+}
+
+impl Play {
+    /// Each bone between its own last turn before `at` and its next: not every pose has them all
+    /// ([`super::look`]), and one may be lost. `after`: the first sample past `at`.
+    fn turns_at(&self, at: u32, after: usize, out: &mut Frame) {
+        const NONE: (u8, u16) = (u8::MAX, 0);
+        let shared = (self.rig.shared as usize).min(MAX_SHARED);
+        let (mut last, mut next) = ([NONE; MAX_SHARED], [NONE; MAX_SHARED]);
+        let note = |of: &mut [(u8, u16); MAX_SHARED], n: usize| {
+            for (k, t) in self.samples[n].turns.iter().enumerate() {
+                if let Some(e) = of.get_mut(t.0 as usize).filter(|e| e.0 == u8::MAX) {
+                    *e = (n as u8, k as u16);
+                }
+            }
+        };
+        (0..after).rev().take_while(|&n| tdiff(at, self.samples[n].t) <= HELD_MS).for_each(|n| note(&mut last, n));
+        // The very last pose is held as long as the body is shown at all.
+        if let Some(n) = after.checked_sub(1) {
+            note(&mut last, n);
+        }
+        (after..self.samples.len()).for_each(|n| note(&mut next, n));
+        let of = |(n, k): (u8, u16)| self.samples.get(n as usize).map(|s| (s.t, s.turns[k as usize].1));
+        for i in 0..shared {
+            let q = match (of(last[i]), of(next[i])) {
+                (Some((t, p)), Some((u, q))) if (1..=APART_MS).contains(&tdiff(u, t)) => {
+                    between(p, q, tdiff(at, t).max(0) as f32 / tdiff(u, t) as f32)
+                }
+                (Some((_, p)), _) => p,
+                // Not before its time, but for the first pose of all.
+                (None, Some((_, q))) => q,
+                (None, None) => continue,
+            };
+            out.turned(i as u16, q);
+        }
     }
 }
 
@@ -393,6 +443,29 @@ pub(crate) mod tests {
         p.take(0, 0, pose(1, 0, 0.0));
         p.take(45, 45, Bones { rig: Rig { shared: 31, print: 5 }, ..pose(2, 45, 1.0) });
         assert_eq!((p.samples.len(), p.rig.shared), (1, 31));
+    }
+
+    #[test]
+    fn bones_that_take_turns_go_on_smoothly_each_on_its_own_time() {
+        let mut p = Play::new(IDLE);
+        let mut out = Box::new(Frame::EMPTY);
+        for ms in (0..2_000u64).step_by(16) {
+            let n = ms / 16;
+            // Bone 6 is in every third pose, bone 7 in the first ones only.
+            let mut b = Bones { back: 16, ..pose(n as u16, ms as u32, ms as f32 / 1_000.0) };
+            b.turns.retain(|t| t.0 != 6 || n % 3 == 0);
+            b.turns.retain(|t| t.0 != 7 || ms < 500);
+            p.take(ms, ms as u32, b);
+            p.advance(ms, ms as u32, true, IDLE);
+            p.frame(ms as u32, &mut out);
+            let shown = |i: u16| out.turn[..out.turns as usize].iter().find(|t| t.bone as u16 == i).map(|t| angle(t.q));
+            if ms > 1_500 {
+                let want = (ms as f32 - p.behind() as f32) / 1_000.0;
+                assert!((shown(5).unwrap() - want).abs() < 0.002);
+                assert!((shown(6).unwrap() - want).abs() < 0.02, "{:?} {want}", shown(6));
+                assert_eq!(shown(7), None, "gone with the poses that had it");
+            }
+        }
     }
 
     #[test]

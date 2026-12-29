@@ -629,6 +629,8 @@ impl Machine {
                     let mut infos = remote_infos(net, now, &self.cars, ENTITY_PLAYER);
                     self.poses.clock(now, net, &mut infos);
                     self.peds.posed = infos.iter().map(|i| i.net).filter(|&n| self.poses.moves(n)).collect();
+                    self.peds.lags = net.server_now(now).map_or_else(Default::default, |t| infos.iter().map(|i| (i.net, self.poses.lag(i.net, t))).collect());
+                    self.peds.aiming = net.weapons.iter().filter(|(_, w)| w.1 && g.is_gun(w.0)).map(|(&n, _)| n).collect();
                     self.peds.update(g, now, &infos);
                     self.poses.show(g, now, net, &self.peds);
                     if self.fight.look(g, now, ped, dead) {

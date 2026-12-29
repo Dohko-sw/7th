@@ -58,9 +58,18 @@ pub struct Body {
     ways: Option<Ways>,
     ways_at: u64,
     ways_lost: u32,
+    /// How often it had lost its personality; `None`: it cannot be kept.
+    minds_lost: Option<u32>,
     /// When the player was last put back in it from a body that is neither, and how often.
     back_at: u64,
     back: u8,
+}
+
+/// The ways of a player's body, and its personality. `own`: a man's towards things.
+pub(crate) fn ways_for(man: bool, own: u32) -> (Ways, u32) {
+    let (personality, brawl) = if man { MAN } else { WOMAN };
+    let interaction = if man && own != 0 { own } else { WOMAN_INTERACTION };
+    (Ways { interaction, brawl }, personality)
 }
 
 impl Body {
@@ -82,6 +91,7 @@ impl Body {
             ways: None,
             ways_at: 0,
             ways_lost: 0,
+            minds_lost: Some(0),
             back_at: 0,
             back: 0,
         }
@@ -332,14 +342,8 @@ impl Body {
 
     /// The body about to be the player's gets the ways of one.
     fn give_ways(&mut self, g: &mut impl Game, me: Entity, body: Entity) {
-        let (personality, brawl) = if self.look.man { MAN } else { WOMAN };
         let (had, made) = (g.ways_of(me).unwrap_or_default(), g.ways_of(body).unwrap_or_default());
-        let interaction = match had.interaction {
-            0 => WOMAN_INTERACTION,
-            own if self.look.man => own,
-            _ => WOMAN_INTERACTION,
-        };
-        let ways = Ways { interaction, brawl };
+        let (ways, personality) = ways_for(self.look.man, had.interaction);
         g.give_ways(body, ways, Some(personality));
         tracing::info!("online: the body's ways: the game's had {had:x?}, this one {made:x?}, given {ways:x?}, now {:x?}", g.ways_of(body));
         self.ways = Some(ways);
@@ -349,6 +353,17 @@ impl Body {
     fn keep_ways(&mut self, g: &mut impl Game, now: u64, me: Entity) {
         let Some(ways) = self.ways.filter(|_| now >= self.ways_at) else { return };
         self.ways_at = now + WAYS_EVERY_MS;
+        // Without it the arms no longer follow the camera past half a turn: they went through the
+        // body when the player aimed behind them.
+        if let Some(lost) = self.minds_lost {
+            let had_another = g.keep_personality(me, if self.look.man { MAN.0 } else { WOMAN.0 });
+            self.minds_lost = had_another.map(|was| lost + was as u32);
+            match self.minds_lost {
+                None => tracing::warn!("online: the body's personality cannot be kept here: aiming behind it may look wrong"),
+                Some(n) if n != lost && n <= 3 => tracing::info!("online: the body had another personality: given its own again ({n})"),
+                _ => {}
+            }
+        }
         let Some(is) = g.ways_of(me).filter(|is| *is != ways) else { return };
         g.give_ways(me, ways, None);
         self.ways_lost += 1;
@@ -457,9 +472,11 @@ mod tests {
             assert_ne!(me, first);
             let want = if man { Ways { interaction: 0xAB, brawl: MAN.1 } } else { Ways { interaction: WOMAN_INTERACTION, brawl: WOMAN.1 } };
             assert_eq!((g.ways[&me], g.personalities[&me]), (want, if man { MAN.0 } else { WOMAN.0 }));
+            // The game gives it others, as it does after the change of bodies and a death.
             g.ways.insert(me, Ways::default());
+            g.personalities.insert(me, 5);
             run(&mut g, 1_100);
-            assert_eq!(g.ways[&me], want);
+            assert_eq!((g.ways[&me], g.personalities[&me]), (want, if man { MAN.0 } else { WOMAN.0 }));
         }
     }
 

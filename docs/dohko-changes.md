@@ -423,7 +423,7 @@ covers them.
 - **Where it starts.** Both entry points call
   `larp_gpu::vitals::init("7th", seventh_version())` before the title loads:
   the hosted `run.rs` and the native `native/run.rs`. The version label is
-  `0.9.8.1-7th+<commit>`, so VItals' "compare with another runtime" tells
+  `0.9.8.2-7th+<commit>`, so VItals' "compare with another runtime" tells
   builds apart. Log line at startup: `vitals: frame facts published ...`.
 - **Install side.** VItals is a ViceHook `.asi`; it goes in `mods\` with VISE
   active (VISE carries the ViceHook compatibility). The launcher library got a
@@ -581,6 +581,17 @@ What the batch changes, as a 7th-only feature set on top of 0.9.0.
   it takes no damage and no crash that its driver's game did not have.
 - **The map** opened on a page without its input when the page about the two characters was left out.
 - Protocol 14: an older game cannot join.
+
+## Every bone of the others (0.9.8.2, 2026-12-29)
+
+- **Movements.** More than 160 bones of a body can move; the rest were cut, fingers and face first.
+  The main ones are now in every pose and the others take turns. The arms of a copy no longer stand
+  still while the player here drives or lies on the ground.
+- **Aiming behind** put an arm through the player's own body: the game took back the personality that
+  makes the arms follow the camera. It is kept now, and the copies of players have it too.
+- **Shots and blows** of the others come with the movement that makes them.
+- **No wind inside a home**: the second of the game's two winds, on the graphics card, is off there.
+- Protocol 14 still: 0.9.8.1 can join, but sees and sends less.
 
 ## Not changed on purpose
 

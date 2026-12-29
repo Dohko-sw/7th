@@ -339,6 +339,29 @@ fn what_a_copy_does_by_itself_is_given_back() {
 }
 
 #[test]
+fn a_shot_and_a_blow_come_with_the_movement_the_copy_shows() {
+    let mut r = Ring::new();
+    r.net.weapons.insert(BETO, (PISTOL, true));
+    r.peds.lags.insert(BETO, 50);
+    r.told(Act::Shot([0.0, 62.0, 10.0]));
+    r.struck(20, false);
+    r.frames(2);
+    assert_eq!((r.g.shots.len(), r.mine()), (0, 150));
+    r.frames(2);
+    assert_eq!((r.g.shots.len(), r.mine()), (1, 130));
+    // Never long, whatever the line does.
+    r.peds.lags.insert(BETO, 5_000);
+    r.struck(20, false);
+    r.frames(17);
+    assert_eq!(r.mine(), 110);
+    // What is left when one goes is not done.
+    r.struck(20, false);
+    r.f.clear(&mut r.g);
+    r.frames(30);
+    assert_eq!(r.mine(), 110);
+}
+
+#[test]
 fn a_shot_is_shown_from_the_copys_hand_and_harms_nobody() {
     let mut r = Ring::new();
     let c = r.copy();

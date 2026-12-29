@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicUsize,
 use larp_weather::game::{plausible, read};
 use seventh_proto::pose::{MAX_PLACES, MAX_SHARED, Rig};
 
+use crate::clothes::Held;
 use crate::engine::{Site, guarded, same};
 use crate::natives::Entity;
 
@@ -51,7 +52,13 @@ pub fn hooked() -> bool {
 const STEPS_TO_KNOW: u32 = 60;
 /// A bone the game works out is an animation's again after so many steps in a row where one had it
 /// (someone who lies there has their arms worked out too, for as long as that lasts).
+///
+/// Counted on from there: one that an animation had for so long without a break is an animation's
+/// for good, for what the game works out of a body it does again at every step. What is known is
+/// shared by all bodies of a kind: else the arms of everybody here would stand still while the
+/// player's own are worked out (at a wheel, on the ground).
 const ANIMATED: u8 = 60;
+const FOR_GOOD: u8 = 250;
 const UNKNOWN: u8 = 0xFF;
 const WORDS: usize = MAX_SHARED / 64;
 
@@ -59,7 +66,7 @@ const WORDS: usize = MAX_SHARED / 64;
 #[derive(Debug)]
 pub struct Known {
     pub rig: Rig,
-    /// [`UNKNOWN`], [`ANIMATED`], or the steps since the game worked the bone out.
+    /// [`UNKNOWN`], or the steps since the game worked the bone out, up to [`FOR_GOOD`].
     bones: Box<[AtomicU8]>,
     steps: AtomicU32,
 }
@@ -74,17 +81,15 @@ impl Known {
     }
 
     pub fn animated(&self, i: usize) -> bool {
-        self.bones.get(i).is_some_and(|b| b.load(Ordering::Relaxed) == ANIMATED)
+        self.bones.get(i).is_some_and(|b| (ANIMATED..=FOR_GOOD).contains(&b.load(Ordering::Relaxed)))
     }
 
     /// A step of the game's gave bone `i` its turn, or an animation had `before` it.
     fn saw(&self, i: usize, before: bool) {
         let Some(b) = self.bones.get(i) else { return };
-        if !before {
-            return b.store(0, Ordering::Relaxed);
-        }
         let _ = b.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |was| match was {
-            ANIMATED => None,
+            FOR_GOOD => None,
+            _ if !before => Some(0),
             UNKNOWN => Some(ANIMATED),
             n => Some(n + 1),
         });
@@ -136,7 +141,7 @@ pub fn known(rig: Rig) -> Option<&'static Known> {
 
 // ---- the poses handed over -------------------------------------------------------------------------
 
-pub const FRAME_TURNS: usize = 192;
+pub const FRAME_TURNS: usize = 320;
 pub const FRAME_PLACES: usize = 8;
 const _: () = assert!(MAX_PLACES <= FRAME_PLACES);
 
@@ -175,7 +180,7 @@ impl Frame {
         turns: 0,
         places: 0,
         weight: 0.0,
-        turn: [Turn { bone: 0, q: [0.0, 0.0, 0.0, 1.0] }; FRAME_TURNS],
+        turn: [Turn { bone: 0, q: [0.0; 4] }; FRAME_TURNS],
         place: [Place { bone: 0, at: [0.0; 3] }; FRAME_PLACES],
     };
 
@@ -252,7 +257,7 @@ impl Slot {
 }
 
 /// Copies posed at once.
-pub const SLOTS: usize = 48;
+pub const SLOTS: usize = 32;
 
 /// What the game's threads are to do with whose skeleton.
 pub struct Board {
@@ -498,6 +503,17 @@ const PLACERS: [Site; 3] = [
         bytes: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x40, 0x66, 0x83, 0xB9, 0xC0, 0, 0, 0, 0x0A, 0x48],
     },
 ];
+/// `(number of a ped)` -> where its personality is kept, or 0
+const MIND: usize = 0xBB_8540;
+/// `(number, personality)`: what the script command does, but for a player. One it does not know
+/// changes nothing, nor does the one it has.
+const SET_MIND: usize = 0xB4_B170;
+const MINDS: [Site; 2] = [
+    Site { name: "MIND", rva: MIND, bytes: &[0x89, 0xC8, 0x25, 0, 0, 0x3E, 0, 0x3D] },
+    Site { name: "SET_MIND", rva: SET_MIND, bytes: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x89, 0xCF] },
+];
+/// Which of the game's personalities it is.
+const WHICH: usize = 0x15C;
 /// The game's number of an object says what it is: a ped here.
 const NUMBER: usize = 0x9C;
 const KIND: u32 = 0x3E_0000;
@@ -513,6 +529,7 @@ pub struct Bodies {
     base: usize,
     skeletons: bool,
     placers: [bool; PLACERS.len()],
+    minds: bool,
 }
 
 impl Bodies {
@@ -525,7 +542,7 @@ impl Bodies {
             }
             ok
         });
-        Bodies { base, skeletons, placers: std::array::from_fn(|i| there(&PLACERS[i])) }
+        Bodies { base, skeletons, placers: std::array::from_fn(|i| there(&PLACERS[i])), minds: MINDS.iter().all(there) }
     }
 
     fn object(&self, ped: Entity) -> Option<usize> {
@@ -543,6 +560,21 @@ impl Bodies {
         // Faulted (said there): not asked again.
         self.skeletons = at.is_some();
         at.map(|a| a as usize).filter(|&a| plausible(a))
+    }
+
+    /// Gives a ped a personality, the player's own too. Whether it had another.
+    pub fn personality(&mut self, ped: Entity, hash: u32) -> Option<bool> {
+        if !self.skeletons || !self.minds {
+            return None;
+        }
+        // The ped cannot go in between.
+        let _held = Held::take(self.base)?;
+        let number = read::<u32>(self.object(ped)? + NUMBER)?;
+        // Without a place for it the game would write to none.
+        let mind = guarded(self.base, MIND, &[number as u64])? as usize;
+        let was = read::<u16>(plausible(mind).then_some(mind + WHICH)?)?;
+        self.minds = guarded(self.base, SET_MIND, &[number as u64, hash as u64]).is_some();
+        Some(read::<u16>(mind + WHICH)? != was)
     }
 
     /// Puts a ped somewhere near as its own walking does: its clothes, its steps and what it does
@@ -726,6 +758,11 @@ mod tests {
         assert!(!known.animated(17));
         body.frame(&board, 20);
         assert!(known.animated(17));
+        // Known as one for good after some seconds, whoever drives or lies there then; one that was
+        // always worked out never is.
+        (0..FOR_GOOD).for_each(|_| body.frame(&board, 20));
+        (0..200).for_each(|_| body.frame(&board, 5));
+        assert!((0..20).all(|i| known.animated(i)) && !(20..30).any(|i| known.animated(i)));
     }
 
     #[test]

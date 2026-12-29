@@ -157,7 +157,10 @@ in red with why, and is not kept: a plan of the editor's always passes `Plan::ch
 - **Indoors** (`house/night.rs`, `shapes/indoors.rs`): only its lamps light an interior. What we
   make stops neither the sun nor the wind, and is no room to the game, so while the player is
   inside the game is given the answers of a room of its own without daylight: no direct light from
-  the sun or the moon, and a wind of 0. Both are calls the title makes at one place each. The sky is
+  the sun or the moon, and a wind of 0. The title keeps two winds, both from the weather: one for its
+  physics, and one for what the graphics card moves (hair, clothes, leaves), with noise and gusts of
+  its own. Both are 0 inside, whether the weather is held or changes meanwhile. Neither depends on
+  where the player stands, so an interior under the map would have the same wind. The sky is
   clear, so no rain, and it is midnight, against the glow of the sky. All of it in their own game
   only, and put back on leaving; one place decides it each frame (`Machine::step`), for every way
   out. An editor adds even white lights over the storey it is on (`scene::even`), several in

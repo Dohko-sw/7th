@@ -29,6 +29,8 @@ pub use own::Vital;
 /// What came longer ago than this is over: a loading, the character menu.
 const HIT_OLD_MS: u64 = 3_000;
 const SHOT_OLD_MS: u64 = 1_000;
+/// Nothing waits longer than this for its movement.
+const LAG_MOST_MS: u32 = 250;
 
 /// Whether the `n`th of a kind is written in the log: the first ones, then fewer and fewer.
 fn often(n: u32) -> bool {
@@ -42,6 +44,8 @@ pub struct Fight {
     copies: copies::Copies,
     own: own::Own,
     shots: shots::Shots,
+    /// What came and is not shown yet: when, and what.
+    late: Vec<(u64, Told)>,
 }
 
 impl Fight {
@@ -68,18 +72,23 @@ impl Fight {
         let there: Vec<Entity> = net.remotes.values().filter(|r| r.kind == ENTITY_PLAYER).filter_map(|r| copy(r.net)).collect();
         self.own.step(g, now, ped, dead, &there);
         let told = std::mem::take(&mut *net.fights.lock().unwrap_or_else(|e| e.into_inner()));
-        for Told { from, at, what } in told {
-            let age = now.saturating_sub(at);
+        // A copy shows its player's movements a little later than they come: the bullet leaves and
+        // the blow lands with them, not before.
+        let fresh = told.into_iter().filter(|t| now.saturating_sub(t.at) <= if matches!(t.what, Act::Hit(_)) { HIT_OLD_MS } else { SHOT_OLD_MS });
+        self.late.extend(fresh.map(|t| (now + peds.lags.get(&t.from).map_or(0, |&ms| ms.min(LAG_MOST_MS) as u64), t)));
+        let due: Vec<Told> = self.late.extract_if(.., |l| l.0 <= now).map(|l| l.1).collect();
+        for Told { from, what, .. } in due {
+            let copy = |id: u16| peds.get(id).filter(|p| p.stands()).and_then(|p| p.ped);
             let Some(who) = net.remotes.get(&from) else { continue };
             match what {
-                Act::Hit(hit) if age <= HIT_OLD_MS => self.own.take(g, now, ped, (&who.name, copy(from)), &hit),
-                Act::Shot(to) if age <= SHOT_OLD_MS => {
+                Act::Hit(hit) => self.own.take(g, now, ped, (&who.name, copy(from)), &hit),
+                Act::Shot(to) => {
                     let weapon = net.weapons.get(&from).map(|w| w.0);
                     if let (Some(by), Some(weapon), false) = (copy(from), weapon, who.dead) {
                         self.shots.show(g, now, ped, (&who.name, by, who.seat.is_some()), to, weapon);
+                        peds.shot(from, now, to);
                     }
                 }
-                _ => {}
             }
         }
         let quiet = shot.is_none() && !self.acts.lately(now);
@@ -91,7 +100,7 @@ impl Fight {
     pub fn clear(&mut self, g: &mut impl Game) {
         self.own.clear(g);
         self.shots.clear(g);
-        (self.acts, self.copies) = Default::default();
+        (self.acts, self.copies, self.late) = Default::default();
     }
 }
 

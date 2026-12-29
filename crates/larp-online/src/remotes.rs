@@ -42,6 +42,18 @@ const LOST_MS: u64 = 1_500;
 /// Out of one faster than this: put where its player is, the game would wait for it to stop.
 const JUMP_MPS: f32 = 4.0;
 
+/// The order to aim: at this far ahead of the player, this high, or where they shot this long ago;
+/// given again when that moved so far, not sooner than so, and in any case after so long (FasterMP's
+/// numbers). It outlasts a short gap in the player's own aiming.
+const AIM_M: f32 = 30.0;
+const AIM_UP_M: f32 = 0.5;
+const AIM_SHOT_MS: u64 = 1_000;
+const AIM_MOVED_M: f32 = 1.5;
+const AIM_EVERY_MS: u64 = 250;
+const AIM_WALK_MS: u64 = 400;
+const AIM_AGAIN_MS: u64 = 2_000;
+const AIM_HELD_MS: u64 = 500;
+
 /// Where a player sits.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Seat {
@@ -100,6 +112,10 @@ pub struct RemotePed {
     struck: Option<u64>,
     /// It died here while its player lives.
     lost: Option<u64>,
+    /// It was told to aim: when, where and at what pace; its player aimed last, and shot there.
+    aims: Option<(u64, [f32; 3], f32)>,
+    aimed: Option<u64>,
+    shot: Option<(u64, [f32; 3])>,
     /// When the model request started.
     pub requested_at: Option<u64>,
     pub fails: u8,
@@ -149,6 +165,10 @@ pub struct RemotePeds {
     bin: Bin,
     /// Those whose own bones their copies show ([`crate::pose`]).
     pub(crate) posed: std::collections::BTreeSet<u16>,
+    /// Those who aim a gun.
+    pub(crate) aiming: std::collections::BTreeSet<u16>,
+    /// How long until their copies show what they did just now, in ms.
+    pub(crate) lags: BTreeMap<u16, u32>,
     pub created: u32,
     pub recreated: u32,
     pub deleted: u32,
@@ -311,11 +331,18 @@ impl RemotePeds {
                 PedTask::Refused => self.refused(net, now),
                 PedTask::Done(e) => {
                     g.make_passive(e);
+                    // A player's stands, aims and fights as a player does.
+                    if let Some(look) = self.peds.get(&net).and_then(|p| p.dresser.as_ref()).map(|d| d.look()) {
+                        let own = g.ways_of(e).unwrap_or_default().interaction;
+                        let (ways, personality) = crate::body::ways_for(look.man, own);
+                        g.give_ways(e, ways, Some(personality));
+                    }
                     self.created += 1;
                     if let Some(p) = self.peds.get_mut(&net) {
                         (p.ped, p.task, p.fails, p.requested_at) = (Some(e), None, 0, None);
                         (p.walker, p.sits, p.down) = Default::default();
                         (p.struck, p.lost, p.passives) = (None, None, p.passives.wrapping_add(1));
+                        (p.aims, p.aimed, p.shot) = (None, None, None);
                         tracing::info!("online: {who} {net}'s ped created with model {:#018x}", p.model);
                     }
                 }
@@ -359,7 +386,9 @@ impl RemotePeds {
             }
             p.ways(g, now, e, r);
             if p.seated(g, now, e, r.seat, &pose) && !p.reacts(now) {
-                p.walk(g, now, e, &pose, self.posed.contains(&r.net));
+                p.walk(g, now, e, &pose, self.posed.contains(&r.net), self.aiming.contains(&r.net));
+            } else {
+                p.aims = None;
             }
             if let Some(d) = &p.dresser {
                 g.shape(now, e, &d.look().figure);
@@ -367,6 +396,13 @@ impl RemotePeds {
             if r.npc.is_none() {
                 p.manner.hold(g, now, e, r.manner);
             }
+        }
+    }
+
+    /// This player shot there.
+    pub(crate) fn shot(&mut self, net: u16, now: u64, to: [f32; 3]) {
+        if let Some(p) = self.peds.get_mut(&net) {
+            p.shot = Some((now, to));
         }
     }
 
@@ -611,11 +647,54 @@ impl RemotePed {
         }
     }
 
+    /// Without their bones, one who aims is told to. Whether it aims.
+    fn aim(&mut self, g: &mut impl Game, now: u64, ped: Entity, pose: &Pose, posed: bool, aims: bool) -> bool {
+        if posed {
+            self.aimed = None;
+        } else if aims {
+            self.aimed = Some(now);
+        }
+        let air = pose.flags & (F_JUMP | F_FALL | F_CLIMB) != 0;
+        if air || self.aimed.is_none_or(|at| now.saturating_sub(at) >= AIM_HELD_MS) {
+            if self.aims.take().is_some() {
+                g.clear_tasks(ped);
+                self.walker = Walker::default();
+            }
+            return false;
+        }
+        let (sin, cos) = pose.heading.sin_cos();
+        let ahead = [pose.pos[0] - sin * AIM_M, pose.pos[1] + cos * AIM_M, pose.pos[2] + AIM_UP_M];
+        let at = self.shot.filter(|s| now.saturating_sub(s.0) < AIM_SHOT_MS).map_or(ahead, |s| s.1);
+        let speed = pose.vel[0].hypot(pose.vel[1]);
+        let pace = match speed {
+            v if v <= 0.35 || !v.is_finite() => 0.0,
+            v if v <= 2.6 => 1.0,
+            v if v <= 5.5 => 2.0,
+            _ => 3.0,
+        };
+        let again = self.aims.is_none_or(|(when, was, went)| {
+            let age = now.saturating_sub(when);
+            let turned = apart(was, at) > AIM_MOVED_M || went != pace || pace > 0.0 && age >= AIM_WALK_MS;
+            age >= AIM_AGAIN_MS || turned && age >= AIM_EVERY_MS
+        });
+        if again {
+            let on = if pace > 0.0 { (speed * 0.75).max(1.5) / speed } else { 0.0 };
+            let to = [pose.pos[0] + pose.vel[0] * on, pose.pos[1] + pose.vel[1] * on, pose.pos[2]];
+            g.aim_at(ped, to, at, pace);
+            self.aims = Some((now, at, pace));
+        }
+        true
+    }
+
     /// `posed`: its bones are the player's, so it is where they are to the centimetre, or its feet
     /// would slide; the order to walk goes on for what the game makes of it (steps, sounds).
-    fn walk(&mut self, g: &mut impl Game, now: u64, ped: Entity, pose: &Pose, posed: bool) {
+    fn walk(&mut self, g: &mut impl Game, now: u64, ped: Entity, pose: &Pose, posed: bool, aims: bool) {
         let (Some(pos), Some(heading)) = (g.coords(ped), g.heading(ped)) else { return };
-        let act = self.walker.step(now, Own { pos, heading }, pose);
+        let mut act = self.walker.step(now, Own { pos, heading }, pose);
+        if self.aim(g, now, ped, pose, posed, aims) {
+            (act.go, act.blend) = (None, None);
+            act.heading = Some(pose.heading);
+        }
         if let Some(p) = act.place {
             g.set_coords_no_offset(ped, p);
         } else if posed && let Some(to) = beside(pos, pose) {
@@ -752,6 +831,8 @@ pub(crate) mod fake {
         pub(crate) shooting: bool,
         pub(crate) ways: BTreeMap<Entity, crate::natives::Ways>,
         pub(crate) personalities: BTreeMap<Entity, u32>,
+        /// Who was told to aim: on the way where, at what, at what pace.
+        pub(crate) aims: Vec<(Entity, [f32; 3], [f32; 3], f32)>,
         pub(crate) cams_off: u32,
         pub(crate) faded_in: bool,
         /// The game timer stops while this is set; `unpause` clears it.
@@ -1246,6 +1327,12 @@ pub(crate) mod fake {
             }
             self.ways.insert(ped, ways);
         }
+        fn keep_personality(&mut self, ped: Entity, personality: u32) -> Option<bool> {
+            Some(self.personalities.insert(ped, personality) != Some(personality))
+        }
+        fn aim_at(&mut self, ped: Entity, to: [f32; 3], at: [f32; 3], pace: f32) {
+            self.aims.push((ped, to, at, pace));
+        }
         fn no_phone(&mut self) {}
         fn no_solo(&mut self, _player_ped: Option<Entity>) {
             self.solo_off += 1;
@@ -1536,6 +1623,46 @@ mod tests {
         peds.update(&mut g, 1064, &remotes);
         assert_eq!(g.set_coords, 1);
         assert!(g.log.iter().any(|l| l.starts_with("passive")));
+    }
+
+    #[test]
+    fn a_copy_without_bones_aims_as_told_and_lowers_the_weapon_again() {
+        let mut g = FakeGame::in_world();
+        g.loaded_models.extend([FALLBACK, BOB]);
+        let mut peds = RemotePeds::new(FALLBACK);
+        let mut now = 1_000;
+        let mut run = |g: &mut FakeGame, peds: &mut RemotePeds, ms: u64, i: RemoteInfo| {
+            for _ in 0..ms / 16 {
+                now += 16;
+                peds.update(g, now, &[i]);
+            }
+            now
+        };
+        let i = info(1, Some(BOB), 1.0);
+        run(&mut g, &mut peds, 100, i);
+        let ped = peds.get(1).unwrap().ped.unwrap();
+        assert!(g.personalities.contains_key(&ped), "it aims and fights as a player does");
+        assert!(g.aims.is_empty());
+        // Ahead of the player, on the spot, and not again every frame.
+        peds.aiming.insert(1);
+        run(&mut g, &mut peds, 1_000, i);
+        assert_eq!(g.aims, [(ped, [1.0, 0.0, 0.0], [1.0, AIM_M, AIM_UP_M], 0.0)]);
+        // On the way, and where they shot.
+        let mut walks = i;
+        walks.pose = i.pose.map(|p| Pose { vel: [2.0, 0.0, 0.0], ..p });
+        let t = run(&mut g, &mut peds, 32, walks);
+        peds.shot(1, t, [9.0, 9.0, 1.0]);
+        run(&mut g, &mut peds, 400, walks);
+        assert_eq!(*g.aims.last().unwrap(), (ped, [2.5, 0.0, 0.0], [9.0, 9.0, 1.0], 1.0));
+        // Their bones do it better; and no more once they stop.
+        let n = g.aims.len();
+        peds.posed.insert(1);
+        run(&mut g, &mut peds, 3_000, i);
+        peds.posed.clear();
+        peds.aiming.clear();
+        run(&mut g, &mut peds, 3_000, i);
+        assert_eq!(g.aims.len(), n);
+        assert!(peds.get(1).unwrap().aims.is_none());
     }
 
     #[test]

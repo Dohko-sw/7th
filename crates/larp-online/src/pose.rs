@@ -76,12 +76,16 @@ struct Told {
 /// Since the last line in the log.
 #[derive(Debug, Default)]
 struct Counts {
+    /// Frames in which poses of someone could not be shown, by why ([`WHY`]).
+    not: [u32; WHY.len()],
     since: u64,
     sent: u32,
     taken: u32,
     dry: u32,
     behind: u32,
 }
+
+const WHY: [&str; 4] = ["no copy", "no skeleton", "one that cannot be read", "no room"];
 
 pub struct Poses {
     board: &'static Board,
@@ -239,6 +243,11 @@ impl Poses {
         self.shown.get(&id).is_some_and(|s| s.slot.is_some() && s.play.weight * (1.0 - s.yields) > 0.5)
     }
 
+    /// How long until the copy of this player shows what they did just now, in ms.
+    pub fn lag(&self, id: u16, clock: u32) -> u32 {
+        self.shown.get(&id).filter(|_| self.moves(id)).map_or(0, |s| s.play.lag(clock))
+    }
+
     /// Hands the bones of this frame to the game's threads.
     pub fn show(&mut self, g: &mut impl Game, now: u64, net: &Shared, peds: &RemotePeds) {
         self.tell(now);
@@ -247,7 +256,9 @@ impl Poses {
             for (id, s) in &mut self.shown {
                 let was = s.slot.take();
                 let ped = peds.get(*id);
-                let Some(skeleton) = ped.and_then(|p| p.ped).and_then(|e| g.skeleton(e)) else {
+                let copy = ped.and_then(|p| p.ped);
+                let Some(skeleton) = copy.and_then(|e| g.skeleton(e)) else {
+                    self.counts.not[copy.is_some() as usize] += 1;
                     s.seen = None;
                     continue;
                 };
@@ -255,7 +266,10 @@ impl Poses {
                 let step = now.saturating_sub(std::mem::replace(&mut s.at, now)) as f32 / over;
                 let step = if ped.is_some_and(|p| p.takes_bones(now)) { -step } else { step };
                 s.yields = (s.yields + step).clamp(0.0, 1.0);
-                let Some(seen) = look_at(&mut s.seen, &mut self.drawn, now, skeleton) else { continue };
+                let Some(seen) = look_at(&mut s.seen, &mut self.drawn, now, skeleton) else {
+                    self.counts.not[2] += 1;
+                    continue;
+                };
                 if s.play.rig.shared == 0 {
                     continue;
                 }
@@ -272,7 +286,10 @@ impl Poses {
                     continue;
                 }
                 let free = |i: &usize| !used[*i] && !self.board.taken(*i, skeleton);
-                let Some(slot) = was.filter(|&i| !used[i]).or_else(|| (0..SLOTS).find(free)) else { continue };
+                let Some(slot) = was.filter(|&i| !used[i]).or_else(|| (0..SLOTS).find(free)) else {
+                    self.counts.not[3] += 1;
+                    continue;
+                };
                 (used[slot], s.slot) = (true, Some(slot));
                 s.play.frame(clock, &mut self.frame);
                 self.frame.weight *= 1.0 - s.yields;
@@ -312,6 +329,10 @@ impl Poses {
                 c.dry,
                 a_second(written)
             );
+            let not: Vec<_> = WHY.iter().zip(c.not).filter(|w| w.1 > 0).map(|(why, n)| format!("{why} in {n} frames")).collect();
+            if !not.is_empty() {
+                tracing::info!("online: pose: last minute, not shown: {}", not.join(", "));
+            }
         }
         self.counts = Counts { since: now, ..Counts::default() };
     }
