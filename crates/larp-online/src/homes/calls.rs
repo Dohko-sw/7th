@@ -11,6 +11,8 @@ use seventh_house::talk::{self, Get, Piece, Put, Stored, What, PIECE};
 use seventh_proto::phone::Call;
 
 const ANSWER_MS: u64 = 12_000;
+/// With the time it may wait before it is sent ([`crate::chest`]).
+const EXPECTED_MS: u64 = 20_000;
 /// The server lets no more than so much through in a while: later, not never.
 const AGAIN_MS: u64 = 1_200;
 const TRIES: u8 = 4;
@@ -43,10 +45,25 @@ pub(super) enum For {
     Saved { n: u32, name: String },
     Renamed { n: u32 },
     PhotoKept { n: u32 },
-    /// The photos of the catalogue's objects: which there are, one, and one sent.
+    /// The vehicles of a home's garage; one put away, one out, one given up.
+    Garage { home: i64 },
+    Parked { car: crate::natives::Entity },
+    Fetched { n: u32 },
+    Scrapped { n: u32, home: i64 },
+    /// The photos of the catalogue's objects and of the dealer's vehicles: which there are, one, and
+    /// one sent.
     Pictures,
+    CarPictures,
     Picture { key: u64 },
     PictureKept { key: u64 },
+    /// A page of a storage's content; `first`: of the list asked for in this round.
+    Stash { round: u32, first: bool },
+    /// Something laid in a storage or taken from it.
+    Moved { n: u32 },
+    /// The maps of the activities; one kept, one deleted: all of them come back.
+    Arenas,
+    ArenaKept { n: u32 },
+    ArenaGone { n: u32 },
 }
 
 impl For {
@@ -64,9 +81,14 @@ impl For {
             | For::Rename { n, .. }
             | For::Saved { n, .. }
             | For::Renamed { n }
-            | For::PhotoKept { n } => Some(*n).filter(|n| *n != 0),
-            For::Hello | For::Shells | For::Edit | For::Leave | For::Inside { .. } | For::Photo { .. } => None,
-            For::Pictures | For::Picture { .. } | For::PictureKept { .. } => None,
+            | For::Fetched { n }
+            | For::Scrapped { n, .. }
+            | For::PhotoKept { n }
+            | For::ArenaKept { n }
+            | For::ArenaGone { n }
+            | For::Moved { n } => Some(*n).filter(|n| *n != 0),
+            For::Hello | For::Shells | For::Edit | For::Leave | For::Inside { .. } | For::Photo { .. } | For::Arenas => None,
+            For::Pictures | For::CarPictures | For::Picture { .. } | For::PictureKept { .. } | For::Garage { .. } | For::Parked { .. } | For::Stash { .. } => None,
         }
     }
 }
@@ -126,6 +148,19 @@ impl Calls {
 
     pub fn ask(&mut self, route: &'static str, body: &impl Serialize, then: For, now: u64) {
         self.send(route, json(body), Kind::Once, then, now);
+    }
+
+    /// The number of a call that someone else sends, once it can be: never sent again by itself.
+    pub fn expect(&mut self, then: For, now: u64) -> u32 {
+        self.count = self.count % 0xFFFF_FFFE + 1;
+        let kind = Kind::Once;
+        self.waiting.push(Asked { number: self.count, route: "", body: String::new(), kind, then, until: now + EXPECTED_MS, again: None, tries: TRIES });
+        self.count
+    }
+
+    /// It is not sent after all.
+    pub fn forget(&mut self, number: u32) {
+        self.waiting.retain(|w| w.number != number);
     }
 
     /// All of a plan or a photo.

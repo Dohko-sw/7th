@@ -5,6 +5,12 @@ export const called = (t: { name: string | null; number: string }): string => t.
 
 export const dollars = (n: number): string => `${Math.abs(n).toLocaleString('fr-FR')} $`
 
+/** What is left of a time in milliseconds, as 0:42. */
+export function timer(ms: number): string {
+  const s = Math.ceil(ms / 1000)
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+}
+
 export const clock = (d: Date): string => d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })
 
 export const day = (d: Date): string => d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })

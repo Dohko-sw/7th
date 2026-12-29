@@ -1,10 +1,7 @@
 //! The circles on the ground at the shops, the services and the cash machines: standing in one,
 //! and only there, one is served ([`crate::shops`]).
 //!
-//! The mark is the game's own (`_CREATE_MARKER`: a cylinder with a ring on the ground). Where the
-//! game refuses one, a ring of ours is drawn over the picture at the same place. How the command
-//! is called, its models and its limits: FasterMP (GPL-3.0, `mods/sixm/src/script_markers.rs`,
-//! `world_markers.rs`).
+//! How they look: [`crate::rings`].
 //!
 //! A shop's circle is inside, in front of its seller ([`crate::sellers`]), never at the point
 //! itself, its door.
@@ -13,23 +10,20 @@
 //! reached; where they were moved to is kept in a file of the player's.
 
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
-
-use larp_ui::views::Painter;
+use std::sync::OnceLock;
 
 use crate::atlas::{Kind, Spot};
 use crate::atlas_places::PLACES;
 use crate::natives::Game;
-use crate::ui::CameraPose;
+use crate::rings::{self, By};
 
-/// A mark is made within this distance and taken down past the other.
+/// A circle is there within this distance and gone past the other.
 const SHOW_M: f32 = 45.0;
 const KEEP_M: f32 = 60.0;
 const HIGH_M: f32 = 12.0;
-/// The game holds few of them; and how many are asked for at one look.
 const MOST: usize = 12;
+/// The ground is looked for under so many in one frame.
 const AT_ONCE: usize = 2;
-const REFUSED_MS: u64 = 2_000;
 /// Without ground under a point after this long, the point's own height is taken.
 const GROUND_MS: u64 = 2_500;
 /// Once in, one step more before it is left.
@@ -37,7 +31,6 @@ const OUT_M: f32 = 0.4;
 /// The player's middle is about this far over their feet.
 const FEET_M: f32 = 1.0;
 const TALL_M: f32 = 2.5;
-const RING: usize = 40;
 
 /// Where something is sold.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -58,7 +51,7 @@ impl Point {
 pub(crate) fn radius(kind: Kind) -> f32 {
     match kind {
         Kind::Paint | Kind::Garage => 4.0,
-        _ => 1.5,
+        _ => 1.1,
     }
 }
 
@@ -98,8 +91,6 @@ struct Live {
     point: Point,
     /// On the ground.
     at: [f32; 3],
-    /// The game's mark; none: ours is drawn.
-    mark: Option<i32>,
 }
 
 /// Points whose circle the player put elsewhere: from, to.
@@ -108,19 +99,13 @@ type Moved = Vec<([f32; 3], [f32; 3])>;
 #[derive(Debug, Default)]
 pub(crate) struct Circles {
     live: Vec<Live>,
-    /// Marks to take down that belong to nothing any more.
-    old: Vec<i32>,
-    wait: u64,
     /// A point near by with no ground found under it, since when.
     groundless: Vec<(Point, u64)>,
     inside: Option<Point>,
     moved: Option<Moved>,
-    said: bool,
 }
 
 static FILE: OnceLock<PathBuf> = OnceLock::new();
-/// The rings the game would not draw, for the overlay: where and how wide.
-static OURS: Mutex<Vec<([f32; 3], f32)>> = Mutex::new(Vec::new());
 
 /// Where the circles the player moved are kept.
 pub fn keep_in(file: PathBuf) {
@@ -173,41 +158,29 @@ impl Circles {
         {
             tracing::warn!("online: the moved circle is not kept: {e}");
         }
-        if let Some(i) = self.live.iter().position(|l| l.point == p) {
-            self.old.extend(self.live.remove(i).mark);
-        }
+        self.live.retain(|l| l.point != p);
         Some(p.kind)
     }
 
-    /// Every mark goes: at the next step, or with the world they were in.
-    pub(crate) fn forget(&mut self, world_gone: bool) {
-        self.old.extend(self.live.drain(..).filter_map(|l| l.mark));
-        if world_gone {
-            self.old.clear();
-        }
+    pub(crate) fn forget(&mut self) {
+        self.live.clear();
         self.inside = None;
         self.groundless.clear();
-        OURS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        rings::set(By::Shops, &[]);
     }
 
-    /// The marks around the player, and the point whose circle they stand in.
+    #[cfg(test)]
+    pub(crate) fn there(&self) -> usize {
+        self.live.len()
+    }
+
+    /// The circles around the player, and the point whose circle they stand in.
     pub(crate) fn step(&mut self, g: &mut impl Game, now: u64, pos: [f32; 3], points: &[Point], show: bool) -> Option<Point> {
         if !show {
-            self.forget(false);
-        }
-        for mark in std::mem::take(&mut self.old) {
-            g.unmark(mark);
-        }
-        if !show {
+            self.forget();
             return None;
         }
-        self.live.retain(|l| {
-            let stays = flat(l.at, pos) <= KEEP_M && points.contains(&l.point);
-            if let (false, Some(mark)) = (stays, l.mark) {
-                g.unmark(mark);
-            }
-            stays
-        });
+        self.live.retain(|l| flat(l.at, pos) <= KEEP_M && points.contains(&l.point));
         let mut near: Vec<(f32, Point, [f32; 3])> = Vec::new();
         for p in points.iter().filter(|p| flat(p.at, pos).min(flat(p.spot(), pos)) <= KEEP_M) {
             let at = self.place(p);
@@ -220,23 +193,14 @@ impl Circles {
         self.groundless.retain(|g| near.iter().any(|n| n.1 == g.0));
         let mut made = 0;
         for (_, point, at) in near {
-            if made == AT_ONCE || self.live.len() == MOST || now < self.wait {
+            if made == AT_ONCE || self.live.len() == MOST {
                 break;
             }
             let Some(at) = self.on_ground(g, now, point, at) else { continue };
             made += 1;
-            let mark = g.mark(at, radius(point.kind));
-            if mark.is_none() {
-                self.wait = now + REFUSED_MS;
-            }
-            if !std::mem::replace(&mut self.said, true) {
-                let how = if mark.is_some() { "the game's own mark" } else { "refused by the game: drawn over the picture" };
-                tracing::info!("online: the first circle on the ground ({:?}): {how}", point.kind);
-            }
-            self.live.push(Live { point, at, mark });
+            self.live.push(Live { point, at });
         }
-        *OURS.lock().unwrap_or_else(|e| e.into_inner()) =
-            self.live.iter().filter(|l| l.mark.is_none()).map(|l| (l.at, radius(l.point.kind))).collect();
+        rings::set(By::Shops, &self.live.iter().map(|l| (l.at, radius(l.point.kind))).collect::<Vec<_>>());
         let within = |l: &&Live, more: f32| {
             flat(l.at, pos) <= radius(l.point.kind) + more && (pos[2] - FEET_M - l.at[2]).abs() <= TALL_M
         };
@@ -267,28 +231,6 @@ impl Circles {
     }
 }
 
-/// The rings the game did not draw.
-pub(crate) fn paint(p: &mut Painter, cam: &CameraPose, w: f32, h: f32) {
-    let ours = OURS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    for (at, r) in ours {
-        let far = (0..3).map(|i| (cam.matrix[3][i] - at[i]).powi(2)).sum::<f32>().sqrt();
-        if far > 30.0 {
-            continue;
-        }
-        let width = (26.0f32 / far.max(2.0)).clamp(1.5, 7.0);
-        let spot = |i: usize| {
-            let (s, c) = (i as f32 / RING as f32 * std::f32::consts::TAU).sin_cos();
-            let (x, y) = crate::ui::world_to_screen(cam, [at[0] + r * c, at[1] + r * s, at[2] + 0.05])?;
-            ((-0.5..=1.5).contains(&x) && (-0.5..=1.5).contains(&y)).then_some([x * w, y * h])
-        };
-        for i in 0..RING {
-            if let (Some(a), Some(b)) = (spot(i), spot(i + 1)) {
-                p.segment(a, b, width, crate::look::BLUE);
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,31 +248,29 @@ mod tests {
         let (mut g, mut c) = (FakeGame::in_world(), Circles::default());
         g.ground = Some(9.8);
         assert_eq!(c.step(&mut g, 0, by(100.0), &[SHOP], true), None);
-        assert!(g.marks.is_empty(), "too far to be seen");
+        assert_eq!(c.there(), 0, "too far to be seen");
         assert_eq!(c.step(&mut g, 250, by(20.0), &[SHOP], true), None);
-        assert_eq!(g.marks.values().copied().collect::<Vec<_>>(), [([AT[0], AT[1], 9.8], 1.5)]);
-        for (x, inside) in [(1.8, false), (1.4, true), (1.8, true), (2.0, false), (1.8, false)] {
+        assert_eq!(rings::of(By::Shops), [([AT[0], AT[1], 9.8], 1.1)]);
+        for (x, inside) in [(1.4, false), (1.0, true), (1.4, true), (1.6, false), (1.4, false)] {
             assert_eq!(c.step(&mut g, 500, by(x), &[SHOP], true).is_some(), inside, "{x}");
         }
         assert_eq!(c.step(&mut g, 600, [AT[0], AT[1], 16.0], &[SHOP], true), None, "on the floor above");
         assert_eq!(c.step(&mut g, 700, by(0.0), &[SHOP], true), Some(SHOP));
         assert_eq!(c.step(&mut g, 800, by(0.0), &[SHOP], false), None, "the map is open");
-        assert!(g.marks.is_empty());
+        assert!(rings::of(By::Shops).is_empty());
         c.step(&mut g, 900, by(0.0), &[SHOP], true);
-        assert_eq!(g.marks.len(), 1);
+        assert_eq!(c.there(), 1);
         c.step(&mut g, 950, by(70.0), &[SHOP], true);
-        assert!(g.marks.is_empty(), "far again");
+        assert_eq!(c.there(), 0, "far again");
     }
 
     #[test]
-    fn a_shop_serves_without_the_games_mark_or_ground() {
+    fn a_shop_serves_without_ground_under_it() {
         let (mut g, mut c) = (FakeGame::in_world(), Circles::default());
-        g.no_marks = true;
         assert_eq!(c.step(&mut g, 0, by(0.0), &[SHOP], true), None, "the ground may still come");
         assert_eq!(c.step(&mut g, 2_500, by(0.0), &[SHOP], true), Some(SHOP));
-        assert!(c.live[0].mark.is_none());
-        c.forget(true);
-        assert!(c.live.is_empty() && c.old.is_empty());
+        c.forget();
+        assert_eq!(c.there(), 0);
     }
 
     #[test]
@@ -342,7 +282,7 @@ mod tests {
         assert_eq!(c.bring(&[SHOP], by(200.0), 20.0), None);
         assert_eq!(c.bring(&[SHOP], by(8.0), 20.0), Some(Kind::Guns));
         assert_eq!(c.step(&mut g, 250, by(8.0), &[SHOP], true), Some(SHOP));
-        assert_eq!(g.marks.len(), 1, "the old one is gone");
+        assert_eq!(c.there(), 1, "the old one is gone");
         assert_eq!(c.step(&mut g, 500, by(0.0), &[SHOP], true), None);
         assert_eq!(read_moved(&write_moved(c.moved())), *c.moved());
         assert_eq!(read_moved("1 2 3\nno\n1 2 3 4 5 NaN\n"), []);

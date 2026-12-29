@@ -84,7 +84,7 @@ impl Laid {
         along(along(self.corner, self.x, a), left(self.x), b)
     }
 
-    pub(super) fn well(&self) -> wells::Well {
+    pub(super) fn well(&self) -> [P2; 4] {
         let [w, h] = self.size;
         [self.at(0.0, 0.0), self.at(w, 0.0), self.at(w, h), self.at(0.0, h)]
     }

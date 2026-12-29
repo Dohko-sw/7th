@@ -8,7 +8,8 @@
 //! every key is swallowed before the game sees it.
 //!
 //! The online menu's key (F5) opens the panel on the left ([`crate::hub`]); the key that shows the
-//! game's health and money shows the level too.
+//! game's health and money shows the level too. An administrator's key (F6) opens theirs in the same
+//! place ([`crate::admin`]): the one closes the other.
 //!
 //! The phone's key (F2) opens the phone ([`crate::phone`]).
 //!
@@ -24,6 +25,7 @@ use larp_ui::theme::{Rgba, TypeToken, vd};
 pub use larp_ui::views::Painter;
 
 use crate::net::{ChatLine, ConnState, News};
+use crate::pad::{Hands, Held, USE};
 use crate::{look, rank};
 
 /// The title's camera, as the engine reads it: rows right, up, back and position (a point of the
@@ -142,10 +144,16 @@ pub struct Keys {
     pub back: bool,
     /// The online menu's key and the phone's are ours.
     pub menu: bool,
+    /// The administrators' key is ours.
+    pub admin: bool,
+    /// The player flies: the game gets nothing but where they look.
+    pub fly: bool,
     /// The keys that move through the panel ([`crate::hub::KEYS`]) are ours.
     pub panel: bool,
     /// The one that uses things is ours: a shop of ours is offered ([`crate::shops`]).
     pub act: bool,
+    /// The buttons of a pad that are ours, in the game's bits.
+    pub pad: u32,
 }
 
 /// What is held this poll (virtual keys), and the keys the player bound.
@@ -154,10 +162,18 @@ pub struct Down<'a> {
     pub keys: &'a [u8],
     pub map: &'a [u8],
     pub menu: &'a [u8],
+    pub admin: &'a [u8],
+    /// Where the keys that walk and a pad push: right, ahead, up; and the wheel's notches since
+    /// the last poll. Only while the player flies.
+    pub go: [f32; 3],
+    pub wheel: i8,
     pub phone: &'a [u8],
     pub act: &'a [u8],
     /// The game's own "show health and money", from the keys or a pad.
     pub hud: bool,
+    /// A pad's buttons, in the game's bits, and what was last played with.
+    pub pad: u32,
+    pub device: Held,
 }
 
 /// How long "back" is held to close the map.
@@ -219,6 +235,8 @@ fn latched(latch: &mut Vec<u8>, down: &[u8], taken: bool) -> bool {
     !latch.is_empty()
 }
 
+static PAD: Mutex<Hands> = Mutex::new(Hands::new());
+
 static MAP_KEY: Mutex<MapKey> = Mutex::new(MapKey { held: false, back_until: 0 });
 
 static CHAT: Mutex<Chat> = Mutex::new(Chat { open: false, input: String::new(), opened_at: 0, held: Vec::new() });
@@ -230,6 +248,7 @@ fn chat() -> std::sync::MutexGuard<'static, Chat> {
 pub(crate) fn reset() {
     *chat() = Chat::default();
     *crate::hub::hub() = None;
+    *crate::admin::panel() = None;
     *crate::shops::desk() = None;
 }
 
@@ -240,7 +259,57 @@ pub fn active() -> bool {
 
 /// Whether something is typed: the chat line, or a name in the panel.
 pub fn chat_open() -> bool {
-    chat().open || crate::hub::hub().as_ref().is_some_and(|h| h.open && h.typing.is_some())
+    chat().open || typing()
+}
+
+/// In one of the two panels.
+fn typing() -> bool {
+    crate::hub::hub().as_ref().is_some_and(|h| h.open && h.typing.is_some()) || crate::admin::is_typing()
+}
+
+fn hub_open() -> bool {
+    crate::hub::hub().as_ref().is_some_and(|h| h.open)
+}
+
+/// The two panels' turn with the keys: they stand in the same place, and the one that opens closes
+/// the other. `chatting`: the chat line has the keys.
+fn panels(d: &Down, chatting: bool, now: u64) -> crate::hub::Taken {
+    let was = (hub_open(), crate::admin::is_open());
+    // What is typed in the one is not for the other.
+    let ours = panel_keys(d, chatting || crate::admin::is_typing(), now);
+    one_at_a_time(was);
+    let writing = typing() && !crate::admin::is_typing();
+    let down = if chatting || writing { &[][..] } else { d.keys };
+    let theirs = crate::admin::keys(down, d.admin, !map_shows(), now);
+    one_at_a_time(was);
+    crate::hub::Taken { all: ours.all || theirs.all, panel: ours.panel || theirs.panel }
+}
+
+/// Of the two panels, the one that was not open before stays. `was`: whether each was.
+fn one_at_a_time(was: (bool, bool)) {
+    match (hub_open(), crate::admin::is_open()) {
+        (true, true) if was.0 => {
+            if let Some(h) = crate::hub::hub().as_mut() {
+                h.close();
+            }
+        }
+        (true, true) => crate::admin::close(),
+        _ => {}
+    }
+}
+
+/// What the hands ask of the flight, when nothing else has them; whether the player flies.
+fn flying(d: &Down, free: bool, now: u64) -> bool {
+    if !crate::powers::shown().flying {
+        return false;
+    }
+    let any = |keys: [u8; 3]| d.keys.iter().any(|k| keys.contains(k));
+    if free {
+        let up = any([0x20; 3]) as i8 - any([0x11, 0xA2, 0xA3]) as i8;
+        let go = [d.go[0], d.go[1], (d.go[2] + up as f32).clamp(-1.0, 1.0)];
+        crate::powers::hands(crate::powers::Hands { go, fast: any([0x10, 0xA0, 0xA1]), slow: any([0x12, 0xA4, 0xA5]), wheel: d.wheel as i32 }, now);
+    }
+    !map_shows()
 }
 
 /// The panel's turn with the keys.
@@ -270,7 +339,7 @@ fn may_phone() -> bool {
 
 /// Our own shops' turn with the keys, when nothing else has them.
 fn shop_keys(d: &Down, free: bool, now: u64) -> crate::shops::Taken {
-    let may = free && may_phone() && !crate::phone::is_open() && crate::hub::hub().as_ref().is_none_or(|h| !h.open);
+    let may = free && may_phone() && !crate::phone::is_open() && !hub_open() && !crate::admin::is_open();
     // The arrows move through the list: they do not open it.
     let act: Vec<u8> = d.act.iter().copied().filter(|k| !crate::hub::KEYS.contains(k)).collect();
     crate::shops::desk().as_mut().map_or_else(Default::default, |s| s.poll(d.keys, &act, may, now))
@@ -281,13 +350,26 @@ pub fn on_keys(d: Down) -> Keys {
     if !active() {
         return Keys::default();
     }
-    let (down, map_keys) = (d.keys, d.map);
+    // The photos of the vehicles are being taken: one can only stop them.
+    if crate::homes::cars_keys(d.keys) {
+        latched(&mut LATCH.lock().unwrap_or_else(|e| e.into_inner()), d.keys, true);
+        return Keys { all: true, menu: true, admin: true, pad: u32::MAX, ..Keys::default() };
+    }
     let now = crate::now_ms();
-    let typing = crate::hub::hub().as_ref().is_some_and(|h| h.open && h.typing.is_some());
+    let mut hands = PAD.lock().unwrap_or_else(|e| e.into_inner());
+    let device = hands.device(d.device, now);
+    crate::pad::show(device);
+    // A button of a pad is one more key, and the one shown is the first.
+    let in_panel = hub_open() || crate::admin::is_open() || crate::shops::is_open();
+    let held = [d.keys, &hands.keys(d.pad, in_panel)].concat();
+    let act = if device == Held::Keys { [d.act, &[USE]].concat() } else { [&[USE], d.act].concat() };
+    let d = Down { keys: &held, act: &act, ..d };
+    let (down, map_keys) = (d.keys, d.map);
+    let typing = typing();
     // A name being typed has the letters; the chat line then sees none of them.
     let was_open = chat().open;
     let (act, open) = if typing { (Act::None, false) } else { chat().keys(down, now) };
-    let panel = panel_keys(&d, open || was_open, now);
+    let panel = panels(&d, open || was_open, now);
     if let Act::Send(text) = act {
         match text.as_str() {
             "/perso" | "/personnages" => crate::send(crate::net::Outgoing::Ask {
@@ -326,23 +408,36 @@ pub fn on_keys(d: Down) -> Keys {
     if wish {
         MAP_WISH.store(true, Ordering::Relaxed);
     }
-    rank::meter().hud_key(d.hud && !all && !panel.panel, now);
+    rank::meter().hud_key(d.hud && !all && !panel.panel && !in_panel, now);
     let phoning = !all && down.iter().any(|k| d.phone.contains(k));
-    if crate::phone::key(phoning, may_phone()) && let Some(h) = crate::hub::hub().as_mut() {
-        h.open = false;
+    if crate::phone::key(phoning, may_phone()) {
+        if let Some(h) = crate::hub::hub().as_mut() {
+            h.open = false;
+        }
+        crate::admin::close();
     }
     let free = !all && !was_open;
+    let fly = flying(&d, free && may_phone() && !crate::phone::is_open(), now);
     let act: Vec<u8> = d.act.iter().copied().filter(|k| !crate::hub::KEYS.contains(k)).collect();
     let held_act = down.iter().any(|k| act.contains(k));
-    let nothing_open = may_phone() && !crate::phone::is_open() && crate::hub::hub().as_ref().is_none_or(|h| !h.open);
-    // A door of a home goes before a shop.
-    let door = crate::homes::page::act(held_act, act.first().copied().unwrap_or(b'E'), free && nothing_open);
+    // Nor through a door in full flight.
+    let nothing_open = may_phone() && !crate::phone::is_open() && !hub_open() && !crate::admin::is_open() && !fly;
+    // The money of a heist, when nothing else of the city is there; a door goes before a shop.
+    let money = crate::heist::hand().act(held_act, act.first().copied().unwrap_or(b'E'), free && nothing_open, now);
+    let door = money | crate::homes::page::act(held_act, act.first().copied().unwrap_or(b'E'), free && nothing_open);
     crate::homes::page::at_bell(down, free && nothing_open);
     let shop = shop_keys(&d, free && !door, now);
     let closed = crate::phone::just_closed() | crate::homes::page::just_closed();
     let mut latch = LATCH.lock().unwrap_or_else(|e| e.into_inner());
     let held = latched(&mut latch, down, all || was_open || panel.panel || shop.panel || closed);
-    Keys { all, map, back, menu: true, panel: panel.panel || held, act: shop.act || door && held_act }
+    if closed {
+        hands.page_closed();
+    }
+    let may = free && nothing_open;
+    let uses = if (shop.act || door) && may { crate::pad::LEFT } else { 0 };
+    let offered = uses | if may { crate::homes::page::pad_offers() } else { 0 };
+    let pad = hands.ours(panel.panel || shop.panel, offered);
+    Keys { all, map, back, menu: true, admin: crate::homes::is_admin(), fly, panel: panel.panel || held, act: shop.act || door && held_act, pad }
 }
 
 /// A typed character (`WM_CHAR`'s `wParam`). `true`: taken by the chat line.
@@ -356,7 +451,7 @@ pub fn on_char(c: u32) -> bool {
     if crate::phone::char(c) || crate::homes::page::char(c) {
         return true;
     }
-    if crate::hub::hub().as_mut().is_some_and(|h| h.char(c)) {
+    if crate::hub::hub().as_mut().is_some_and(|h| h.char(c)) || crate::admin::panel().as_mut().is_some_and(|a| a.char(c)) {
         return true;
     }
     chat().char(c, crate::now_ms())
@@ -525,14 +620,15 @@ pub fn paint(p: &mut Painter, behind: bool) {
         return;
     }
     if crate::homes::is_shooting() {
-        return;
+        return crate::homes::paint_cars(p);
     }
     let now = crate::now_ms();
-    let ((text, color), chat_rows, tags, who, news, notices) = {
+    let ((text, color), chat_rows, tags, who, news, notices, heist) = {
         let mut sh = shared.lock().unwrap_or_else(|e| e.into_inner());
         crate::shops::told(&mut sh.chat);
         let server_now = sh.server_now(now);
         let mates: Vec<u16> = sh.party.iter().filter_map(|p| p.group.as_ref()).flat_map(|g| &g.members).map(|m| m.net).collect();
+        let heist = crate::heist::on(&sh).cloned();
         let tags: Vec<(String, Option<u16>, [f32; 3], bool)> = sh
             .remotes
             .values()
@@ -540,13 +636,18 @@ pub fn paint(p: &mut Painter, behind: bool) {
             .filter_map(|r| {
                 let t = server_now?;
                 let pose = r.timeline.at(t.wrapping_sub(crate::tick::PEOPLE_DELAY_MS))?;
-                Some((r.name.clone(), r.level, pose.pos, mates.contains(&r.net)))
+                Some((r.name.clone(), r.level, pose.pos, r.net))
+            })
+            // The other side of a heist is not told where one is.
+            .filter_map(|(name, level, at, net)| match &heist {
+                Some((p, _)) => p.mates.iter().any(|m| m.net == net).then_some((name, level, at, true)),
+                None => Some((name, level, at, mates.contains(&net))),
             })
             .collect();
         let badge = badge(&sh.state, sh.rtt_ms, sh.players_online(), sh.count.map(|c| c.1), sh.socket_error.as_deref());
         let notices: Vec<(String, u64)> = sh.notices.iter().cloned().collect();
         let news: Vec<News> = sh.news.iter().copied().collect();
-        (badge, chat_lines(&sh.chat, now), tags, sh.playing.as_ref().map(|c| (c.id, c.xp)), news, notices)
+        (badge, chat_lines(&sh.chat, now), tags, sh.playing.as_ref().map(|c| (c.id, c.xp)), news, notices, heist)
     };
     let my_pos = crate::my_position();
     p.set_screen_origin();
@@ -558,9 +659,9 @@ pub fn paint(p: &mut Painter, behind: bool) {
     if !behind && !map_shows() {
         crate::homes::paint(p, cam.as_ref());
     }
-    if let Some(cam) = cam {
+    if let Some(cam) = cam.as_ref() {
         if !behind && !map_shows() {
-            crate::circle::paint(p, &cam, w, h);
+            crate::rings::paint(p, cam, w, h);
         }
         for (name, level, pos, mate) in &tags {
             let dist = my_pos.map(|m| ((pos[0] - m[0]).powi(2) + (pos[1] - m[1]).powi(2) + (pos[2] - m[2]).powi(2)).sqrt());
@@ -568,7 +669,7 @@ pub fn paint(p: &mut Painter, behind: bool) {
                 continue;
             }
             let head = [pos[0], pos[1], pos[2] + 1.1];
-            let Some((nx, ny)) = world_to_screen(&cam, head) else { continue };
+            let Some((nx, ny)) = world_to_screen(cam, head) else { continue };
             if !(-0.1..=1.1).contains(&nx) || !(-0.1..=1.1).contains(&ny) {
                 continue;
             }
@@ -581,10 +682,16 @@ pub fn paint(p: &mut Painter, behind: bool) {
         let c = chat();
         (c.open, c.input.clone())
     };
-    if let Some(v) = crate::rank::meter().step(now, who) {
+    if let Some(told) = &heist {
+        if !behind && !map_shows() {
+            let dead = crate::heist::hand().dead;
+            crate::heist_paint::paint(p, cam.as_ref(), my_pos, dead, told, now);
+        }
+        p.set_opacity(1.0);
+    } else if let Some(v) = crate::rank::meter().step(now, who) {
         crate::rank::paint(p, &v, &news, now);
     }
-    let panel = !behind && crate::hub::hub().as_ref().is_some_and(|h| h.open);
+    let panel = !behind && (hub_open() || crate::admin::is_open());
     let x = if panel { look::BESIDE } else { look::LEFT };
     talk(p, x, &chat_rows, chat_open.then_some(input.as_str()));
     corner(p, &text, color);
@@ -595,9 +702,17 @@ pub fn paint(p: &mut Painter, behind: bool) {
     if let Some(d) = crate::shops::desk().as_mut().filter(|_| !map_shows()) {
         crate::shops_paint::paint(p, d, now);
     }
+    if let Some(a) = crate::admin::panel().as_mut() {
+        if !map_shows() {
+            crate::admin_paint::flight(p, &crate::powers::shown(), a.key);
+        }
+        if a.open {
+            crate::admin_paint::paint(p, a, now);
+        }
+    }
     let mut hub = crate::hub::hub();
     let Some(h) = hub.as_mut() else { return };
-    crate::hub_paint::notices(p, &notices, h.open, h.key, now);
+    crate::hub_paint::notices(p, &notices, panel, h.key, now);
     if h.open {
         crate::hub_paint::paint(p, h, now);
     }
@@ -713,6 +828,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_panel_that_opens_closes_the_other() {
+        let set = |ours: bool, theirs: bool| {
+            crate::hub::hub().get_or_insert_default().open = ours;
+            crate::admin::panel().get_or_insert_default().open = theirs;
+        };
+        for (was, stays) in [((true, false), (false, true)), ((false, true), (true, false))] {
+            set(true, true);
+            one_at_a_time(was);
+            assert_eq!((hub_open(), crate::admin::is_open()), stays);
+        }
+        set(false, false);
+    }
+
+    #[test]
     fn amounts_are_written_in_threes() {
         assert_eq!([0, 999, 1_000, 10_000_000].map(spaced), ["0", "999", "1 000", "10 000 000"]);
     }
@@ -731,6 +860,7 @@ pub(crate) mod tests {
             crate::homes::rings(p, "Enzo Moretti");
             crate::shops_paint::prompt(p, b'E', "Sortir");
         });
+        shots("8-pad", |p| crate::shops_paint::prompt(p, USE, "Sortir"));
     }
 
     #[test]

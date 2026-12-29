@@ -395,6 +395,8 @@ dependencies = [
  "mimalloc",
  "serde",
  "serde_json",
+ "seventh-house",
+ "seventh-presence",
  "tracing",
  "walkdir",
  "windows",
@@ -535,6 +537,7 @@ dependencies = [
  "serde",
  "serde_json",
  "seventh-house",
+ "seventh-presence",
  "seventh-proto",
  "sha2",
  "tracing",
@@ -922,6 +925,14 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "seventh-presence"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tracing",
 ]
 
 [[package]]

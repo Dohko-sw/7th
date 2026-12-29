@@ -11,6 +11,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use seventh_house::heist;
 use seventh_proto::condition::Condition;
 use seventh_proto::client::Client;
 use seventh_proto::pose::Bones;
@@ -43,6 +44,8 @@ pub enum Outgoing {
     MoveOf { net: u16, pose: Pose },
     /// A state node of one.
     NodeOf { net: u16, node: u8, data: Vec<u8> },
+    /// Something one of them did.
+    EventOf { net: u16, event: u8, data: Vec<u8> },
     /// An entity of mine to share; the answer is in [`Shared::mine`].
     Claim { local: u16, kind: u8 },
     /// Shared no more.
@@ -192,6 +195,11 @@ pub struct Shared {
     pub homes: VecDeque<(u64, Says)>,
     /// What the bank answered the shops last ([`crate::shops`]).
     pub teller: VecDeque<Says>,
+    /// What the server said to the administrators' panel, or on its behalf, numbered from 1
+    /// ([`crate::admin`], [`crate::powers`]).
+    pub admin: VecDeque<(u64, Says)>,
+    /// The game of the heist the player is in ([`crate::heist`]).
+    pub heist: Option<crate::heist::Told>,
     /// The answers to what it asked about the group.
     pub phone_done: VecDeque<Answer>,
     /// The last gains, oldest first (at most `NEWS_KEPT`).
@@ -243,6 +251,8 @@ const ASK_AGAIN: u32 = u32::MAX;
 pub const ASK_PANEL: u32 = 0x4000_0001;
 /// The numbers of the calls the shops make to the bank start here; the phone's page counts from 1.
 pub const CALL_TELLER: u32 = 0x4000_0000;
+/// Those of the administrators' panel ([`crate::admin`]), up to the next.
+pub const CALL_ADMIN: u32 = seventh_proto::phone::ADMIN;
 /// Those of what the phone asks about the group ([`crate::phone`]).
 pub const ASK_PHONE: u32 = 0x6000_0000;
 /// The numbers of what is saved while playing start here.
@@ -254,6 +264,7 @@ pub const NOTICES_KEPT: usize = 4;
 /// Past it nobody takes them.
 const PHONE_KEPT: usize = 64;
 const TELLER_KEPT: usize = 4;
+const ADMIN_KEPT: usize = 16;
 const HOMES_KEPT: usize = 128;
 /// Silence after WELCOME that counts as a lost connection.
 pub const LOST_AFTER_MS: u64 = 8_000;
@@ -294,6 +305,8 @@ impl Shared {
             phone: VecDeque::new(),
             homes: VecDeque::new(),
             teller: VecDeque::new(),
+            admin: VecDeque::new(),
+            heist: None,
             phone_done: VecDeque::new(),
             news: VecDeque::new(),
             party: None,
@@ -304,6 +317,14 @@ impl Shared {
             relays_bones: false,
             bones: Default::default(),
             fights: Default::default(),
+        }
+    }
+
+    pub(crate) fn hear_admin(&mut self, says: Says) {
+        let seq = self.admin.back().map_or(0, |s| s.0) + 1;
+        self.admin.push_back((seq, says));
+        if self.admin.len() > ADMIN_KEPT {
+            self.admin.pop_front();
         }
     }
 
@@ -332,6 +353,21 @@ impl Shared {
     pub fn players_online(&self) -> usize {
         let seen = 1 + self.remotes.values().filter(|r| r.kind == ENTITY_PLAYER && Some(r.net) != self.my_id).count();
         self.count.map_or(seen, |(players, _)| seen.max(usize::from(players)))
+    }
+
+    /// Where the player is, for Discord: numbers only, never a name.
+    pub fn presence(&self) -> seventh_presence::Now {
+        use seventh_presence::Now;
+        if !self.state.is_welcomed() {
+            return Now::Joining;
+        }
+        let Some(me) = &self.playing else { return Now::Choosing };
+        let group = self.party.as_ref().and_then(|p| p.group.as_ref());
+        Now::Online {
+            level: level_of(me.xp),
+            players: self.players_online() as u32,
+            group: group.map_or(0, |g| g.members.iter().filter(|m| m.net != 0).count() as u32),
+        }
     }
 }
 
@@ -460,7 +496,7 @@ impl Session {
                     self.ways.insert(net, Way { into: None, out: true, at });
                 }
                 EVENT_HIT => {
-                    let hit = Hit::decode(&data).filter(|h| Some(h.victim) == self.client.id);
+                    let hit = Hit::decode(&data).filter(|h| Some(h.victim) == self.client.id || self.client.owned.contains(&h.victim));
                     fights.extend(hit.map(|h| Told { from: net, at: now, what: Act::Hit(h) }));
                 }
                 EVENT_SHOOT => {
@@ -479,7 +515,7 @@ impl Session {
         shared.remotes.clear();
         shared.weapons.clear();
         for (net, r) in &self.client.remotes {
-            let weapon = r.nodes.get(&NODE_WEAPON).filter(|_| r.kind == ENTITY_PLAYER).and_then(|(_, d)| read_weapon(d));
+            let weapon = r.nodes.get(&NODE_WEAPON).and_then(|(_, d)| read_weapon(d));
             if let Some((hash, aims)) = weapon.and_then(|w| Some((u32::try_from(w.0).ok()?, w.1))).filter(|w| w.0 != 0) {
                 shared.weapons.insert(*net, (hash, aims));
             }
@@ -532,6 +568,7 @@ impl Session {
             shared.party = None;
             shared.dues.clear();
             shared.things = None;
+            shared.heist = None;
         }
         for (kind, body) in std::mem::take(&mut self.client.blobs) {
             match kind {
@@ -546,7 +583,16 @@ impl Session {
                     None => {}
                 },
                 KIND_PHONE_SAYS => {
-                    let (bank, page) = Says::decode(&body).into_iter().partition::<Vec<_>, _>(|s| s.number >= CALL_TELLER);
+                    let (panel, says) = Says::decode(&body).into_iter().partition::<Vec<_>, _>(|s| (CALL_ADMIN..ASK_PHONE).contains(&s.number));
+                    for says in panel {
+                        match says.number {
+                            heist::PLAY => shared.heist = serde_json::from_str::<Option<heist::Play>>(&says.body).ok().flatten().map(|p| (Arc::new(p), now)),
+                            // Whether money was taken is seen by what is left of it.
+                            n if (heist::PLAY..=heist::PLAY + crate::heist::ASKS).contains(&n) => {}
+                            _ => shared.hear_admin(says),
+                        }
+                    }
+                    let (bank, page) = says.into_iter().partition::<Vec<_>, _>(|s| s.number >= CALL_TELLER);
                     shared.teller.extend(bank);
                     while shared.teller.len() > TELLER_KEPT {
                         shared.teller.pop_front();
@@ -791,6 +837,11 @@ fn run(server: &str, name: &str, token: &[u8], rx: Receiver<Outgoing>, shared: A
                         session.client.set_node(net, node, data);
                     }
                 }
+                Outgoing::EventOf { net, event, data } => {
+                    if session.client.owned.contains(&net) {
+                        session.client.event(net, event, data, now);
+                    }
+                }
                 Outgoing::Claim { local, kind } if session.client.id.is_some() => session.client.claim(local, kind),
                 Outgoing::Claim { .. } => {}
                 Outgoing::Release { net } => session.client.release(net),
@@ -1009,6 +1060,20 @@ mod tests {
         s.publish(&mut sh, 122, on.clone());
         let news: Vec<_> = sh.news.iter().map(|n| (n.gain, n.level, n.at)).collect();
         assert_eq!(news, [(8, None, 122), (142, Some(2), 122)]);
+        // Each answer of the phone's lane goes to who asked: the administrators' panel, the shops.
+        for number in [CALL_ADMIN, heist::PLAY + 1, ASK_PHONE - 1, CALL_TELLER + 1] {
+            send(&mut s, &mut seq, KIND_PHONE_SAYS, &Says { number, ok: true, body: "{}".into() }.encode());
+        }
+        s.publish(&mut sh, 123, on.clone());
+        assert_eq!(sh.admin.iter().map(|a| (a.0, a.1.number)).collect::<Vec<_>>(), [(1, CALL_ADMIN), (2, ASK_PHONE - 1)]);
+        assert_eq!(sh.teller.iter().map(|a| a.number).collect::<Vec<_>>(), [CALL_TELLER + 1]);
+        let play = serde_json::to_string(&crate::heist::tests::play(heist::Team::Attack)).unwrap();
+        send(&mut s, &mut seq, KIND_PHONE_SAYS, &Says { number: heist::PLAY, ok: true, body: play }.encode());
+        s.publish(&mut sh, 124, on.clone());
+        assert!(crate::heist::on(&sh).is_some_and(|t| t.0.money == 60_000 && t.1 == 124));
+        send(&mut s, &mut seq, KIND_PHONE_SAYS, &Says { number: heist::PLAY, ok: true, body: "null".into() }.encode());
+        s.publish(&mut sh, 125, on.clone());
+        assert!(sh.heist.is_none());
         sh.playing.as_mut().unwrap().xp = 0;
         // Lost, then back: asked for again without going through the menu.
         s.reconnect();
@@ -1030,6 +1095,27 @@ mod tests {
         send(&mut s, &mut seq, KIND_ANSWER, &Answer { ask: ASK_LEAVE, result: Ok(0) }.encode());
         s.publish(&mut sh, 170, on);
         assert!(sh.choosing() && s.playing.is_none());
+    }
+
+    #[test]
+    fn discord_is_told_where_the_player_is_and_no_name() {
+        use seventh_presence::Now;
+        use seventh_proto::group::{Group, Member};
+        let mut sh = Shared::new("Ana");
+        assert_eq!(sh.presence(), Now::Joining);
+        sh.state = ConnState::Welcomed { id: 7 };
+        sh.my_id = Some(7);
+        sh.count = Some((3, 32));
+        assert_eq!(sh.presence(), Now::Choosing);
+        let look = Look::plain(seventh_proto::wardrobe::LUCIA);
+        sh.playing = Some(Entry { id: 4, name: "Ana".into(), look, money: 9, xp: 0, manner: Manner::default() });
+        assert_eq!(sh.presence(), Now::Online { level: 0, players: 3, group: 0 });
+        let member = |id, net| Member { id, name: "Bea".into(), level: 1, net };
+        let group = Group { id: 1, name: "Les Rois".into(), chief: 4, members: vec![member(4, 7), member(5, 8), member(6, 0)], invited: vec![] };
+        sh.party = Some(Party { group: Some(group), invites: vec![] });
+        assert_eq!(sh.presence(), Now::Online { level: 0, players: 3, group: 2 }, "who is away is not counted");
+        let said = seventh_presence::activity(sh.presence(), 0).to_string();
+        assert!(["Ana", "Bea", "Rois"].iter().all(|n| !said.contains(n)), "{said}");
     }
 
     #[test]

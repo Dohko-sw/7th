@@ -6,6 +6,7 @@ use super::geo::{self, P};
 use super::graph::ends;
 use super::ray::Ray;
 use super::stairs;
+use crate::hollow;
 use crate::plan::Plan;
 
 /// How high a wall that is down still is.
@@ -21,6 +22,9 @@ pub enum Spot {
     Light(usize),
     Entry,
     Stair(usize),
+    Stash(usize),
+    /// Cut in the floor, or in the ceiling.
+    Hollow { void: bool, index: usize },
     /// The floor, and the closed room it is of.
     Floor { room: Option<usize> },
 }
@@ -39,6 +43,8 @@ pub struct Scene<'a> {
     pub down: &'a [bool],
     /// It is the ground floor: one arrives there.
     pub ground: bool,
+    /// One looks at the ceiling: it is where the floor would be, and what stands is not there.
+    pub under: bool,
 }
 
 /// What is not to be pointed at.
@@ -47,9 +53,10 @@ pub struct Without {
     pub item: Option<usize>,
     pub items: bool,
     pub openings: bool,
-    /// The lights and the arrival.
+    /// The lights, the storage points and the arrival.
     pub marks: bool,
     pub stairs: bool,
+    pub hollows: bool,
 }
 
 impl Scene<'_> {
@@ -80,15 +87,45 @@ impl Scene<'_> {
     }
 
     pub fn under(&self, ray: &Ray, without: Without) -> Option<Hit> {
+        self.first(ray, without).map(|(t, spot)| Hit { spot, at: ray.at(t) })
+    }
+
+    /// The objects the ray comes on before anything else, the one that is meant first: a box holds
+    /// more than its object, so what stands in the box of a larger one goes before it.
+    pub fn items(&self, ray: &Ray) -> Vec<(usize, Hit)> {
+        let Some((_, Spot::Item { .. })) = self.first(ray, Without::default()) else { return Vec::new() };
+        let end = self.first(ray, Without { items: true, ..Without::default() }).map_or(f64::MAX, |(t, _)| t);
+        let low = if self.under { f64::from(self.plan.height) * 0.5 } else { f64::MIN };
+        let bodies = self.plan.items.iter().map(|i| self.sizes.body(i)).enumerate().filter(|(_, b)| b.bottom() >= low);
+        let mut hits: Vec<_> = bodies.filter_map(|(i, b)| b.hit(ray).filter(|(t, _)| *t < end).map(|(t, top)| (t, top, i, b))).collect();
+        hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // One may stand in another that stands in a third.
+        let mut from = 0;
+        while let Some(i) = (0..hits.len()).find(|i| *i != from && hits[*i].3.stands_in(&hits[from].3)) {
+            from = i;
+        }
+        if from < hits.len() {
+            let meant = hits.remove(from);
+            hits.insert(0, meant);
+        }
+        hits.into_iter().map(|(t, top, index, _)| (index, Hit { spot: Spot::Item { index, top }, at: ray.at(t) })).collect()
+    }
+
+    fn first(&self, ray: &Ray, without: Without) -> Option<(f64, Spot)> {
         let mut best: Option<(f64, Spot)> = None;
         let mut take = |t: f64, spot: Spot| {
             if best.is_none_or(|b| t < b.0) {
                 best = Some((t, spot));
             }
         };
-        let level = -ray.from[2] / ray.way[2];
-        if let Some(q) = ray.level(0.0) {
-            take(level, Spot::Floor { room: self.room(q) });
+        let z = if self.under { f64::from(self.plan.height) } else { 0.0 };
+        let level = (z - ray.from[2]) / ray.way[2];
+        if let Some(q) = ray.level(z) {
+            let cut = self.plan.hollows(!self.under).iter().position(|h| hollow::holds(&h.outline(), q));
+            take(level, match cut {
+                Some(index) if !without.hollows => Spot::Hollow { void: !self.under, index },
+                _ => Spot::Floor { room: self.room(q) },
+            });
         }
         if let Some((t, spot)) = self.wall(ray) {
             let opening = match spot {
@@ -102,12 +139,16 @@ impl Scene<'_> {
         }
         if !without.items {
             for (i, item) in self.plan.items.iter().enumerate().filter(|(i, _)| without.item != Some(*i)) {
-                if let Some((t, top)) = self.sizes.body(item).hit(ray) {
+                let body = self.sizes.body(item);
+                if self.under && body.bottom() < z * 0.5 {
+                    continue;
+                }
+                if let Some((t, top)) = body.hit(ray) {
                     take(t, Spot::Item { index: i, top });
                 }
             }
         }
-        if !without.stairs {
+        if !without.stairs && !self.under {
             for (i, s) in self.plan.stairs.iter().enumerate() {
                 if let Some(t) = stairs::hit(s, stairs::rise(self.plan), ray) {
                     take(t, Spot::Stair(i));
@@ -121,12 +162,18 @@ impl Scene<'_> {
                     take(t, Spot::Light(i));
                 }
             }
+            for (i, s) in self.plan.stashes.iter().enumerate().filter(|_| !self.under) {
+                let q = s.at.map(f64::from);
+                if let Some((t, _)) = ray.enters([q[0] - 26.0, q[1] - 26.0, 0.0], [q[0] + 26.0, q[1] + 26.0, 26.0]) {
+                    take(t, Spot::Stash(i));
+                }
+            }
             let e = self.plan.entry.map(f64::from);
-            if let Some((t, _)) = ray.enters([e[0] - 22.0, e[1] - 22.0, 0.0], [e[0] + 22.0, e[1] + 22.0, 12.0]).filter(|_| self.ground) {
+            if let Some((t, _)) = ray.enters([e[0] - 22.0, e[1] - 22.0, 0.0], [e[0] + 22.0, e[1] + 22.0, 12.0]).filter(|_| self.ground && !self.under) {
                 take(t, Spot::Entry);
             }
         }
-        best.map(|(t, spot)| Hit { spot, at: ray.at(t) })
+        best
     }
 }
 

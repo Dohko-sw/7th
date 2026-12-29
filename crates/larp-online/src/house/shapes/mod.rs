@@ -8,6 +8,7 @@
 
 pub(super) mod blocks;
 pub(super) mod bounds;
+pub(crate) mod doors;
 mod fit;
 mod hook;
 pub(super) mod indoors;

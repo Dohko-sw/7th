@@ -128,6 +128,13 @@ fn the_cache_has_sixteen_entries_a_column() {
             "ds_read_b32 v27, v27 offset:3332",
             "v_lshlrev_b32 v31, 4, v31",
             "ds_read_b32 v27, v27 offset:3332",
+            // The fill's traced black rays (tests/reflection_fill.rs).
+            "image_load v[16:18], [v21,v19], s[20:27] dmask:0x7 dim:SQ_RSRC_IMG_2D unorm",
+            "v_bfe_u32 v22, v23, 24, 1",
+            "v_bfe_u32 v20, v23, 25, 1",
+            "v_not_b32 v23, v23",
+            "v_and_b32 v23, lit(0x20000000), v23",
+            "v_max_f32 v17, v17, v23",
         ]
     );
 }

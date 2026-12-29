@@ -1,6 +1,6 @@
 [package]
 name = "seventh-launcher"
-version = "0.9.8+2"
+version = "0.9.9"
 edition = "2024"
 publish = false
 description = "7th launcher: the private fork's launcher, a new interface on the larp-launcher library"
@@ -19,6 +19,7 @@ larp-launcher = { path = "../larp-launcher" }
 larp-settings = { path = "../../crates/larp-settings" }
 larp-settings-core.workspace = true
 seventh-proto = { path = "../../../crates/seventh-proto" }
+seventh-presence = { path = "../../../crates/seventh-presence" }
 larp-bench = { path = "../../../crates/larp-bench" }
 anyhow.workspace = true
 sha2.workspace = true

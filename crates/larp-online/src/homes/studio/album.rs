@@ -7,15 +7,49 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::OnceLock;
 
-use seventh_house::catalogue;
 use seventh_house::page::Picture;
+use seventh_house::{catalogue, vehicles};
 
+use super::room::{self, Sight};
 use super::set::{self, Cut, Seen};
 use crate::photo::Frame;
 
-/// The folder, under the online data, with [`set::MADE`] after it: photos taken another way go in one
-/// of another number, and those before are taken again.
-const FOLDER: &str = "home-pictures-";
+/// What the photos are of: the catalogue's objects, or the dealer's vehicles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Kind {
+    #[default]
+    Pieces,
+    Cars,
+}
+
+impl Kind {
+    /// The way they are made.
+    pub fn made(self) -> i64 {
+        match self {
+            Kind::Pieces => set::MADE,
+            Kind::Cars => vehicles::PHOTOS,
+        }
+    }
+
+    /// Whether such a photo has this key: none is of both.
+    pub fn knows(self, key: u64) -> bool {
+        match self {
+            Kind::Pieces => catalogue::find(key).is_some(),
+            Kind::Cars => vehicles::photo_of(key).is_some(),
+        }
+    }
+
+    /// The folder, under the online data, with the way they are made after it: photos taken another
+    /// way go in one of another number, and those before are taken again.
+    fn folder(self) -> String {
+        let name = match self {
+            Kind::Pieces => "home-pictures",
+            Kind::Cars => "vehicle-pictures",
+        };
+        format!("{name}-{}", self.made())
+    }
+}
+
 const PHOTO: &str = "jpg";
 const NONE: &str = "none";
 
@@ -23,11 +57,17 @@ static DATA: OnceLock<PathBuf> = OnceLock::new();
 
 /// The online data's folder, before the client is installed. Without it no photo is taken.
 pub fn keep_in(data: &Path) {
-    let _ = DATA.set(data.join(format!("{FOLDER}{}", set::MADE)));
+    let _ = DATA.set(data.to_path_buf());
 }
 
-pub(super) fn folder() -> Option<PathBuf> {
-    DATA.get().cloned()
+pub(super) fn folder(kind: Kind) -> Option<PathBuf> {
+    DATA.get().map(|data| data.join(kind.folder()))
+}
+
+/// What is to be seen in a picture.
+pub(super) enum Shown {
+    Pieces(Vec<Cut>),
+    Car(Sight),
 }
 
 pub(super) enum Errand {
@@ -36,7 +76,7 @@ pub(super) enum Errand {
     Read(Vec<u64>),
     /// Cuts the engine's picture and keeps the photos. The picture goes.
     /// `strict`: one too bright is to be taken again.
-    Develop { picture: PathBuf, frame: Frame, cuts: Vec<Cut>, strict: bool },
+    Develop { picture: PathBuf, frame: Frame, shown: Shown, strict: bool },
     /// One for the server.
     Bytes(u64),
     /// One of the server's.
@@ -66,14 +106,18 @@ pub(super) struct Album {
 impl Album {
     /// `None`: its thread did not start.
     pub fn open(dir: PathBuf) -> Option<Album> {
+        Album::of(dir, Kind::Pieces)
+    }
+
+    pub fn of(dir: PathBuf, kind: Kind) -> Option<Album> {
         let (to, errands) = channel();
         let (say, from) = channel();
         let work = move || {
             for e in errands {
                 let word = match e {
-                    Errand::List => list(&dir),
+                    Errand::List => list(&dir, kind),
                     Errand::Read(keys) => Word::Read(keys.into_iter().filter_map(|k| read(&dir, k)).collect()),
-                    Errand::Develop { picture, frame, cuts, strict } => develop(&dir, &picture, frame, &cuts, strict),
+                    Errand::Develop { picture, frame, shown, strict } => develop(&dir, &picture, frame, &shown, strict),
                     Errand::Bytes(key) => Word::Bytes { key, jpeg: whole(&dir, key) },
                     Errand::Keep { key, jpeg } => match keep(&dir, key, &jpeg) {
                         Ok(p) => Word::Came(p),
@@ -106,7 +150,7 @@ fn file(dir: &Path, key: u64, kind: &str) -> PathBuf {
     dir.join(format!("{key:016x}.{kind}"))
 }
 
-fn list(dir: &Path) -> Word {
+fn list(dir: &Path, kind_of: Kind) -> Word {
     let (mut have, mut none) = (HashSet::new(), HashSet::new());
     for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = f.path();
@@ -117,7 +161,7 @@ fn list(dir: &Path) -> Word {
             continue;
         }
         let key = path.file_stem().and_then(|s| s.to_str()).and_then(|s| u64::from_str_radix(s, 16).ok());
-        let Some(key) = key.filter(|k| catalogue::find(*k).is_some()) else { continue };
+        let Some(key) = key.filter(|k| kind_of.knows(*k)) else { continue };
         match kind {
             // The machine may have stopped before its bytes were on the disk: taken again.
             PHOTO => f.metadata().is_ok_and(|m| m.len() > 200) && have.insert(key),
@@ -154,16 +198,30 @@ fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&part, path)
 }
 
-fn develop(dir: &Path, picture: &Path, frame: Frame, cuts: &[Cut], strict: bool) -> Word {
+fn develop(dir: &Path, picture: &Path, frame: Frame, shown: &Shown, strict: bool) -> Word {
     let raw = std::fs::read(picture);
     let _ = std::fs::remove_file(picture);
-    let cut = match raw.map_err(|e| e.to_string()).and_then(|raw| set::develop(&raw, frame, cuts, strict).map_err(String::from)) {
+    let done = raw.map_err(|e| e.to_string()).and_then(|raw| {
+        let done = match shown {
+            Shown::Pieces(cuts) => set::develop(&raw, frame, cuts, strict),
+            Shown::Car(sight) => room::develop(&raw, frame, sight, strict),
+        };
+        done.map_err(String::from)
+    });
+    let cut = match done {
         Ok(c) => c,
         Err(why) => return Word::Failed(why),
     };
-    tracing::info!("online: homes: a picture of {} objects: {}", cuts.len(), cut.says);
+    let keys: Vec<u64> = match shown {
+        Shown::Pieces(cuts) => cuts.iter().map(|c| c.key).collect(),
+        Shown::Car(sight) => vec![sight.key],
+    };
+    match shown {
+        Shown::Pieces(cuts) => tracing::info!("online: homes: a picture of {} objects: {}", cuts.len(), cut.says),
+        Shown::Car(sight) => tracing::info!("online: homes: a picture of vehicle {:016x}: {}", sight.key, cut.says),
+    }
     if let Some(why) = cut.blank {
-        return Word::Blank { keys: cuts.iter().map(|c| c.key).collect(), why };
+        return Word::Blank { keys, why };
     }
     let (mut new, mut unseen, mut burnt) = (Vec::new(), Vec::new(), Vec::new());
     for (key, photo) in cut.photos {

@@ -326,6 +326,7 @@ registry! {
         Sm86FgHud, "graphics", "sm86_fg_hud", "SM86 debug HUD", Restart, UserPersonal, Kind::Bool, "off", Engine("LARP_SM86_FG_HUD");
         UiHalf, "graphics", "ui_half", "HUD and UI resolution", Restart, Quality, choices!("default", "off"), "default", Backend::LauncherOnly;
         CheckUpdates, "updates", "check_on_startup", "Check for updates", Live, UserPersonal, Kind::Bool, "on", Backend::LauncherOnly;
+        DiscordPresence, "ui", "discord_presence", "Discord presence", Restart, UserPersonal, Kind::Bool, "on", Backend::LauncherOnly;
         UpdateChannel, "updates", "channel", "Update channel", Live, UserPersonal, choices!("auto", "stable", "experimental"), "auto", Backend::LauncherOnly;
     }
 }

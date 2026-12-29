@@ -47,6 +47,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 use seventh_proto::roster::Ask;
+use seventh_proto::things::Stack;
 use seventh_proto::{ENTITY_PED, ENTITY_PLAYER, ENTITY_VEHICLE, Look, Pose, tdiff};
 
 use crate::body::Body;
@@ -59,8 +60,10 @@ use crate::menu::{Feed, Known, Wish};
 use crate::natives::{Entity, Game, pose_flags};
 use crate::net::{Outgoing, Shared};
 use crate::cars::{self, CarInfo, Cars, View};
+use crate::homes::guards::Around;
 use crate::street::Street;
 use crate::remotes::{Way, RemoteInfo, RemotePeds, STALE_MS, Seat};
+use crate::parlour::Place;
 use crate::stage::Stage;
 use crate::wallet::Purse;
 use crate::Config;
@@ -303,6 +306,7 @@ pub struct Machine {
     fallback_known: bool,
     cars: Cars,
     street: Street,
+    theft: crate::theft::Theft,
     pub peds: RemotePeds,
     /// The people of a street another game makes.
     passers: RemotePeds,
@@ -328,7 +332,10 @@ pub struct Machine {
     probe: crate::house::probe::Probe,
     night: crate::house::night::Night,
     homes: crate::homes::Homes,
+    heist: crate::heist::Heist,
+    powers: crate::powers::Powers,
     stage: Stage,
+    parlour: crate::parlour::Parlour,
     wish: Wish,
     booth: crate::photo::Booth,
     menu_since: u64,
@@ -369,6 +376,7 @@ impl Machine {
             fallback_known: false,
             cars: Cars::default(),
             street: Street::default(),
+            theft: Default::default(),
             peds: RemotePeds::new(cfg.model),
             passers: RemotePeds::default(),
             poses: Default::default(),
@@ -389,7 +397,10 @@ impl Machine {
             probe: Default::default(),
             night: Default::default(),
             homes: Default::default(),
+            heist: Default::default(),
+            powers: Default::default(),
             stage: Stage::default(),
+            parlour: Default::default(),
             wish: Wish::default(),
             booth: crate::photo::Booth::new(cfg.photos.clone()),
             menu_since: 0,
@@ -436,7 +447,10 @@ impl Machine {
         }
         self.run(g, now, net, out);
         // Here, for all the ways out of an interior end up here.
-        self.night.step(g, now, self.homes.away() || self.probe.away());
+        if self.parlour.is_on() {
+            crate::house::stay_in();
+        }
+        self.night.step(g, now, self.homes.away() || self.probe.away() || self.parlour.is_on());
     }
 
     fn kind(&mut self, g: &mut impl Game, thread: u32) -> Kind {
@@ -462,9 +476,36 @@ impl Machine {
         }
     }
 
+    /// An administrator's flight and the rest, before anything else moves the player: their body is
+    /// theirs again by then.
+    fn empower(&mut self, g: &mut impl Game, now: u64, ped: Option<Entity>, loading: bool, net: &Shared, out: &mut Vec<Outgoing>) {
+        let here = crate::powers::Here {
+            admin: net.state.is_welcomed() && net.playing.is_some() && crate::homes::is_admin(),
+            gone: loading || self.handed_at.is_none() || net.choosing() || self.phase == Phase::Menu,
+            moved: net.state.is_welcomed() && (self.phase != Phase::Freeroam || net.spawn.is_some_and(|s| s.1 != self.spawn_seen)),
+            inside: self.homes.away() || !self.probe.is_idle(),
+            draws: self.homes.draws_outside(),
+        };
+        self.powers.step(g, now, ped, net, here, crate::powers::Asked::take(now), &self.cars, out);
+        self.powers.show();
+        let dead = ped.is_some_and(|p| g.is_dead(p));
+        let free = !here.gone && self.handed_at.is_some();
+        if self.heist.hold(g, ped, dead, free, net) {
+            // Nothing of the city is offered while it lasts, and one comes on foot.
+            if let Some((ped, car)) = ped.and_then(|p| Some((p, g.vehicle_of(p)?))) {
+                g.leave(ped, car, crate::homes::garage::AT_ONCE);
+            }
+            crate::phone::close();
+            self.shops.forget();
+            self.homes.hush();
+        }
+        self.fight.spared = self.powers.spares() || here.draws;
+    }
+
     fn run(&mut self, g: &mut impl Game, now: u64, net: &Shared, out: &mut Vec<Outgoing>) {
         let ped = g.player_ped().filter(|&p| g.entity_exists(p));
         let loading = g.loading_screen();
+        self.empower(g, now, ped, loading, net, out);
         if loading {
             self.world_gone(g);
         }
@@ -521,7 +562,8 @@ impl Machine {
                 self.fight.clear(g);
                 self.peds.clear(g);
                 self.passers.clear(g);
-                self.street.clear(g);
+                self.no_street(g);
+                self.theft.clear(g);
                 self.cars.clear(g);
                 self.phase = Phase::Connecting;
                 // The next session starts from a living player.
@@ -548,7 +590,14 @@ impl Machine {
                     tracing::info!("online: the story ran again in a loading: going back to where the player was");
                     self.phase = Phase::Arrive(Trip::to(self.home.unwrap_or_default(), now));
                 }
+                // Nowhere to stay: there is only the menu's room.
+                Some((target, _)) if self.parlour.is_on() => self.phase = Phase::Arrive(Trip::to(target, now)),
                 Some(_) => self.enter_freeroam(g, ped),
+                None if self.parlour.is_on() => {
+                    if let Some(to) = net.place.or(self.home).filter(|_| now.saturating_sub(handed_at) >= SPAWN_WAIT_MS) {
+                        self.phase = Phase::Arrive(Trip::to(to, now));
+                    }
+                }
                 None if now.saturating_sub(handed_at) >= SPAWN_WAIT_MS => {
                     tracing::warn!("online: no spawn from the server after {} s: freeroam here", SPAWN_WAIT_MS / 1000);
                     self.enter_freeroam(g, ped);
@@ -571,7 +620,9 @@ impl Machine {
             Phase::Arrive(mut trip) => {
                 let over = trip.step(g, ped, now);
                 self.phase = Phase::Arrive(trip);
-                if let Some(there) = over {
+                if over == Some(false) && self.parlour.is_on() {
+                    self.phase = Phase::Arrive(Trip::to(trip.target, now));
+                } else if let Some(there) = over {
                     self.stats.arrivals += there as u32;
                     self.enter_freeroam(g, ped);
                 }
@@ -589,11 +640,31 @@ impl Machine {
                     crate::house::stay_in();
                 }
                 if self.probe.is_idle() {
-                    self.homes.frame(g, now, ped, net, true, out);
+                    self.homes.rides = g.vehicle_of(ped).map(|car| (car, self.cars.net_of(car)));
+                    self.homes.owns(net.playing.as_ref().and_then(|c| self.things.owned(c.id)));
+                    self.homes.frame(g, now, ped, net, !self.heist.is_on(), out);
+                    if let Some(car) = self.homes.left.take() {
+                        self.cars.give_up(car, out);
+                    }
+                    self.theft.shut = self.homes.standing();
+                    self.heist.step(g, ped, dead, net, out);
+                    if let Some(back) = self.homes.trip.take() {
+                        self.phase = Phase::Arrive(Trip::to(back, now));
+                        return;
+                    }
+                }
+                if let Some(to) = crate::phone::way() {
+                    g.set_waypoint(to);
+                }
+                if let Some(at) = self.my_pos {
+                    crate::rings::step(g, now, [at[0], at[1], at[2] - 1.0]);
                 }
                 let indoors = self.homes.away();
                 if indoors {
-                    self.street.clear(g);
+                    self.no_street(g);
+                    self.theft.clear(g);
+                } else if let (Some(at), false) = (self.my_pos, dead) {
+                    self.theft.step(g, now, ped, at);
                 }
                 if !self.probe.away() && now.saturating_sub(self.last_pose_at) >= if self.cars.close { CLOSE_POSE_EVERY_MS } else { POSE_EVERY_MS } {
                     self.last_pose_at = now;
@@ -616,6 +687,10 @@ impl Machine {
                         if let Some(me) = net.my_id.filter(|_| !indoors) {
                             let others = players(net, now);
                             self.street.step(g, now, ped, (me, at), &others, &mut self.passers, &view, &mut self.cars, out);
+                            let hits = std::mem::take(&mut self.fight.on_ours);
+                            let mut around = Around { street: &mut self.street, passers: &mut self.passers, hits };
+                            self.homes.guard(g, now, Some((ped, at, dead)), &mut around, out);
+                            self.fight.foes = self.homes.foes();
                         }
                         self.cars.update(g, now, ped, at, &view, out);
                         if cars::asked_in() && g.vehicle_of(ped).is_none() && !self.cars.hop_in(g, ped, at, &view) {
@@ -629,6 +704,7 @@ impl Machine {
                     let mut infos = remote_infos(net, now, &self.cars, ENTITY_PLAYER);
                     self.poses.clock(now, net, &mut infos);
                     self.peds.posed = infos.iter().map(|i| i.net).filter(|&n| self.poses.moves(n)).collect();
+                    self.peds.resting = infos.iter().filter(|i| i.pose.is_some_and(|p| p.vel == [0.0; 3] && self.homes.seats(p.pos))).map(|i| i.net).collect();
                     self.peds.lags = net.server_now(now).map_or_else(Default::default, |t| infos.iter().map(|i| (i.net, self.poses.lag(i.net, t))).collect());
                     self.peds.aiming = net.weapons.iter().filter(|(_, w)| w.1 && g.is_gun(w.0)).map(|(&n, _)| n).collect();
                     self.peds.update(g, now, &infos);
@@ -636,9 +712,11 @@ impl Machine {
                     if self.fight.look(g, now, ped, dead) {
                         self.arms.hurry();
                     }
-                    out.extend(self.arms.step(g, now, net, ped, &self.peds));
-                    self.fight.step(g, now, net, ped, dead, &mut self.peds, out);
+                    out.extend(self.arms.step(g, now, net, ped, &self.peds, &self.passers));
+                    self.fight.step(g, now, net, ped, dead, &mut self.peds, &mut self.passers, out);
                     let infos = remote_infos(net, now, &self.cars, ENTITY_PED);
+                    // Those of the street hold nothing.
+                    self.passers.aiming = net.weapons.iter().filter(|(_, w)| w.1).map(|(&n, _)| n).collect();
                     self.passers.update(g, now, &infos);
                 }
                 self.body.step(g, now, ped);
@@ -655,10 +733,10 @@ impl Machine {
                     if let Some(money) = self.purse.step(g, now, c.id, ped, has, &net.dues) {
                         self.saver.keep_money(c.id, money);
                     }
-                    if !indoors {
+                    if !indoors && !self.heist.is_on() {
                         out.extend(self.deeds.step(g, now, ped).into_iter().map(Outgoing::Deed));
                     }
-                    self.belongings(g, now, c.id, ped, net);
+                    self.belongings(g, now, c.id, ped, net, out);
                 } else {
                     // Another body may come under the same handle.
                     (self.manner, self.lister) = Default::default();
@@ -668,17 +746,20 @@ impl Machine {
                     self.marks.off();
                 }
                 let ours = net.playing.is_some() && self.body.settled();
-                out.extend(self.shops.step(g, now, ped, &mut self.body, ours, &net.teller).into_iter().map(Outgoing::Call));
+                if !self.heist.is_on() {
+                    out.extend(self.shops.step(g, now, ped, &mut self.body, ours, &net.teller).into_iter().map(Outgoing::Call));
+                }
             }
         }
     }
 
     /// What the character owns, and what the inventory menu puts on and takes off.
-    fn belongings(&mut self, g: &mut impl Game, now: u64, id: i64, ped: Entity, net: &Shared) {
+    fn belongings(&mut self, g: &mut impl Game, now: u64, id: i64, ped: Entity, net: &Shared, out: &mut Vec<Outgoing>) {
         if !self.body.changed() {
             return;
         }
-        if now >= self.bag_at {
+        let held = self.chest(g, now, id, ped, net, out);
+        if now >= self.bag_at && !held {
             self.bag_at = now + crate::things::PASS_MS;
             let bag = g.belongings();
             if let Some(bag) = &bag {
@@ -695,6 +776,59 @@ impl Machine {
         self.marks.step(g, now, ped, &mut self.body);
     }
 
+    /// What goes in a storage or comes out of it; true: the character's things are as the
+    /// server is about to say, and nothing is told of them.
+    fn chest(&mut self, g: &mut impl Game, now: u64, id: i64, ped: Entity, net: &Shared, out: &mut Vec<Outgoing>) -> bool {
+        use crate::chest::{Lane, Next, Wants, next, send};
+        let during = (net.session, id);
+        match next(now, during) {
+            Next::Nothing => return false,
+            Next::Waiting => {}
+            Next::Wants(what) => {
+                // The last of what was said is kept by the server, and nothing more is said.
+                if self.things.is_settled(id) && self.sender.of(id).is_none() {
+                    let bare = matches!(what, Wants::Lay(w) if self.things.shares_rounds(g, ped, w));
+                    let most = if let Wants::Take(item, n) = what { self.things.takes(g, ped, item).filter(|m| *m < n) } else { None };
+                    out.extend(send(during, bare, most).map(|(lane, call)| match lane {
+                        Lane::Phone => Outgoing::Call(call),
+                        Lane::Home => Outgoing::Home(call),
+                    }));
+                }
+            }
+            Next::Done(change) => {
+                if let Some(w) = change.gone {
+                    self.things.lay(g, ped, w);
+                }
+                if let Some(got) = change.got {
+                    self.things.take(got.weapon, got.rounds);
+                }
+                if let Some(s) = change.stack {
+                    let less = self.things.owned(id).and_then(|t| t.stacks.get(&s.item)).is_some_and(|k| s.n <= k.n);
+                    if less {
+                        self.things.lay_stack(g, s.item, s.n);
+                    } else {
+                        self.things.take_stack(g, ped, s.item, Stack { slot: s.slot, n: s.n });
+                    }
+                }
+                return false;
+            }
+            Next::Lost => {
+                tracing::warn!("online: things: cut while something went in or out of a storage: the server's list is taken");
+                self.things.restart();
+                self.sender.forget(id);
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The street is this game's own again, and none of the guards it makes is here.
+    fn no_street(&mut self, g: &mut impl Game) {
+        let mut around = Around { street: &mut self.street, passers: &mut self.passers, hits: Vec::new() };
+        self.homes.guard(g, 0, None, &mut around, &mut Vec::new());
+        self.street.clear(g);
+    }
+
     /// One frame of the character menu.
     fn choose(&mut self, g: &mut impl Game, now: u64, ped: Entity, net: &Shared, out: &mut Vec<Outgoing>) {
         if self.phase != Phase::Menu {
@@ -703,7 +837,8 @@ impl Machine {
             self.fight.clear(g);
             self.peds.clear(g);
             self.passers.clear(g);
-            self.street.clear(g);
+            self.no_street(g);
+            self.theft.clear(g);
             self.cars.clear(g);
             self.phase = Phase::Menu;
             self.menu_since = now;
@@ -712,10 +847,12 @@ impl Machine {
             // The character that comes in next is alive.
             self.vital = Default::default();
         }
-        let seen = if self.stage.is_open() || net.place.is_some() || now.saturating_sub(self.menu_since) >= PLACE_WAIT_MS {
-            self.stage.step(g, now, ped, net.place, self.wish.look.as_ref(), self.wish.view)
-        } else {
-            Default::default()
+        let outside = self.stage.is_open() || net.place.is_some() || now.saturating_sub(self.menu_since) >= PLACE_WAIT_MS;
+        let (look, view) = (self.wish.look.as_ref(), self.wish.view);
+        let seen = match self.parlour.step(&mut self.homes.scene, g, now) {
+            Place::Room(at) => self.stage.step(g, now, ped, Some(at), true, look, view),
+            Place::Outside if outside => self.stage.step(g, now, ped, net.place, false, look, view),
+            _ => Default::default(),
         };
         // The person shown is the one of the last wish.
         let still = seen.ready && !seen.busy && seen.posed && seen.failed.is_none();
@@ -742,6 +879,10 @@ impl Machine {
         if let Some(late) = self.stage.close(g) {
             self.peds.abandon(late);
         }
+        // There is nothing under the room, and it goes once they are in the world.
+        if let Some(ped) = g.player_ped().filter(|_| self.parlour.is_on()) {
+            g.freeze(ped, true);
+        }
         self.phase = Phase::Connecting;
         self.entering = Some(now);
     }
@@ -767,15 +908,17 @@ impl Machine {
         self.fight.clear(g);
         self.peds.clear(g);
         self.passers.clear(g);
-        self.street.clear(g);
+        self.no_street(g);
+        self.theft.clear(g);
         self.cars.clear(g);
         self.body.world_gone();
         self.things.off();
         self.marks.off();
-        self.shops.world_gone();
+        self.shops.forget();
         self.probe.world_gone(&mut self.homes.scene);
         self.homes.world_gone(g);
         self.stage.world_gone(g);
+        self.parlour.leave(&mut self.homes.scene);
         g.world_gone();
         if self.phase != Phase::Connecting {
             self.phase = Phase::WaitWorld;
@@ -817,7 +960,7 @@ impl Machine {
         {
             self.last_second = now;
             // Not in the menu, nor on the way in.
-            if self.phase == Phase::Freeroam {
+            if self.phase == Phase::Freeroam && !self.heist.is_on() {
                 g.allow_wanted();
             } else {
                 g.no_wanted(ped);
@@ -909,6 +1052,9 @@ impl Machine {
 
     fn enter_freeroam(&mut self, g: &mut impl Game, ped: Entity) {
         self.phase = Phase::Freeroam;
+        if self.parlour.leave(&mut self.homes.scene) {
+            g.freeze(ped, false);
+        }
         self.deeds.forget();
         self.shops.forget();
         self.last_pose_at = 0;
@@ -978,6 +1124,10 @@ impl Machine {
         if !self.homes.away() {
             self.home = Some([pos[0], pos[1], pos[2], heading]);
         }
+        // On a seat or a bed the body goes nowhere, whatever the game makes of its animation.
+        if self.homes.is_at_rest() {
+            return Some(Pose { pos, heading, ..Pose::default() });
+        }
         Some(Pose { pos, heading, vel, flags: pose_flags(g.gait(ped)), ..Pose::default() })
     }
 }
@@ -1040,6 +1190,9 @@ mod tests {
     use crate::net::{ConnState, RemoteView};
     use crate::remotes::fake::FakeGame;
     use seventh_proto::Timeline;
+
+    mod stash;
+    mod wheels;
 
     const PROLOGUE: u32 = 0xF024_C932;
     const HELPER: u32 = 0xE690_2700;
@@ -1131,6 +1284,50 @@ mod tests {
             assert_eq!(r.m.phase, Phase::Freeroam);
             r
         }
+    }
+
+    #[test]
+    fn in_a_heist_the_server_moves_the_player_and_nothing_of_the_city_is_offered() {
+        use crate::heist::tests::{play, told};
+        use seventh_house::heist::{Phase as Part, Play, Team};
+        let me = FakeGame::in_world().player.unwrap();
+        let mut r = Run::in_freeroam(&[]);
+        let ready = told(Play { phase: Part::Ready, ..play(Team::Attack) });
+        (r.net.playing, r.net.heist) = (ready.playing, ready.heist);
+        r.net.spawn = Some(([500.0, 200.0, 30.0, 1.5], 2));
+        crate::rings::set(crate::rings::By::Shops, &[([1.0; 3], 1.0)]);
+        r.frames(2);
+        assert!(r.g.frozen.contains(&me), "held on the way too");
+        r.frames(ARRIVE_RETRY_MS / 16 + 10);
+        assert!(r.m.phase == Phase::Freeroam && r.g.frozen.contains(&me));
+        assert_eq!(r.g.coords[&me][0], 500.0);
+        r.net.heist = told(play(Team::Attack)).heist;
+        r.g.coords.insert(me, [4.0, 12.0, 1.0]);
+        let sent = r.out.len();
+        r.frames(5);
+        assert!(!r.g.frozen.contains(&me) && crate::heist::hand().offer && r.m.heist.is_on());
+        assert!(!r.out[sent..].iter().any(|o| matches!(o, Outgoing::Deed(_))));
+        r.net.heist = None;
+        r.frames(5);
+        assert!(!r.m.heist.is_on() && !crate::heist::hand().offer);
+    }
+
+    #[test]
+    fn one_held_by_an_administrator_is_free_for_a_new_place_and_a_loading() {
+        let says = |body: &str| seventh_proto::phone::Says { number: crate::net::CALL_ADMIN, ok: true, body: body.into() };
+        let me = FakeGame::in_world().player.unwrap();
+        let mut r = Run::in_freeroam(&[]);
+        r.net.hear_admin(says(r#"{"freeze":true}"#));
+        r.frames(2);
+        assert!(r.g.frozen.contains(&me));
+        r.net.spawn = Some(([500.0, 200.0, 30.0, 1.5], 2));
+        r.frames(1);
+        assert!(!r.g.frozen.contains(&me) && matches!(r.m.phase, Phase::Arrive(_)));
+        r.frames(ARRIVE_RETRY_MS / 16 + 10);
+        assert!(r.m.phase == Phase::Freeroam && r.g.frozen.contains(&me), "held there again");
+        r.g.loading = true;
+        r.frames(2);
+        assert!(!r.g.frozen.contains(&me));
     }
 
     #[test]
@@ -1304,6 +1501,66 @@ mod tests {
         r.frames(200);
         assert_eq!((r.m.phase, r.g.player), (Phase::Freeroam, Some(body)));
         assert_eq!(r.g.hidden.last(), Some(&(body, false)));
+    }
+
+    #[test]
+    fn the_menu_shows_people_in_a_lit_room_and_nothing_of_it_is_left_in_the_world() {
+        use seventh_house::talk::VOID;
+        use seventh_proto::roster::Entry;
+        const ANA: u64 = 0xA4A;
+        let mut r = Run::new(&[]);
+        r.m.homes.scene = Some(crate::house::scene::tests::fake().0);
+        r.g.loaded_models.insert(ANA);
+        r.g.clock = Some((23, 10));
+        r.net.account = true;
+        r.net.spawn = None;
+        r.net.place = Some([100.0, 200.0, 30.0, 1.5]);
+        let look = Look { model: ANA, ..Look::default() };
+        r.g.wish.look = Some(look);
+        // The furniture may not come in this game: the walls are enough, a little later.
+        for _ in 0..2_000 {
+            r.frames(1);
+            // The walls are drawn on a thread of their own, in its time.
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            let shown = matches!(&r.g.fed, Some(Feed::Choosing(k)) if k.seen.ready);
+            let me = r.g.coords[&r.g.player.unwrap()];
+            assert!(me[0] < VOID[0] - 100.0 || r.m.homes.scene.as_ref().unwrap().stands(), "never where there is no floor");
+            if shown {
+                break;
+            }
+        }
+        let (me, shown) = (r.g.player.unwrap(), r.g.created[0]);
+        assert_eq!(r.g.coords[&shown], [VOID[0], VOID[1], VOID[2] + 1.0]);
+        assert!(r.g.hidden.last() == Some(&(me, true)) && r.g.indoors && r.g.clock_held);
+        r.frames(2);
+        // The camera is in the room, to the south, and they look at it.
+        let shot = r.g.shot.unwrap();
+        assert!(shot.pos[1] < VOID[1] - 2.0 && shot.pos[1] > VOID[1] - 4.5, "{shot:?}");
+        assert!((r.g.heading(shown).unwrap().cos() + 1.0).abs() < 1e-3);
+
+        r.g.wish = Wish::default();
+        r.net.playing = Some(Entry { id: 4, name: "Ana".into(), look, money: 0, xp: 0, manner: Default::default() });
+        r.frames(20);
+        assert!(r.g.frozen.contains(&me) && r.m.homes.scene.as_ref().unwrap().stands(), "held there until the server says where");
+        r.net.spawn = Some(([500.0, 600.0, 30.0, 0.0], 1));
+        r.frames(ARRIVE_RETRY_MS / 16 + 60);
+        assert_eq!(r.m.phase, Phase::Freeroam);
+        let body = r.g.player.unwrap();
+        assert_eq!(r.g.coords(body), Some([500.0, 600.0, 30.0]));
+        assert!(!r.g.frozen.contains(&body) && !r.m.homes.scene.as_ref().unwrap().stands());
+        assert_eq!((r.g.clock, r.g.clock_held, r.g.indoors), (Some((23, 10)), false, false));
+
+        // A second time, and a loading screen in the middle of it.
+        r.net.playing = None;
+        r.g.wish.look = Some(look);
+        for _ in 0..1_000 {
+            r.frames(1);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(r.m.parlour.is_on() && r.g.indoors);
+        r.g.loading = true;
+        r.frames(3);
+        assert!(!r.m.parlour.is_on() && !r.g.indoors && !r.g.clock_held);
     }
 
     #[test]
@@ -1800,7 +2057,7 @@ mod tests {
         desk().ready = true;
         wait("freeroam", &mut g, &mut m, &mut |_, m| m.phase == Phase::Freeroam);
         wait("an administrator", &mut g, &mut m, &mut |_, _| crate::homes::is_admin());
-        say(1, FromPage::ShellNew {});
+        say(1, FromPage::ShellNew { ready: false });
         wait("drawing", &mut g, &mut m, &mut |g, _| desk().mode() == Mode::Editor && void(g));
         say(2, FromPage::Save { name: "Studio".into() });
         let mut kept = String::new();
@@ -1812,7 +2069,7 @@ mod tests {
 
         say(3, FromPage::ShellPlace { id: 1 });
         wait("the form", &mut g, &mut m, &mut |_, _| desk().mode() == Mode::HomeEdit);
-        say(4, FromPage::HomeSave { id: 0, shell: 1, name: "Le Phare".into(), about: String::new(), price: 500, here: true });
+        say(4, FromPage::HomeSave { id: 0, shell: 1, name: "Le Phare".into(), about: String::new(), price: 500, here: true, base: false, tier: None });
         wait("for sale", &mut g, &mut m, &mut |_, _| desk().offer.as_deref() == Some("Le Phare, à vendre"));
         let door = g.coords[&me];
         for (n, buy) in [(5, false), (7, true)] {
@@ -1835,6 +2092,124 @@ mod tests {
         }
         assert_eq!(desk().offer.as_deref(), Some("Le Phare"), "theirs");
         tx.send(Outgoing::Bye).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    /// A group's base and its chest over a real server, with a weapon laid in it, taken back and
+    /// still owned once by the next game: as [`a_home_over_a_server`].
+    #[test]
+    #[ignore]
+    fn a_group_over_a_server() {
+        use crate::homes::page::desk;
+        use seventh_house::page::{FromPage, Mode, Said};
+        use seventh_house::talk::VOID;
+        use seventh_proto::phone::Call;
+        use seventh_proto::roster::{Ask, GroupAsk};
+        use serde_json::{Value, json};
+        use std::time::{Duration, Instant};
+        const PISTOL: u32 = 0x362C_337E;
+        let server = std::env::var("SEVENTH_TEST_SERVER").expect("SEVENTH_TEST_SERVER");
+        let admin = std::env::var("SEVENTH_TEST_ADMIN").expect("SEVENTH_TEST_ADMIN");
+        let (ticket, character) = admin.trim().split_once(' ').unwrap();
+        let cfg = Config { server, token: crate::config::parse_token(Some(ticket)).unwrap(), ..cfg() };
+        type Net = std::sync::Arc<std::sync::Mutex<Shared>>;
+        struct Player {
+            g: FakeGame,
+            m: Machine,
+            shared: Net,
+            tx: std::sync::mpsc::Sender<Outgoing>,
+            answers: Vec<seventh_proto::phone::Says>,
+        }
+        impl Player {
+            fn until(&mut self, what: &str, is: &mut dyn FnMut(&Player) -> bool) {
+                let begin = Instant::now();
+                while !is(self) {
+                    assert!(begin.elapsed() < Duration::from_secs(15), "{what}: {:?}, {:?}, {:?}", self.m.phase, self.g.weapons, self.answers);
+                    let net = {
+                        let mut sh = self.shared.lock().unwrap();
+                        sh.phone.iter().for_each(|s| crate::chest::hear(crate::chest::Lane::Phone, s));
+                        self.answers.extend(sh.phone.drain(..));
+                        sh.clone()
+                    };
+                    self.g.frame += 1;
+                    let mut out = Vec::new();
+                    self.m.step(&mut self.g, crate::now_ms(), &net, &mut out);
+                    out.into_iter().for_each(|o| self.tx.send(o).unwrap());
+                    std::thread::sleep(Duration::from_millis(16));
+                }
+            }
+            fn answer(&mut self, number: u32) -> Value {
+                self.until("an answer", &mut |p| p.answers.iter().any(|a| a.number == number));
+                let a = self.answers.iter().find(|a| a.number == number).unwrap();
+                assert!(a.ok, "{number}: {}", a.body);
+                serde_json::from_str(&a.body).unwrap()
+            }
+            fn call(&mut self, number: u32, route: &str, data: Value) -> Value {
+                self.tx.send(Outgoing::Call(Call { number, route: route.into(), body: data.to_string() })).unwrap();
+                self.answer(number)
+            }
+            fn exchange(&mut self, number: u32, route: &str, data: Value) -> Value {
+                assert!(crate::chest::ask(crate::chest::Lane::Phone, number, route, &data, crate::now_ms()));
+                self.answer(number)
+            }
+        }
+        let me = |p: &Player| p.g.player.unwrap();
+        let void = |p: &Player| (p.g.coords[&p.g.player.unwrap()][0] - VOID[0]).abs() < 100.0;
+        let say = |n: u32, what: FromPage| desk().hear(&serde_json::to_string(&Said { n, what }).unwrap(), &mut 0);
+        let join = || {
+            let (shared, tx) = crate::net::start(&cfg).unwrap();
+            let mut g = world(&[]);
+            g.bag = Some(Default::default());
+            let mut p = Player { g, m: Machine::new(&cfg), shared, tx, answers: vec![] };
+            p.g.loaded_models.extend([seventh_proto::wardrobe::JASON, seventh_proto::wardrobe::LUCIA]);
+            p.m.homes.scene = Some(crate::house::scene::tests::fake().0);
+            p.until("welcomed", &mut |p| p.shared.lock().unwrap().state.is_welcomed());
+            p.tx.send(Outgoing::Ask { number: 1, ask: Ask::Play { id: character.parse().unwrap() } }).unwrap();
+            desk().ready = true;
+            p.until("freeroam", &mut |p| p.m.phase == Phase::Freeroam && p.m.body.settled());
+            p
+        };
+
+        let mut p = join();
+        p.until("an administrator", &mut |_| crate::homes::is_admin());
+        say(1, FromPage::ShellNew { ready: false });
+        p.until("drawing", &mut |p| desk().mode() == Mode::Editor && void(p));
+        say(2, FromPage::Save { name: "Hangar".into() });
+        p.until("saved", &mut |_| desk().take_out().iter().any(|t| matches!(t, larp_phone::Tell::Say(s) if s.contains("Hangar"))));
+        say(0, FromPage::Leave {});
+        p.until("back outside", &mut |p| !void(p) && p.m.phase == Phase::Freeroam && p.g.shot.is_none());
+        say(3, FromPage::ShellPlace { id: 1 });
+        p.until("the form", &mut |_| desk().mode() == Mode::HomeEdit);
+        say(4, FromPage::HomeSave { id: 0, shell: 1, name: "Le Repaire".into(), about: String::new(), price: 0, here: true, base: true, tier: None });
+        p.until("for sale", &mut |_| desk().offer.is_some());
+
+        p.tx.send(Outgoing::Ask { number: 2, ask: Ask::Group(GroupAsk::Create { name: "Nord".into() }) }).unwrap();
+        p.until("a group", &mut |p| p.shared.lock().unwrap().party.as_ref().is_some_and(|party| party.group.is_some()));
+        assert_eq!(p.call(10, "crew", json!({}))["role"], 1);
+        assert_eq!(p.call(11, "crew.bases", json!({}))[0]["name"], "Le Repaire");
+        assert_eq!(p.call(12, "crew.buy", json!({ "id": 1 }))["base"]["name"], "Le Repaire");
+        p.g.weapons.insert(PISTOL, 24);
+        p.until("kept", &mut |p| p.shared.lock().unwrap().things_kept.is_some_and(|k| k.1));
+        say(5, FromPage::HomeEnter { id: 1 });
+        p.until("in it", &mut |p| void(p) && desk().offer.as_deref() == Some("Sortir"));
+
+        let laid = p.exchange(20, "crew.chest.put", json!({ "weapon": PISTOL }));
+        assert_eq!((&laid["there"][0]["rounds"], laid["hand"].as_array().unwrap().len()), (&json!(24), 0));
+        p.until("off the body", &mut |p| p.g.weapons.is_empty());
+        let taken = p.exchange(21, "crew.chest.take", json!({ "id": laid["there"][0]["id"] }));
+        assert!(taken["there"].as_array().unwrap().is_empty());
+        p.until("on the body", &mut |p| p.g.weapons.get(&PISTOL) == Some(&24));
+        // Laid in again, and gone at once: the next game has nothing of it, the chest all.
+        p.until("said", &mut |p| p.m.things.is_settled(character.parse().unwrap()));
+        p.exchange(22, "crew.chest.put", json!({ "weapon": PISTOL }));
+        p.tx.send(Outgoing::Bye).unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        let mut p = join();
+        let begin = Instant::now();
+        p.until("a while", &mut |_| begin.elapsed() > Duration::from_secs(4));
+        assert!(p.g.weapons.is_empty(), "{:?} on {:?}", p.g.weapons, me(&p));
+        assert_eq!(p.call(30, "crew", json!({}))["kept"], 1);
+        p.tx.send(Outgoing::Bye).unwrap();
         std::thread::sleep(Duration::from_millis(200));
     }
 

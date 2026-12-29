@@ -30,7 +30,7 @@ pub fn meets(stairs: &[P; 4], what: &[P; 4]) -> bool {
 }
 
 /// Where one steps off, on the floor above.
-fn off(s: &Stair, rise: i32) -> P {
+pub fn off(s: &Stair, rise: i32) -> P {
     let way = way(s, rise);
     let [from, to] = [way.len() - 2, way.len() - 1].map(|i| [way[i][0], way[i][1]]);
     geo::add(to, geo::mul(geo::unit(geo::sub(to, from)), LANDING))
@@ -70,7 +70,7 @@ pub fn seat(house: &Plan, at: usize, floor: &Plan, closed: &[Closed], sizes: &Si
     let mut body = Body::of_stair(&stair, rise(floor));
     body.put(q);
     if let (false, Some(r)) = (free, closed.iter().position(|c| c.has(q))) {
-        body = place::stand(floor, &closed[r], body, q, grid, false);
+        body = place::stand(floor, &closed[r], body, q, grid, false, &[]);
     }
     let stair = Stair { at: geo::whole(body.at), ..stair };
     (stair, allowed(house, at, floor, closed, sizes, &stair, index))
@@ -120,6 +120,9 @@ pub fn stands(house: &Plan, at: usize, floor: &Plan, what: &[P; 4]) -> Result<()
     }
     if house.wells(at).iter().any(|w| meets(w, what)) {
         return Err("le vide de l'escalier est là");
+    }
+    if floor.voids.iter().flat_map(crate::hollow::Hollow::pieces).any(|v| geo::deep(&v, what) > TOUCH) {
+        return Err("le vide de la mezzanine est là");
     }
     Ok(())
 }

@@ -549,6 +549,16 @@ fn carry(plan: &Plan, sizes: &Sizes, run: &[usize], by: f64, new: &mut Plan) {
     for (o, r) in plan.rooms.iter().zip(&mut new.rooms) {
         step(&mut r.at, shift(p(o.at), 10.0, false));
     }
+    for (o, s) in plan.stashes.iter().zip(&mut new.stashes) {
+        step(&mut s.at, shift(p(o.at), 40.0, true));
+    }
+    for void in [true, false] {
+        for (o, h) in plan.hollows(void).iter().zip(new.hollows_mut(void)) {
+            for (was, q) in o.points.iter().zip(&mut h.points) {
+                step(q, shift(p(*was), 0.0, true));
+            }
+        }
+    }
     step(&mut new.entry, shift(p(plan.entry), 40.0, false));
 }
 
@@ -593,8 +603,16 @@ pub fn move_room(plan: &Plan, room: usize, by: [i32; 2]) -> Result<Plan, Why> {
     new.items.iter_mut().for_each(|i| move_it(&mut i.at));
     new.stairs.iter_mut().for_each(|s| move_it(&mut s.at));
     new.lights.iter_mut().for_each(|l| move_it(&mut l.at));
+    new.stashes.iter_mut().for_each(|s| move_it(&mut s.at));
     new.rooms.iter_mut().for_each(|r| move_it(&mut r.at));
     move_it(&mut new.entry);
+    for void in [true, false] {
+        for (o, h) in plan.hollows(void).iter().zip(new.hollows_mut(void)) {
+            if within(geo::whole(o.inside())) {
+                h.points.iter_mut().for_each(|q| *q = shift(*q));
+            }
+        }
+    }
     // Where they were, and where they go.
     let was = idle(plan);
     let spared: Vec<[i32; 2]> = was.iter().copied().chain(was.iter().map(|q| shift(*q))).collect();

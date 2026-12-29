@@ -158,6 +158,7 @@ impl Minute {
 
     fn say(&mut self) {
         let frames = f64::from(self.frames.max(1));
+        let (waited, waited_most) = crate::list::take_thin_waits();
         tracing::info!(
             frames = self.frames,
             mean_ms = format_args!("{:.1}", self.sum_ms / frames),
@@ -166,6 +167,9 @@ impl Minute {
             held_percent = format_args!("{:.0}", f64::from(self.held) * 100.0 / frames),
             held_ms_per_frame = format_args!("{:.2}", self.held_ms / frames),
             ours_translate_percent = format_args!("{:.0}", f64::from(self.deferring) * 100.0 / frames),
+            submit_wait_ms_per_frame = format_args!("{:.2}", waited / frames),
+            submit_wait_most_ms = format_args!("{waited_most:.1}"),
+            helped_lists_per_frame = format_args!("{:.1}", crate::list::take_thin_spilled() as f64 / frames),
             "even frames: this minute"
         );
         *self = Self { last: self.last, last_ms: self.last_ms, ..Self::new() };

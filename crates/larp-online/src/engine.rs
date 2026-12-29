@@ -159,6 +159,19 @@ pub struct Title {
     machines: crate::machines::Machines,
 }
 
+/// See [`Title::no_script`]: the script runs again once it is dropped.
+pub struct NoScript {
+    slot: *mut usize,
+    was: usize,
+}
+
+impl Drop for NoScript {
+    fn drop(&mut self) {
+        // SAFETY: the slot of the thread this was made on, which it cannot leave (a raw pointer).
+        unsafe { self.slot.write(self.was) };
+    }
+}
+
 impl Title {
     /// The image at `base`, `size` bytes, checked site by site.
     pub fn at(base: usize, size: usize) -> Title {
@@ -400,6 +413,15 @@ impl Title {
             }
         }
         None
+    }
+
+    /// As long as this is held no script is running, as far as the title can tell.
+    pub fn no_script(&self) -> Option<NoScript> {
+        self.program()?;
+        let slot = (tls_block()? + 0x1478) as *mut usize;
+        // SAFETY: the calling thread's own slot, which `program` just read a live context from.
+        let was = unsafe { slot.replace(0) };
+        Some(NoScript { slot, was })
     }
 
     /// The script program running on this thread.

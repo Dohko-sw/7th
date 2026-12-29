@@ -8,7 +8,7 @@ use super::graph::{self, Why, ends};
 use super::{place, stairs};
 use crate::catalogue::{self, Place};
 use crate::page::{Face, Set};
-use crate::plan::{FLIGHTS, Light, Plan, Stair};
+use crate::plan::{Hole, FLIGHTS, Light, Plan, Stair};
 use crate::uses::{LOOKS, Look};
 
 pub const NOTHING: Why = "rien à changer ici";
@@ -56,6 +56,8 @@ pub fn take_away(plan: &Plan, closed: &[Closed], what: Thing) -> Result<Plan, Wh
         Thing::Light(i) => drop(new.lights.remove(i)),
         Thing::Opening(i) => drop(new.openings.remove(i)),
         Thing::Stair(i) => drop(new.stairs.remove(i)),
+        Thing::Stash(i) => drop(new.stashes.remove(i)),
+        Thing::Hollow { void, index } => drop(new.hollows_mut(void).remove(index)),
         Thing::Wall { wall, .. } => {
             let (a, b) = ends(&plan.walls[wall]);
             let thick = plan.walls[wall].thick as f64;
@@ -76,6 +78,9 @@ pub fn take_away(plan: &Plan, closed: &[Closed], what: Thing) -> Result<Plan, Wh
             let within: Vec<bool> = plan.items.iter().map(|i| c.has(p([i.at[0], i.at[1]]))).collect();
             without_items(&mut new, |j| within[j]);
             new.stairs.retain(|s| !c.has(p(s.at)));
+            new.stashes.retain(|s| !c.has(p(s.at)));
+            new.voids.retain(|h| !c.has(h.inside()));
+            new.ceilings.retain(|h| !c.has(h.inside()));
             new.lights.retain(|l| !c.has(p([l.at[0], l.at[1]])));
             graph::remove(&mut new, &own);
         }
@@ -122,6 +127,19 @@ pub fn paint(plan: &mut Plan, closed: &[Closed], on: Face, finish: u8, side: Opt
         Face::Walls => closed[room].sides.iter().for_each(|s| coat(plan, *s)),
         Face::Floor => plan.rooms.get_mut(room).ok_or(NOTHING)?.floor = finish,
         Face::Ceiling => plan.rooms.get_mut(room).ok_or(NOTHING)?.ceiling = finish,
+        Face::Leaf | Face::Frame => return Err("vise une porte ou une fenêtre"),
+    }
+    Ok(())
+}
+
+/// The finish of a door, or of what goes around an opening. A passage has neither.
+pub fn dress(plan: &mut Plan, i: usize, on: Face, finish: u8) -> Result<(), Why> {
+    let o = plan.openings.get_mut(i).ok_or(NOTHING)?;
+    match (on, o.kind) {
+        (Face::Leaf, Hole::Door) => o.leaf = Some(finish),
+        (Face::Leaf, _) => return Err("seule une porte a un battant"),
+        (Face::Frame, Hole::Door | Hole::Window) => o.frame = Some(finish),
+        _ => return Err("un passage n'a pas de cadre"),
     }
     Ok(())
 }
@@ -163,6 +181,9 @@ pub fn set(plan: &Plan, closed: &[Closed], sizes: &Sizes, what: Option<Thing>, s
             let hangs = plan.height - l.at[2] <= 60;
             l.at[2] = if hangs { l.at[2].saturating_add(by) } else { l.at[2] }.clamp(0, to.max(0));
         }
+        for h in &mut new.ceilings {
+            h.up = h.up.max(crate::hollow::HEADROOM.saturating_sub(to));
+        }
         // Stairs that go higher are longer.
         if crate::plan::HEIGHTS.contains(&to) {
             for s in &mut new.stairs {
@@ -179,6 +200,9 @@ pub fn set(plan: &Plan, closed: &[Closed], sizes: &Sizes, what: Option<Thing>, s
         (Thing::Room(r), Set::Ceiling { finish }) => paint(&mut new, closed, Face::Ceiling, finish, None, Some(r))?,
         (Thing::Room(r), Set::Use { is }) => new.rooms.get_mut(r).ok_or(NOTHING)?.is = is,
         (Thing::Room(r), Set::Look { look }) => wear(&mut new, closed, r, LOOKS.get(look).ok_or(NOTHING)?)?,
+        (Thing::Opening(i), Set::Leaf { finish }) => dress(&mut new, i, Face::Leaf, finish)?,
+        (Thing::Opening(i), Set::Frame { finish }) => dress(&mut new, i, Face::Frame, finish)?,
+        (Thing::Opening(i), Set::Swing { to }) => new.openings[i].swing = to,
         (Thing::Opening(i), set) => {
             let o = &mut new.openings[i];
             match set {

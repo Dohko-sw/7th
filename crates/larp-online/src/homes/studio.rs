@@ -9,6 +9,8 @@
 //! server ([`share`]): one of them takes a photo, all have it.
 
 mod album;
+mod cars;
+pub(crate) mod room;
 pub(crate) mod set;
 mod share;
 
@@ -26,8 +28,10 @@ use super::calls::{Calls, For, Got};
 use super::page::Desk;
 use crate::house::scene::{Scene, State, View};
 use crate::natives::{Game, Shot};
-use album::{Album, Errand, Word};
+use album::{Album, Errand, Kind, Shown, Word};
 pub use album::keep_in;
+pub(crate) use cars::{ask as ask_cars, keys as cars_keys, left as cars_left, paint as paint_cars};
+pub(super) use cars::Cars;
 use set::{Bounds, Cut};
 
 /// Under the interiors, whose player stays above, unseen.
@@ -139,7 +143,7 @@ impl Studio {
     pub fn open(&mut self, d: &mut Desk) {
         self.share.look_again();
         if self.dir.is_none() {
-            self.dir = album::folder();
+            self.dir = album::folder(Kind::Pieces);
         }
         if self.album.is_none() {
             self.album = self.dir.clone().and_then(Album::open);
@@ -177,7 +181,7 @@ impl Studio {
     /// Every frame of an administrator in the world: photos go to the others and come from them.
     pub fn share(&mut self, now: u64, calls: &mut Calls) {
         if let Some(a) = self.album.as_ref().filter(|_| self.listed) {
-            self.share.step(now, &self.have, &self.wanted, a, calls);
+            self.share.step(now, &self.have, &self.wanted, true, a, calls);
         }
     }
 
@@ -517,7 +521,7 @@ impl Run {
             Step::Taking { sheet, path, asked, until } => {
                 if asked && path.is_file() {
                     if let Some(a) = album {
-                        a.ask(Errand::Develop { picture: path, frame: set::frame(aspect), cuts: sheet.cuts, strict: !self.last_round });
+                        a.ask(Errand::Develop { picture: path, frame: set::frame(aspect), shown: Shown::Pieces(sheet.cuts), strict: !self.last_round });
                         *out += 1;
                     }
                     self.next(now, aspect).unwrap_or(Step::Cutting)

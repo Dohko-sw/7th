@@ -840,7 +840,7 @@ mod tests {
     #[test]
     fn a_portrait_is_its_part_of_the_picture_and_lightened_at_night() {
         let dir = std::env::temp_dir().join(format!("larp-portrait-{}", std::process::id()));
-        let p = Portrait { path: dir.join("1.png"), centre: 0.25, width: 0.5, top: 0.0, bottom: 1.0 };
+        let p = Portrait { path: dir.join("1.png"), centre: 0.25, width: 0.5, top: 0.0, bottom: 1.0, most: 1024 };
         assert_eq!(p.cut(16, 8), Some((8, 0, 4, 8)));
         assert_eq!(p.cut(4, 8), Some((2, 0, 2, 8)), "a narrow window: what there is of it");
         assert_eq!(Portrait { centre: 3.0, ..p.clone() }.cut(16, 8), None);

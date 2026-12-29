@@ -30,6 +30,7 @@ pub mod level;
 pub mod phone;
 pub mod pose;
 pub mod look;
+pub mod names;
 pub mod roster;
 pub mod sim;
 pub mod things;

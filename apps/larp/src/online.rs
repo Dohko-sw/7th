@@ -372,8 +372,27 @@ fn place_hooks(base: usize) {
 }
 
 fn keys(d: &larp_hle::modules::gameinput::OnlineDown) -> larp_hle::modules::gameinput::OnlineKeys {
-    let k = larp_online::ui::on_keys(larp_online::ui::Down { keys: d.keys, map: d.map, menu: d.menu, phone: d.phone, act: d.act, hud: d.hud });
-    larp_hle::modules::gameinput::OnlineKeys { all: k.all, map: k.map, back: k.back, menu: k.menu, panel: k.panel, act: k.act }
+    use larp_hle::modules::gameinput::LastInput;
+    use larp_online::pad::Held;
+    let device = match d.last {
+        None | Some(LastInput::KeyboardMouse) => Held::Keys,
+        Some(LastInput::PlayStationPad) => Held::PlayStation,
+        Some(LastInput::Pad | LastInput::SteamPad) => Held::Pad,
+    };
+    let k = larp_online::ui::on_keys(larp_online::ui::Down {
+        keys: d.keys,
+        map: d.map,
+        menu: d.menu,
+        phone: d.phone,
+        admin: d.admin,
+        go: d.go,
+        wheel: d.wheel,
+        act: d.act,
+        hud: d.hud,
+        pad: d.pad,
+        device,
+    });
+    larp_hle::modules::gameinput::OnlineKeys { all: k.all, map: k.map, back: k.back, menu: k.menu, panel: k.panel, act: k.act, admin: k.admin, fly: k.fly, pad: k.pad }
 }
 
 /// The client's script camera, for the character menu.
@@ -532,8 +551,14 @@ pub fn install(blake3_hex: &str, base: usize) {
         open: larp_online::ui::chat_open,
         menu_open,
         menu,
+        admin: larp_online::homes::is_admin,
     });
     tracing::info!("online: overlay, camera and key hooks registered");
+}
+
+/// What Discord shows.
+pub fn presence() -> seventh_presence::Now {
+    larp_online::presence()
 }
 
 /// A photo of a character or a home, cut out of the next frame shown.

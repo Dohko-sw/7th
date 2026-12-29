@@ -1,5 +1,5 @@
-//! Where the character menu shows someone: the server's spawn, the player hidden on the spot, one
-//! ped of the chosen look standing there, and a script camera on it. Everything is undone when the
+//! Where the character menu shows someone: a room of ours ([`crate::parlour`]) or, without it, the
+//! server's spawn; the player hidden on the spot, one ped of the chosen look standing there, and a script camera on it. Everything is undone when the
 //! menu closes.
 
 use seventh_proto::Look;
@@ -189,9 +189,15 @@ impl Stage {
     }
 
     /// Once a frame while the menu is open; `place` is where to stand (`None`: where the player is).
-    pub fn step(&mut self, g: &mut impl Game, now: u64, me: Entity, place: Option<[f32; 4]>, want: Option<&Look>, view: View) -> Seen {
+    /// `held`: exactly there, the player held from the start; otherwise they come down on the ground.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step(&mut self, g: &mut impl Game, now: u64, me: Entity, place: Option<[f32; 4]>, held: bool, want: Option<&Look>, view: View) -> Seen {
         match self.set {
             Set::Closed => {
+                if held {
+                    g.hide_body(me, true);
+                    self.hidden = Some(me);
+                }
                 self.set = match place {
                     Some(target) => Set::Going(Trip::to(target, now)),
                     None => Set::Landing { since: now, height: f32::NAN, still: now },
@@ -368,7 +374,7 @@ mod tests {
             let mut seen = Seen::default();
             for _ in 0..n {
                 self.now += 16;
-                seen = self.s.step(&mut self.g, self.now, self.me, Some(PLACE), Some(want), View::default());
+                seen = self.s.step(&mut self.g, self.now, self.me, Some(PLACE), false, Some(want), View::default());
             }
             seen
         }

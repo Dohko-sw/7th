@@ -7,6 +7,7 @@ use super::graph::{Why, ends};
 use crate::plan::{Opening, Plan, Wall};
 
 pub const OUT: Why = "hors des pièces";
+pub const MANY_STASHES: Why = "trop de points de stockage : 20 au plus";
 pub const FULL_WALL: Why = "pas assez de place sur ce mur";
 
 /// Openings keep this from a wall's ends when they can: another wall's thickness is there.
@@ -225,14 +226,60 @@ fn beside(plan: &Plan, room: &Closed, mut body: Body, first: Option<usize>) -> B
     body
 }
 
+/// How near another object one goes against it: less for what is small, a chair goes under a table.
+fn pull(body: &Body) -> f64 {
+    let half = |i: usize| (body.size.max[i] - body.size.min[i]) as f64 * 0.5;
+    (half(0).min(half(1)) * 0.5).clamp(4.0, 25.0)
+}
+
+/// Where the middle of a body goes when it is against others turned as it is, and level with them.
+/// `q`: the point meant for it. Along what it goes against, it stays where it is unless its sides
+/// or its middle come near the other's.
+fn against(body: &Body, q: P, others: &[Body]) -> Option<P> {
+    let near = pull(body);
+    let square = |o: &Body| {
+        let off = (o.turn - body.turn).rem_euclid(90.0);
+        off.min(90.0 - off) < 0.5
+    };
+    // A carpet is under the others, not beside them.
+    let level = |o: &Body| body.bottom().max(o.bottom()) + 5.0 < body.top().min(o.top());
+    let others: Vec<&Body> = others.iter().filter(|o| square(o) && level(o)).collect();
+    // How far from `at` it is against one, along `u`, and whether it is beside it at all.
+    let touch = |o: &Body, u: P, at: P| {
+        let v = geo::left(u);
+        let d = geo::sub(at, o.middle());
+        let (along, aside) = (geo::dot(d, u), geo::dot(d, v));
+        let full = body.half_along(u) + o.half_along(u);
+        let beside = aside.abs() < body.half_along(v) + o.half_along(v) - 1.0;
+        beside.then(|| if along < 0.0 { -full - along } else { full - along })
+    };
+    let least = |a: &f64, b: &f64| a.abs().total_cmp(&b.abs());
+    let ways = |o: &Body| {
+        let u = geo::turned([1.0, 0.0], o.turn);
+        [u, geo::left(u)]
+    };
+    let all = others.iter().flat_map(|o| ways(o).map(|u| (*o, u))).filter_map(|(o, u)| touch(o, u, q).map(|by| (by, u, o)));
+    let (by, u, o) = all.filter(|c| c.0.abs() <= near).min_by(|a, b| least(&a.0, &b.0))?;
+    let v = geo::left(u);
+    let along = geo::dot(q, u) + by;
+    let at = geo::add(geo::mul(u, along), geo::mul(v, geo::dot(q, v)));
+    // Level with it by its middle or a side, or against another one in the corner they make.
+    let (mine, its) = (body.half_along(v), o.half_along(v));
+    let off = geo::dot(geo::sub(o.middle(), at), v);
+    let levels = [off, off + its - mine, off - its + mine].into_iter();
+    let corner = others.iter().filter_map(|c| touch(c, v, at));
+    let aside = levels.chain(corner).filter(|d| d.abs() <= near).min_by(least).map_or(geo::dot(body.middle(), v), |d| geo::dot(q, v) + d);
+    Some(geo::add(geo::mul(u, along), geo::mul(v, aside)))
+}
+
 /// Moved just out of the walls it is in.
 pub fn clear(plan: &Plan, room: &Closed, body: Body) -> Body {
     beside(plan, room, body, None)
 }
 
 /// An object on the floor of a room, its middle around `q`: against the wall near it, its back to
-/// it when `turns`, and never into one.
-pub fn stand(plan: &Plan, room: &Closed, mut body: Body, q: P, grid: i32, turns: bool) -> Body {
+/// it when `turns`, never into one, and against the `others` near it.
+pub fn stand(plan: &Plan, room: &Closed, mut body: Body, q: P, grid: i32, turns: bool, others: &[Body]) -> Body {
     body.put(q);
     let first = faces(plan, room, &body).into_iter().next().filter(|&(off, i, left)| {
         let deep = if turns { (body.size.max[1] - body.size.min[1]) as f64 * 0.5 } else { body.half_along(inward(&plan.walls[i], left)) };
@@ -242,7 +289,13 @@ pub fn stand(plan: &Plan, room: &Closed, mut body: Body, q: P, grid: i32, turns:
         body.turn = back_to(inward(&plan.walls[i], left)).round();
     }
     body.put([geo::snap(q[0], grid), geo::snap(q[1], grid)]);
-    beside(plan, room, body, first.map(|f| f.1))
+    let first = first.map(|f| f.1);
+    body = beside(plan, room, body, first);
+    if let Some(middle) = against(&body, q, others) {
+        body.put(middle);
+        body = beside(plan, room, body, first);
+    }
+    body
 }
 
 /// Degrees on steps of 15, or as they are.

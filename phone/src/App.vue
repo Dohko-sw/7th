@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch, type Component } from 'vue'
-import { ContactRound, Landmark, MessageCircle, UsersRound, Wifi } from 'lucide-vue-next'
+import { CarFront, ContactRound, Landmark, MessageCircle, Swords, UsersRound, Wifi } from 'lucide-vue-next'
 import { SkyApp, SkyProvider } from '@/ui'
 import frame from '@/assets/img/frames/black.webp'
 import logo from '@/assets/logo-7th.png'
@@ -10,12 +10,16 @@ import Contacts from './apps/Contacts.vue'
 import Messages from './apps/Messages.vue'
 import Bank from './apps/Bank.vue'
 import Group from './apps/Group.vue'
+import Activities from './apps/Activities.vue'
+import Cars from './apps/Cars.vue'
 
 const APPS: { id: AppId; name: string; icon: Component; page: Component }[] = [
   { id: 'contacts', name: 'Contacts', icon: ContactRound, page: Contacts },
   { id: 'messages', name: 'Messages', icon: MessageCircle, page: Messages },
   { id: 'bank', name: 'Banque', icon: Landmark, page: Bank },
   { id: 'group', name: 'Groupe', icon: UsersRound, page: Group },
+  { id: 'activities', name: 'Activités', icon: Swords, page: Activities },
+  { id: 'cars', name: 'Concession', icon: CarFront, page: Cars },
 ]
 const app = computed(() => APPS.find((a) => a.id === state.app))
 const count = (id: AppId): number => (id === 'messages' ? unread() : id === 'group' ? state.invites.length : 0)
@@ -42,7 +46,7 @@ function follow(): void {
   const b = state.banner
   if (!b) return
   dismiss()
-  go(b.app, b.app === 'messages' ? b.number : null)
+  go(b.app, b.app === 'bank' ? null : b.number || null)
 }
 </script>
 
@@ -82,7 +86,7 @@ function follow(): void {
               >
             </button>
           </Transition>
-          <button v-if="app" class="bar" aria-label="Accueil" @click="go(null)" />
+          <button v-if="app" class="bar" :class="{ ink: app.id === 'bank' }" aria-label="Accueil" @click="go(null)" />
         </div>
       </div>
     </div>

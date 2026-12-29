@@ -2331,6 +2331,9 @@ pub fn build_startup_plan(doc: &LmbDocument, bench: bool) -> LmbStartupPlan {
     if doc.get("audio", "legacy_audio_clamp").and_then(LmbValue::as_bool) == Some(true) {
         push("LARP_AUDIO_RING_8", "0".to_owned());
     }
+    if doc.get("ui", "discord_presence").and_then(LmbValue::as_bool) == Some(false) {
+        push("LARP_DISCORD", "0".to_owned());
+    }
     if let Some(vd) = doc.get_str("graphics", "view_distance") {
         let t = vd.trim();
         if !t.is_empty() {
@@ -3124,6 +3127,14 @@ vignette = true
         assert_eq!(set_by(&changes, "LARP_FRAME_PACING"), None);
         let cleared = format!("{auto_vrr}[overrides]\nLARP_FRAME_RATE = \"\"\n");
         assert_eq!(set_by(&startup(&cleared, &["LARP_FRAME_RATE"]), "LARP_FRAME_PACING").as_deref(), Some("auto"));
+    }
+
+    #[test]
+    fn the_discord_presence_is_shown_unless_saved_off() {
+        for (text, wanted) in [("", None), ("[ui]\ndiscord_presence = true\n", None), ("[ui]\ndiscord_presence = false\n", Some("0"))] {
+            assert_eq!(set_by(&startup(text, &[]), "LARP_DISCORD").as_deref(), wanted, "{text}");
+        }
+        assert_eq!(set_by(&startup("[ui]\ndiscord_presence = false\n", &["LARP_DISCORD"]), "LARP_DISCORD"), None);
     }
 
     #[test]

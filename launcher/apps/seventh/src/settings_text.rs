@@ -192,10 +192,11 @@ pub const GROUPS: &[Group] = &[
     Group {
         icon: ph::FLASK,
         name: "Démarrage et labo",
-        blurb: "Profil console, vidéos d'intro et fonctions expérimentales.",
+        blurb: "Profil console, vidéos d'intro, Discord et fonctions expérimentales.",
         ids: &[
             S::Console,
             S::Movies,
+            S::DiscordPresence,
             S::DlssNr,
             S::DlssNrBuild,
             S::DlssNrIntensity,
@@ -602,6 +603,10 @@ pub fn text(id: S) -> (&'static str, &'static str) {
         S::LegacyAudioClamp => (
             "Audio : limite héritée",
             "Rétablit l'ancien plafond du volume. Pour les sorties qui saturent.",
+        ),
+        S::DiscordPresence => (
+            "Présence Discord",
+            "Montre sur ton profil Discord que tu joues à 7th, sans aucun nom.",
         ),
         S::CheckUpdates => ("Mises à jour", "Vérifie les mises à jour au démarrage."),
         S::UpdateChannel => ("Canal de mise à jour", "Stable ou expérimental."),

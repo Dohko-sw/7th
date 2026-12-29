@@ -34,6 +34,8 @@ larp-pipeline.workspace = true
 larp-recomp.workspace = true
 larp-weather.workspace = true
 larp-online = { workspace = true, optional = true }
+seventh-house.workspace = true
+seventh-presence.workspace = true
 larp-ingame-ui.workspace = true
 # Only for the diagnostics build's counting allocator (`main.rs` `HEAP`).
 larp-gpu.workspace = true

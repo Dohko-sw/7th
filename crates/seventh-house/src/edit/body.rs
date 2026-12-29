@@ -16,6 +16,11 @@ pub struct Size {
 }
 
 impl Size {
+    /// Before the game says better.
+    pub fn guess_of(model: u64) -> Size {
+        catalogue::find(model).map_or(Size::guess(Place::Floor, [60, 60, 80]), |o| Size::guess(o.place, o.size))
+    }
+
     /// Standing on its point, on the floor or hanging from a wall's.
     fn guess(place: Place, [wide, deep, high]: [i32; 3]) -> Size {
         let (w, d) = (wide / 2, deep / 2);
@@ -43,8 +48,7 @@ impl Sizes {
     }
 
     pub fn of(&self, model: u64) -> Size {
-        let guess = || catalogue::find(model).map_or(Size::guess(Place::Floor, [60, 60, 80]), |o| Size::guess(o.place, o.size));
-        self.0.get(&model).copied().unwrap_or_else(guess)
+        self.0.get(&model).copied().unwrap_or_else(|| Size::guess_of(model))
     }
 
     pub fn body(&self, item: &Item) -> Body {
@@ -110,6 +114,17 @@ impl Body {
     /// Half of how deep it is along a direction.
     pub fn half_along(&self, way: P) -> f64 {
         (self.reach(way) + self.reach(geo::mul(way, -1.0))) * 0.5
+    }
+
+    fn volume(&self) -> f64 {
+        (0..3).map(|i| (self.size.max[i] - self.size.min[i]) as f64).product()
+    }
+
+    /// Whether it stands in the box of a larger one: before a corner sofa, under a table.
+    pub fn stands_in(&self, large: &Body) -> bool {
+        let q = geo::turned(geo::sub(self.middle(), large.at), -large.turn);
+        let inside = (0..2).all(|i| q[i] > large.size.min[i] as f64 && q[i] < large.size.max[i] as f64);
+        inside && self.bottom() < large.top() - 2.0 && self.top() > large.bottom() + 2.0 && self.volume() < large.volume() * 0.7
     }
 
     /// How far along the ray it is, and whether the ray comes on its top.

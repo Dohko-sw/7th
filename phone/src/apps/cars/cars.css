@@ -1,0 +1,321 @@
+/* The dealer: the shapes of the bank and the activities, steel and white on black. */
+.bank.cars {
+  --soft: #c6d2e0;
+  --violet: #a9c6e8;
+  background: linear-gradient(180deg, #57789f 0, #3a5475 15%, #1c2b3f 34%, #0b1119 54%, #05070a 72%);
+}
+.cars .face {
+  color: #0b1119;
+}
+.cars .pick:not(.on) .face {
+  color: #fff;
+}
+.cars .pick.on {
+  border-color: #dce9f8;
+  background: #a9c6e833;
+  box-shadow: inset 0 0 0 1px #dce9f8;
+}
+.cars .black {
+  background: #f1f6fc;
+  color: #0b1119;
+}
+.cars .black.pale {
+  background: #ffffff1f;
+  color: #fff;
+}
+.cars .black.red {
+  color: #ff98a5;
+}
+.cars .black.sure {
+  background: #c22a44;
+  color: #fff;
+}
+.bank.cars .tabs {
+  background: #18202b;
+}
+.cars .tabs button {
+  width: auto;
+  padding: 0 17px;
+  white-space: nowrap;
+}
+.bank.cars .tabs .on {
+  background: #f1f6fc;
+  color: #0b1119;
+}
+/* A home's long name goes on two lines. */
+.cars .line .grow > b {
+  white-space: normal;
+}
+.cars h2 {
+  gap: 12px;
+}
+.cars h2 small {
+  flex: none;
+  font-weight: 500;
+}
+
+/* What is chosen from stays in view, the vehicles go under it. */
+.cars .shop {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 52px;
+}
+.cars .shop > header,
+.cars .shop > .search {
+  flex: none;
+  margin: 0 16px;
+}
+.cars .shop > .scroll {
+  position: static;
+  flex: 1;
+  min-height: 0;
+  padding-top: 4px;
+  mask-image: linear-gradient(transparent, #000 6px calc(100% - 90px), transparent calc(100% - 20px));
+}
+.cars header > span {
+  text-align: center;
+  font-size: 16px;
+}
+.cars .search button {
+  flex: none;
+  display: grid;
+}
+.cars .kinds-row {
+  flex: none;
+  display: flex;
+  gap: 7px;
+  padding: 0 16px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  mask-image: linear-gradient(90deg, transparent, #000 16px calc(100% - 16px), transparent);
+}
+.cars .kinds-row button {
+  position: relative;
+  flex: none;
+  width: 94px;
+  height: 84px;
+  padding: 4px 6px 7px;
+  border: 1px solid #ffffff26;
+  border-radius: 17px;
+  background: #ffffff17;
+}
+.cars .kinds-row svg {
+  display: block;
+  height: 38px;
+  margin: 2px 0 0 4px;
+  fill: none;
+  stroke: #dfe9f5;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.cars .kinds-row .ground {
+  stroke: none;
+}
+.cars .kinds-row b {
+  height: 30px;
+  display: grid;
+  place-items: center;
+  font-size: 12.5px;
+  line-height: 15px;
+  text-wrap: balance;
+}
+.cars .kinds-row i {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  font-size: 12px;
+  font-style: normal;
+  font-weight: 500;
+  color: #c9d5e3;
+}
+.cars .kinds-row .on {
+  border-color: transparent;
+  background: #f1f6fc;
+  color: #0b1119;
+}
+.cars .kinds-row .on svg {
+  stroke: #2f5486;
+}
+.cars .kinds-row .on i {
+  color: #51627a;
+}
+
+/* A vehicle's picture: the photos are on white, so is what is around them. */
+.cars .shot {
+  position: relative;
+  display: block;
+  aspect-ratio: 8 / 5;
+  overflow: hidden;
+  border-radius: 13px;
+  background: linear-gradient(180deg, #fff 55%, #e9eff6);
+}
+.cars .shot img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 220ms;
+}
+.cars .shot.here img {
+  opacity: 1;
+}
+.cars .shot svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 6%;
+  fill: none;
+  stroke: #8ea4bf;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.cars .shot.here svg {
+  opacity: 0;
+}
+.cars .shot .ground {
+  stroke: #d3deea;
+}
+.cars .models {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.cars .model {
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+  padding: 6px 6px 11px;
+  text-align: left;
+}
+.cars .model .shot {
+  margin-bottom: 8px;
+}
+.cars .model b,
+.cars .model small {
+  padding: 0 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cars .model b {
+  font-size: 14px;
+}
+.cars .model small {
+  font-variant-numeric: tabular-nums;
+}
+.cars .model.dear .shot {
+  opacity: 0.42;
+}
+.cars .model.dear b,
+.cars .model.dear small {
+  color: #94a1b2;
+}
+.cars .thing {
+  padding: 7px 14px 7px 7px;
+}
+.cars .thing .shot {
+  flex: none;
+  width: 92px;
+  border-radius: 12px;
+}
+
+.cars .views {
+  overflow: hidden;
+  border-radius: 20px;
+  cursor: grab;
+}
+.cars .views > div {
+  display: flex;
+  transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.cars .views > .back {
+  transform: translateX(-100%);
+}
+.cars .views .shot {
+  flex: none;
+  width: 100%;
+  border-radius: 20px;
+}
+.cars.layer .total strong {
+  font-size: 36px;
+}
+.cars.layer .total span {
+  font-size: 20px;
+  font-weight: 600;
+}
+.cars .way {
+  flex: none;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 14px;
+  border-radius: 18px;
+  background: #f1f6fc;
+  color: #0b1119;
+  font-size: 14px;
+  font-weight: 600;
+}
+.cars .way svg {
+  width: 15px;
+  height: 15px;
+}
+.cars .end {
+  color: var(--soft);
+}
+
+/* Bought. */
+.cars .paper {
+  background: linear-gradient(180deg, #3a5475, #57789f);
+}
+.cars .paper::before {
+  background: #b9cbe0;
+}
+.cars .sheet {
+  --ink: #0b1119;
+  --soft: #55647a;
+  color: var(--ink);
+}
+.cars.layer .sheet .scroll {
+  position: absolute;
+  padding: 62px 22px 48px;
+  mask-image: none;
+}
+.cars .sheet .shot {
+  width: 250px;
+}
+.cars .sheet strong {
+  max-width: 100%;
+  font-size: 30px;
+  text-align: center;
+}
+.cars .sheet .black {
+  width: 100%;
+  margin-top: auto;
+  background: #0b1119;
+  color: #fff;
+}
+.cars .grey,
+.cars .sheet li > i {
+  background: #edf2f8;
+}
+.cars .sheet li::before {
+  background: #dfe7f0;
+}
+.cars li.done::before {
+  background: #7f9fc4 !important;
+}
+.cars .sheet li.done > i {
+  background: #d8e5f4;
+  color: #2f5486;
+}
+.screen:has(.cars .paper) .bar::after {
+  background: #0b1119;
+}

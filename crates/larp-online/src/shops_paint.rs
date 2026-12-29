@@ -15,10 +15,9 @@ const HINTS_H: f32 = 44.0;
 
 /// What the key that uses things does here.
 pub(crate) fn prompt(p: &mut Painter, key: u8, text: &str) {
-    let key = larp_settings_core::controls::key_label_fr(key).into_owned();
     let tw = p.measure(text, look::ROW_ON, false);
-    let (x, cy) = ((p.full_w() - tw - 36.0) * 0.5, p.full_h() * 0.84);
-    let kw = look::key_of(p, &key, x, cy);
+    let (x, cy) = ((p.full_w() - tw - look::press_width(p, key) - 10.0) * 0.5, p.full_h() * 0.84);
+    let kw = look::press(p, key, x, cy);
     look::outlined(p, text, x + kw + 10.0, cy + look::ROW.size * 0.36, look::ROW_ON, PAPER);
 }
 

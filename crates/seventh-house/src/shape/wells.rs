@@ -2,13 +2,17 @@
 //! the rail around them, and the slab one stands on, as boxes that leave them open.
 
 use super::*;
+use crate::hollow::Hollow;
 use crate::plan::SLAB;
 
-/// Turning to the left, from the corner at the south west of the stairs before they are turned.
-pub(super) type Well = [P2; 4];
+/// A hole without hollows, turning to the left. That of stairs goes from the corner at their south
+/// west before they are turned.
+pub(super) type Well = Vec<P2>;
 
-/// A slanted hole leaves the boxes around it by steps of this.
-const STRIP: f64 = 12.5;
+/// How far out of a slanted or round hole the boxes around it can leave the floor open.
+const OPEN: f64 = 12.0;
+/// The narrowest of its strips.
+const NARROW: f64 = 3.0;
 /// Someone stands no nearer to a wall than this, to its middle.
 const NEAR: f64 = 20.0;
 pub(super) const RAIL: f64 = 100.0;
@@ -28,11 +32,11 @@ fn beside_line(p: &[P2], a: P2, b: P2, to_left: bool) -> Vec<P2> {
 }
 
 /// What of an outline without hollows is over a well.
-pub(super) fn within(p: &[P2], w: &Well) -> Vec<P2> {
-    (0..4).fold(p.to_vec(), |p, i| beside_line(&p, w[i], w[(i + 1) % 4], true))
+pub(super) fn within(p: &[P2], w: &[P2]) -> Vec<P2> {
+    (0..w.len()).fold(p.to_vec(), |p, i| beside_line(&p, w[i], w[(i + 1) % w.len()], true))
 }
 
-fn meets(p: &[P2], w: &Well) -> bool {
+fn meets(p: &[P2], w: &[P2]) -> bool {
     area(&within(p, w)).abs() > 1.0
 }
 
@@ -45,8 +49,8 @@ fn without(p: &[P2], wells: &[Well]) -> Vec<Vec<P2>> {
                 return vec![p];
             }
             let mut out = Vec::new();
-            for i in 0..4 {
-                let (a, b) = (w[i], w[(i + 1) % 4]);
+            for i in 0..w.len() {
+                let (a, b) = (w[i], w[(i + 1) % w.len()]);
                 out.push(beside_line(&p, a, b, false));
                 p = beside_line(&p, a, b, true);
             }
@@ -86,9 +90,9 @@ pub(super) fn cover(b: &mut Build, skin: Skin, outlines: &[&[P2]], wells: &[Well
 }
 
 /// The slab's edge all around a well, seen from in it. Heights are from the floor it is in.
-pub(super) fn edges(b: &mut Build, w: &Well) {
-    for i in 0..4 {
-        let (p, q) = (w[i], w[(i + 1) % 4]);
+pub(super) fn edges(b: &mut Build, w: &[P2]) {
+    for i in 0..w.len() {
+        let (p, q) = (w[i], w[(i + 1) % w.len()]);
         b.upright(Skin::Finish(FRAME), p, q, [-f64::from(SLAB), 0.0], left(rooms::unit(sub(q, p))), 0.0);
     }
 }
@@ -179,8 +183,8 @@ pub(super) fn slab(low: P2, high: P2, z: [f64; 2], wells: &[Well]) -> Vec<Solid>
     };
     let mut all = vec![around(&[low, [high[0], low[1]], high, [low[0], high[1]]].map(into))];
     for w in wells {
-        let w = w.map(into);
-        let straight = (0..4).all(|i| sub(w[(i + 1) % 4], w[i]).iter().any(|v| v.abs() < 0.5));
+        let w: Vec<P2> = w.iter().map(|p| into(*p)).collect();
+        let straight = w.len() == 4 && (0..4).all(|i| sub(w[(i + 1) % 4], w[i]).iter().any(|v| v.abs() < 0.5));
         let bounds = around(&w);
         all = all.into_iter().flat_map(|r| {
             if straight {
@@ -191,15 +195,11 @@ pub(super) fn slab(low: P2, high: P2, z: [f64; 2], wells: &[Well]) -> Vec<Solid>
                 return vec![r];
             }
             let mut out = vec![[r[0], from, r[2], r[3]], [to, r[1], r[2], r[3]]];
-            let n = ((to - from) / STRIP).ceil();
-            for i in 0..n as usize {
-                let (a, b) = (from + i as f64 * (to - from) / n, from + (i + 1) as f64 * (to - from) / n);
-                let part = beside_line(&beside_line(&w, [a, 0.0], [a, 1.0], false), [b, 0.0], [b, 1.0], true);
-                let hole = if part.is_empty() { [a, b, r[3], r[3]] } else { around(&part) };
-                out.extend(take([a, b, r[2], r[3]], [a, b, hole[2], hole[3]]));
-            }
+            let mut strips: Vec<Rect> = Vec::new();
+            stripped(&w, from, to, &mut strips);
+            out.extend(strips.into_iter().flat_map(|h| take([h[0], h[1], r[2], r[3]], h)));
             out
-        }).filter(|r| r[1] - r[0] > 1.0 && r[3] - r[2] > 1.0).collect();
+        }).filter(|r| r[1] - r[0] > 0.5 && r[3] - r[2] > 0.5).collect();
     }
     all.into_iter().map(|r| {
         let m = [(r[0] + r[1]) * 0.5, (r[2] + r[3]) * 0.5];
@@ -212,6 +212,42 @@ pub(super) fn slab(low: P2, high: P2, z: [f64; 2], wells: &[Well]) -> Vec<Solid>
     }).collect()
 }
 
+/// From where to where an outline goes at an `x` it is at.
+fn chord(w: &[P2], x: f64) -> P2 {
+    let mut of = [f64::MAX, f64::MIN];
+    for i in 0..w.len() {
+        let (a, b) = (w[i], w[(i + 1) % w.len()]);
+        if x < a[0].min(b[0]) - 1e-9 || x > a[0].max(b[0]) + 1e-9 {
+            continue;
+        }
+        let at = |t: f64| a[1] + (b[1] - a[1]) * t.clamp(0.0, 1.0);
+        let along = b[0] - a[0];
+        for y in if along.abs() < 1e-9 { [a[1], b[1]] } else { [at((x - a[0]) / along); 2] } {
+            of = [of[0].min(y), of[1].max(y)];
+        }
+    }
+    if of[0] > of[1] { [w[0][1]; 2] } else { of }
+}
+
+/// An outline without hollows as rectangles, the narrower the steeper it goes: no further out of it
+/// than [`OPEN`], but where it ends in a point.
+fn stripped(w: &[P2], from: f64, to: f64, out: &mut Vec<Rect>) {
+    let (a, b) = (chord(w, from), chord(w, to));
+    let within = w.iter().filter(|p| p[0] > from && p[0] < to).map(|p| p[1]);
+    let hole = within.fold([a[0].min(b[0]), a[1].max(b[1])], |h, y| [h[0].min(y), h[1].max(y)]);
+    let least = [a[0].max(b[0]), a[1].min(b[1])];
+    if to - from > NARROW && (least[0] - hole[0] > OPEN || hole[1] - least[1] > OPEN) {
+        let half = (from + to) * 0.5;
+        stripped(w, from, half, out);
+        return stripped(w, half, to, out);
+    }
+    // As far as it is as deep, it is one.
+    match out.last_mut() {
+        Some(s) if (s[2] - hole[0]).abs() < 0.01 && (s[3] - hole[1]).abs() < 0.01 => s[1] = to,
+        _ => out.push([from, to, hole[0], hole[1]]),
+    }
+}
+
 /// A rectangle less another.
 fn take(r: Rect, h: Rect) -> Vec<Rect> {
     if h[0] >= r[1] || h[1] <= r[0] || h[2] >= r[3] || h[3] <= r[2] {
@@ -219,4 +255,50 @@ fn take(r: Rect, h: Rect) -> Vec<Rect> {
     }
     let (x0, x1) = (h[0].max(r[0]), h[1].min(r[1]));
     vec![[r[0], x0, r[2], r[3]], [x1, r[1], r[2], r[3]], [x0, x1, r[2], h[2]], [x0, x1, h[3], r[3]]]
+}
+
+/// What is cut in a floor for a mezzanine: its edge, seen from in it, and a rail where one could
+/// fall from.
+pub(super) fn void(b: &mut Build, on: &Level, h: &Hollow, bumps: &mut Vec<Solid>) {
+    let ring = h.outline();
+    let n = ring.len();
+    edges(b, &ring);
+    let way = |i: usize| rooms::unit(sub(ring[(i + 1) % n], ring[i % n]));
+    // Out of it, the rail's sides are longer than the edge's where it turns.
+    let more = |i: usize| {
+        let (d, e) = (way(i + n - 1), way(i));
+        RAIL_IN * (rooms::cross(d, e).atan2(d[0] * e[0] + d[1] * e[1]) * 0.5).tan()
+    };
+    for i in 0..n {
+        let (p, q) = (ring[i], ring[(i + 1) % n]);
+        let (d, len) = (way(i), far(p, q));
+        let out = [d[1], -d[0]];
+        // The short sides of a round corner are all there or not.
+        let free = if len > 2.0 * NEAR { on.beside(p, q, out) } else if on.is_free(along(along(p, d, len * 0.5), out, NEAR)) { vec![[0.0, len]] } else { Vec::new() };
+        for [from, to] in free {
+            let from = if from < 0.1 { -more(i) } else { from };
+            let to = if to > len - 0.1 { len + more((i + 1) % n) } else { to };
+            if to - from > 5.0 {
+                rail(b, bumps, h.finish.unwrap_or(FRAME), along(p, d, from), along(p, d, to), 0.0, -RAIL_IN);
+            }
+        }
+    }
+}
+
+/// Where a ceiling goes up or comes down: its sides, and what is level there. The corners are those
+/// of the hole left in the ceiling around it.
+pub(super) fn recess(b: &mut Build, h: &Hollow, finish: u8, z: f64) {
+    let (ring, skin, up) = (h.outline(), Skin::Finish(h.finish.unwrap_or(finish)), f64::from(h.up));
+    for i in 0..ring.len() {
+        let (p, q) = (ring[i], ring[(i + 1) % ring.len()]);
+        let l = left(rooms::unit(sub(q, p)));
+        // Seen from in it when it goes up, from around it when it comes down.
+        let (heights, normal) = if up > 0.0 { ([z, z + up], l) } else { ([z + up, z], [-l[0], -l[1]]) };
+        b.upright(skin, p, q, heights, normal, 0.0);
+    }
+    for p in h.pieces() {
+        for i in 1..p.len() - 1 {
+            b.level(skin, &[p[0], p[i], p[i + 1]], z + up, false);
+        }
+    }
 }

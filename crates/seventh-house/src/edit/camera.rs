@@ -11,6 +11,8 @@ const TILTS: (f64, f64) = (18.0, 80.0);
 /// Straight down, but for what a camera needs to know its right.
 const DOWN: f64 = 89.0;
 const DISTANCES: (f64, f64) = (200.0, 6_000.0);
+/// The same outside, where nothing holds it in.
+const OUTSIDE: (f64, f64) = (600.0, 25_000.0);
 /// How much nearer a notch of the wheel brings it.
 const NOTCH: f64 = 0.87;
 /// How much of the way is left after a second.
@@ -33,9 +35,15 @@ struct Look {
     turn: f64,
     tilt: f64,
     far: f64,
+    /// Over the world, not over a plan.
+    outside: bool,
 }
 
 impl Look {
+    fn distances(&self) -> (f64, f64) {
+        if self.outside { OUTSIDE } else { DISTANCES }
+    }
+
     /// Forward on the floor, and to the right.
     fn ways(&self) -> (P, P) {
         let ahead = geo::turned([0.0, 1.0], self.turn);
@@ -49,9 +57,10 @@ impl Look {
     }
 
     fn bound(&mut self) {
-        let r = REACH as f64;
+        let r = if self.outside { 1e7 } else { REACH as f64 };
         self.at = self.at.map(|c| if c.is_finite() { c.clamp(-r, r) } else { 0.0 });
-        self.far = self.far.clamp(DISTANCES.0, DISTANCES.1);
+        let (least, most) = self.distances();
+        self.far = self.far.clamp(least, most);
     }
 }
 
@@ -65,12 +74,33 @@ pub struct Camera {
 
 impl Default for Camera {
     fn default() -> Camera {
-        let l = Look { at: [0.0, 0.0], base: 0.0, turn: 30.0, tilt: 48.0, far: 1_500.0 };
+        let l = Look { at: [0.0, 0.0], base: 0.0, turn: 30.0, tilt: 48.0, far: 1_500.0, outside: false };
         Camera { now: l, to: l, top: None }
     }
 }
 
 impl Camera {
+    /// Over the world, looking this way from high up.
+    pub fn outside(turn: f64) -> Camera {
+        let l = Look { at: [0.0, 0.0], base: 0.0, turn, tilt: 60.0, far: 4_500.0, outside: true };
+        Camera { now: l, to: l, top: None }
+    }
+
+    /// The point looked at, on its floor.
+    pub fn looked_at(&self) -> [f64; 3] {
+        [self.now.at[0], self.now.at[1], self.now.base]
+    }
+
+    /// Goes to look at this point.
+    pub fn go(&mut self, at: P) {
+        self.to.at = at;
+        self.to.bound();
+    }
+
+    pub(super) fn distance(&self) -> f64 {
+        self.now.far
+    }
+
     pub fn pose(&self) -> Pose {
         Pose { at: ray::world(self.now.eye()), pitch: -self.now.tilt as f32, yaw: geo::round_turn(self.now.turn) as f32 }
     }
@@ -143,7 +173,8 @@ impl Camera {
     pub fn turn(&mut self, dx: f32, dy: f32) {
         self.to.turn -= dx as f64 * 170.0;
         if self.top.is_none() {
-            self.to.tilt = (self.to.tilt + dy as f64 * 110.0).clamp(TILTS.0, TILTS.1);
+            let (least, most) = if self.to.tilt < 0.0 { (-TILTS.1, -TILTS.0) } else { TILTS };
+            self.to.tilt = (self.to.tilt + dy as f64 * 110.0).clamp(least, most);
             self.now.tilt = self.to.tilt;
         }
         self.now.turn = self.to.turn;
@@ -162,7 +193,8 @@ impl Camera {
     /// Nearer (above 0) or further, towards the point of the floor under the pointer.
     pub fn zoom(&mut self, notches: i32, under: Option<P>) {
         let was = self.to.far;
-        self.to.far = (was * NOTCH.powi(notches.clamp(-10, 10))).clamp(DISTANCES.0, DISTANCES.1);
+        let (least, most) = self.to.distances();
+        self.to.far = (was * NOTCH.powi(notches.clamp(-10, 10))).clamp(least, most);
         if let Some(q) = under {
             self.to.at = geo::add(self.to.at, geo::mul(geo::sub(q, self.to.at), 1.0 - self.to.far / was));
         }
@@ -184,6 +216,13 @@ impl Camera {
             self.top = None;
             self.to.tilt = tilt;
         }
+    }
+
+    /// From under the level looked at, or from over it, at once: nothing is seen on the way.
+    pub(super) fn from_under(&mut self, on: bool) {
+        self.from_top(false);
+        self.to.tilt = if on { -self.to.tilt.abs() } else { self.to.tilt.abs() };
+        self.now.tilt = self.to.tilt;
     }
 
     /// All of a plan so wide around `at` in the picture.

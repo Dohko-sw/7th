@@ -403,6 +403,8 @@ fn refusal(why: &str) -> &'static str {
         "look not allowed" => "Le serveur refuse cette apparence.",
         "not found" => "Ce personnage n'existe plus.",
         "already in the world" => "Ce personnage est déjà en jeu.",
+        "home: storage not empty" => "Vide d'abord le stockage de ses logements : ce qu'il contient serait perdu.",
+        "group: chest not empty" => "Vide d'abord le coffre de la base de son groupe : ce qu'il contient serait perdu.",
         _ if why.starts_with("name: ") => "Le nom doit faire entre 2 et 32 caractères.",
         _ => "Le serveur n'a pas pu le faire. Réessaie.",
     }

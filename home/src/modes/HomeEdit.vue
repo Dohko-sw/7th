@@ -1,18 +1,15 @@
 <script setup lang="ts">
-import { Camera, Check, House, Trash2 } from 'lucide-vue-next'
+import { Camera, Check, House, Trash2, Warehouse } from 'lucide-vue-next'
 import { computed, reactive, ref } from 'vue'
 import { ask, say } from '@/host'
 import { MOST_ABOUT, MOST_NAME, MOST_PRICE, type HomeForm } from '@/messages'
 import Sheet from '@/parts/Sheet.vue'
 import Switch from '@/parts/Switch.vue'
-import { attempt, filming, money, photos, question } from '@/store'
+import Tier from '@/parts/Tier.vue'
+import { attempt, filming, money, photos, question, spaced } from '@/store'
 
 const props = defineProps<{ home: HomeForm }>()
-/** By thousands, as it is read. */
-function spaced(text: string): string {
-  return text.replace(/\D/g, '').replace(/^0+(?=\d)/, '').replace(/\B(?=(\d{3})+$)/g, ' ')
-}
-const form = reactive({ name: props.home.name, about: props.home.about, price: spaced(String(props.home.price || '')), shell: props.home.shell, here: !props.home.id })
+const form = reactive({ name: props.home.name, about: props.home.about, price: spaced(String(props.home.price || '')), shell: props.home.shell, here: !props.home.id, base: props.home.base, tier: props.home.tier })
 const photo = computed(() => photos.get(props.home.id))
 const busy = ref(false)
 function write(e: Event): void {
@@ -35,8 +32,13 @@ async function shoot(): Promise<void> {
 async function save(): Promise<void> {
   busy.value = true
   const { id } = props.home
-  await attempt(() => ask('home.save', { id, shell: form.shell, name: form.name.trim(), about: form.about.trim(), price: price.value, here: form.here }))
+  await attempt(() => ask('home.save', { id, shell: form.shell, name: form.name.trim(), about: form.about.trim(), price: price.value, here: form.here, base: form.base, tier: form.tier }))
   busy.value = false
+}
+/** Seen from above: its door, its garage, where the vehicles come out and its parking places. */
+function outside(): void {
+  const { id } = props.home
+  attempt(() => (id ? ask('site.open', { id }) : ask('site.new', { shell: form.shell })))
 }
 function remove(): void {
   question.value = {
@@ -64,10 +66,14 @@ function remove(): void {
           <p v-else class="soft">Cadre la façade avec la caméra, puis prends la photo.</p>
         </div>
         <button class="button" @click="shoot"><Camera size="1.25rem" />{{ photo ? 'Reprendre la photo' : 'Prendre la photo' }}</button>
+        <button class="button" @click="outside"><Warehouse size="1.25rem" />Garage et parking</button>
         <Switch v-if="home.id" label="Déplacer sa porte là où je suis" :on="form.here" @set="(on) => (form.here = on)" />
       </div>
       <div class="right">
         <label>Nom<input v-model="form.name" class="field" :maxlength="MOST_NAME" placeholder="Villa du port" /></label>
+        <Switch v-if="!home.owned" label="Base de groupe" :on="form.base" @set="(on) => (form.base = on)" />
+        <p v-if="form.base" class="soft hint">Seul un groupe peut l'acheter, dans l'appli Groupe du téléphone.</p>
+        <Tier v-if="form.base" :tiers="home.tiers" :now="form.tier" @set="(t) => (form.tier = t)" />
         <label>
           Prix
           <span class="price"><input :value="form.price" class="field" inputmode="numeric" maxlength="12" placeholder="250 000" @input="write" /><b>$</b></span>
@@ -130,6 +136,10 @@ function remove(): void {
   flex-direction: column;
   gap: 1.125rem;
   font-weight: 600;
+}
+.hint {
+  margin-top: -0.75rem;
+  font-weight: 500;
 }
 .field {
   margin-top: 0.375rem;

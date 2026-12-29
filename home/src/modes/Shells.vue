@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { DoorOpen, House, MapPin, Pencil, Plus, Trash2, UsersRound } from 'lucide-vue-next'
+import { DoorOpen, House, MapPin, Pencil, Plus, Sofa, Trash2, UsersRound } from 'lucide-vue-next'
 import { nextTick, ref } from 'vue'
 import { ask, say } from '@/host'
 import { MOST_NAME, type ShellCard } from '@/messages'
@@ -36,6 +36,7 @@ const homes = (n: number): string => (n === 0 ? 'Aucun logement' : n === 1 ? '1 
   <Sheet title="Intérieurs" about="Dessine un intérieur, puis pose-le devant une porte de la ville." wide="54rem" @close="say('ui.close', {})">
     <div class="top">
       <button class="button main" @click="attempt(() => ask('shell.new', {}))"><Plus size="1.25rem" />Nouvel intérieur</button>
+      <button class="button" title="Cinq pièces déjà meublées et éclairées, à garder ou à changer" @click="attempt(() => ask('shell.new', { ready: true }))"><Sofa size="1.25rem" />Appartement meublé</button>
       <button class="button" @click="say('admins', {})"><UsersRound size="1.25rem" />Administrateurs</button>
     </div>
     <p v-if="!shells.length" class="none soft">Aucun intérieur pour le moment. Commence par en dessiner un.</p>

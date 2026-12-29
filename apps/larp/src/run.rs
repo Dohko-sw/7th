@@ -553,6 +553,7 @@ pub fn run(
     crate::spawn_spot::install(&hash, image.base(), &deferred_mods);
     crate::pc_binds::install(&hash, image.base());
     crate::online::install(&hash, image.base());
+    crate::doing::install(&hash, image.base());
     crate::weather::install(&hash, image.base());
     crate::rain::install(
         &hash,

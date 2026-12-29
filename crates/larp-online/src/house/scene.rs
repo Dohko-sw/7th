@@ -42,11 +42,16 @@ pub struct View {
     pub down: Vec<bool>,
     /// No ceilings, and one does not bump into the objects.
     pub open: bool,
+    /// That storey's ceiling, from under its floor: nothing below is there, nor what stands.
+    pub under: bool,
     /// The place in that storey's items of the one that is not shown.
     pub hidden: Option<usize>,
     /// Instead of the plan's walls, the set its objects are photographed in, so many centimetres
     /// deep ([`crate::homes::studio`]).
     pub studio: Option<u16>,
+    /// Instead of them, the white room the vehicles are photographed in
+    /// ([`crate::homes::studio::room`]).
+    pub hall: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -63,16 +68,17 @@ impl Show {
     }
 
     fn same_shape(&self, o: &Show) -> bool {
-        let of = |s: &Show| (s.view.open, s.view.storey, s.view.studio);
+        let of = |s: &Show| (s.view.open, s.view.under, s.view.storey, s.view.studio, s.view.hall);
         self.same_plan(o) && of(self) == of(o) && self.view.down == o.view.down
     }
 }
 
 fn same_walls(p: &Plan, q: &Plan) -> bool {
-    (p.height, &p.walls, &p.openings, &p.rooms, &p.stairs) == (q.height, &q.walls, &q.openings, &q.rooms, &q.stairs)
+    (p.height, &p.walls, &p.openings, &p.rooms, &p.stairs, &p.ceilings) == (q.height, &q.walls, &q.openings, &q.rooms, &q.stairs, &q.ceilings)
         && p.above.len() == q.above.len()
         && p.above.iter().zip(&q.above).all(|(p, q)| {
             (p.height, &p.walls, &p.openings, &p.rooms, &p.stairs) == (q.height, &q.walls, &q.openings, &q.rooms, &q.stairs)
+                && (&p.ceilings, &p.voids) == (&q.ceilings, &q.voids)
         })
 }
 
@@ -100,6 +106,8 @@ const SPARED: usize = 24;
 const LIGHT_REACH: (f32, f32) = (0.5, 50.0);
 const LIGHT_MOST: f32 = 20.0;
 const LIGHTS: usize = 32;
+/// What is lower does not hang from a ceiling.
+const CEILING_CM: i32 = 120;
 /// An editor's own, a little over the walls, for these to have as much of it as the floor. Seen on
 /// 2026-12-28 with 5 at 1.5 m over them: white plaster came as 45 of 255. This gives a wall about
 /// ten times more. The plan's lamps are to be judged without ([`Scene::work_light`]).
@@ -826,7 +834,8 @@ impl Scene {
             (n, i, Item { at: [item.at[0], item.at[1], item.at[2] + base], ..*item })
         }));
         for (storey, i, item) in all {
-            let hidden = storey == on && show.view.hidden == Some(i);
+            let away = show.view.under && (storey != on || item.at[2] - show.plan.base(on) < CEILING_CM);
+            let hidden = away || storey == on && show.view.hidden == Some(i);
             let solid = !show.view.open && !hidden;
             match old.iter().position(|p| same_place && p.item == item) {
                 Some(i) => {
@@ -901,7 +910,7 @@ impl Scene {
             .chain(self.ghost_light.iter().map(|l| (over(l, plan.base(on)), l, 1.0)))
             .collect();
         // Objects are photographed by their own lamps alone.
-        let even = if view.open && view.studio.is_none() && !self.dim { even(plan, on) } else { Vec::new() };
+        let even = if view.open && view.studio.is_none() && !self.dim { even(plan, on, view.under) } else { Vec::new() };
         if all.is_empty() && even.is_empty() {
             return;
         }
@@ -920,7 +929,7 @@ impl Scene {
 }
 
 /// Where an editor's own lights are, over a storey: a few rows of them, from wall to wall.
-fn even(plan: &Plan, storey: usize) -> Vec<[i32; 3]> {
+fn even(plan: &Plan, storey: usize, under: bool) -> Vec<[i32; 3]> {
     let (walls, height) = match storey.checked_sub(1).and_then(|n| plan.above.get(n)) {
         Some(s) => (&s.walls, s.height),
         None => (&plan.walls, plan.height),
@@ -932,7 +941,7 @@ fn even(plan: &Plan, storey: usize) -> Vec<[i32; 3]> {
         let n = ((high - low + apart - 1) / apart).clamp(1, most);
         (0..n).map(|i| low + (high - low) * (2 * i + 1) / (2 * n)).collect()
     };
-    let (xs, z) = (row(0), plan.base(storey) + height + over);
+    let (xs, z) = (row(0), if under { plan.base(storey) - over } else { plan.base(storey) + height + over });
     row(1).into_iter().flat_map(|y| xs.iter().map(move |&x| [x, y, z])).collect()
 }
 
@@ -981,8 +990,12 @@ fn gone(g: &mut dyn Game, ticket: &mut Option<u32>, entity: &mut Option<Entity>)
 }
 
 fn shape_of(show: &Show) -> shape::Shape {
+    if show.view.hall {
+        return shape::Shape { parts: vec![crate::homes::studio::room::around()], storeys: vec![0] };
+    }
     match show.view.studio {
         Some(deep) => shape::Shape { parts: vec![crate::homes::studio::set::around(deep)], storeys: vec![0] },
+        None if show.view.under => shape::build_under(&show.plan, show.view.storey.unwrap_or(0), &show.view.down),
         None => shape::build_on(&show.plan, show.view.storey, &show.view.down, show.view.open),
     }
 }
@@ -1516,13 +1529,14 @@ pub(crate) mod tests {
     fn an_editor_has_even_lights_over_the_storey_it_is_on() {
         let p = two();
         for n in 0..2 {
-            let all = even(&p, n);
+            let all = even(&p, n, false);
             assert_eq!(all.len(), 4);
             assert!(all.iter().all(|l| l[0].abs() == 200 && l[1].abs() == 200 && l[2] == p.base(n) + 280 + EVEN_CM.2));
         }
         let mut wide = p.clone();
         wide.walls.push(Wall { a: [-3_000, -3_000], b: [3_000, 3_000], thick: 10, left: 0, right: 0 });
-        assert_eq!(even(&wide, 0).len(), 9);
+        assert_eq!(even(&wide, 0, false).len(), 9);
+        assert!(even(&wide, 0, true).iter().all(|l| l[2] == -EVEN_CM.2), "the ceiling is lit from under the floor");
         let mut r = Run::new();
         r.s.show_as(&p, AT, &on(0));
         r.until(State::Ready, |_| {});

@@ -132,7 +132,7 @@ mod tests {
     #[test]
     fn an_opening_that_slides_leaves_a_hole_in_its_wall() {
         let mut d = Plan::default();
-        d.openings[0] = Opening { wall: 0, kind: Hole::Window, style: 0, at: 300, wide: 100, sill: 90, high: 100 };
+        d.openings[0] = Opening { wall: 0, kind: Hole::Window, style: 0, at: 300, wide: 100, sill: 90, high: 100, ..Opening::default() };
         let o = faces(&d, &[], [0.0, -2_000.0, 100.0]);
         // Left, under, over and right of it; the eye is under the top, and in front of neither end.
         assert_eq!(o.fills.len(), 4);

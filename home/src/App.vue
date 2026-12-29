@@ -1,22 +1,34 @@
 <script setup lang="ts">
 import { Check, TriangleAlert } from 'lucide-vue-next'
 import Admins from './modes/Admins.vue'
+import Arena from './modes/Arena.vue'
+import Arenas from './modes/Arenas.vue'
+import Bases from './modes/Bases.vue'
 import Card from './modes/Card.vue'
 import Editor from './modes/Editor.vue'
+import Garage from './modes/Garage.vue'
 import HomeEdit from './modes/HomeEdit.vue'
 import Shells from './modes/Shells.vue'
+import Site from './modes/Site.vue'
+import Stash from './modes/Stash.vue'
 import Ask from './parts/Ask.vue'
-import { card, filming, home, mode, question, told, view } from './store'
+import { arena, card, drawn, filming, garage, home, mode, question, site, stash, told, view } from './store'
 </script>
 
 <template>
   <div v-if="!filming" class="all">
     <Editor v-if="mode === 'editor' && view" :view="view" />
+    <Site v-if="mode === 'site' && site && home" :key="home.id" :view="site" :home="home" />
+    <Arena v-if="mode === 'arena' && drawn && arena" :key="arena.id" :view="drawn" :arena="arena" />
     <Transition name="pop">
       <Shells v-if="mode === 'shells'" />
       <HomeEdit v-else-if="mode === 'home_edit' && home" :key="home.id" :home="home" />
       <Card v-else-if="mode === 'card' && card" :key="card.id" :card="card" />
       <Admins v-else-if="mode === 'admins'" />
+      <Bases v-else-if="mode === 'bases'" />
+      <Arenas v-else-if="mode === 'arenas'" />
+      <Garage v-else-if="mode === 'garage' && garage" :garage="garage" />
+      <Stash v-else-if="mode === 'stash' && stash" :stash="stash" />
     </Transition>
     <Transition name="pop">
       <Ask v-if="question" :question="question" />

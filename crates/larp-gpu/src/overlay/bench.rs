@@ -423,6 +423,8 @@ impl Recorder {
         self.phase = match progress.phase {
             FlightPhase::Waiting => BenchPhase::Waiting,
             FlightPhase::Settling => BenchPhase::Settling,
+            // The lead: flown, not measured yet.
+            FlightPhase::Flying if progress.settling => BenchPhase::Settling,
             FlightPhase::Flying => BenchPhase::Flying,
             FlightPhase::Done => self.phase,
         };
@@ -1113,7 +1115,7 @@ mod tests {
         rec.update_phase(Progress {
             phase: FlightPhase::Flying,
             zone,
-            zones: 10,
+            zones: 7,
             zone_name: Text::from_str(&rec.route.zones[zone].name.clone()),
             seconds_in: 1.0,
             seconds_total: 15.0,
@@ -1285,16 +1287,16 @@ mod tests {
         assert_eq!(compare, 0);
         assert_eq!(run.schema, run::SCHEMA);
         assert_eq!(run.id.len(), 15);
-        assert_eq!(run.route, "leonida-7th");
+        assert_eq!(run.route, "leonida-7th-v2");
         assert_eq!(run.route_hash.len(), 16);
         assert_eq!(run.scenes.len(), 2);
         assert_eq!(run.overall.frames, 1200);
         assert!(run.scenes[0].frames.iter().all(|&ms| (ms - 16.7).abs() < 1e-4));
         assert_eq!(details.len(), 2);
-        assert_eq!(details[1].0, "Centre-ville, jour vers nuit");
+        assert_eq!(details[1].0, "Centre-ville, vitres sous la pluie");
         assert!(details[0].1.iter().all(|d| d.cpu_ms == Some(4.0) && d.gpu_ms.is_some()));
         assert!(run.notes.iter().any(|n| n.starts_with("1 pipelines manquaient")), "{:?}", run.notes);
-        assert!(run.notes.iter().any(|n| n.contains("2 zones sur 10")), "{:?}", run.notes);
+        assert!(run.notes.iter().any(|n| n.contains("2 zones sur 7")), "{:?}", run.notes);
         assert!(run.notes.iter().any(|n| n.contains("aucun tick de script")), "{:?}", run.notes);
         assert!(!run.notes.iter().any(|n| n.contains("génération d'images")));
         assert_eq!(run.env.get("LARP_ONLINE_TOKEN").map(String::as_str), Some("<masqué>"));
@@ -1361,12 +1363,27 @@ mod tests {
         let snap = rec.snapshot();
         assert_eq!(snap.phase, BenchPhase::Flying);
         assert_eq!(snap.scene_name.as_str(), "Autoroute sous la pluie");
-        assert_eq!((snap.scene, snap.scenes), (0, 10));
+        assert_eq!((snap.scene, snap.scenes), (0, 7));
         assert!(snap.fps_real > 50.0 && snap.fps_real < 120.0, "{}", snap.fps_real);
         assert!(snap.fps_shown.is_some_and(|s| (s - 2.0 * snap.fps_real).abs() < 1.0));
         assert_eq!(snap.recent_len, 100);
         assert_eq!(snap.recent_hitch_len, 1);
         assert_eq!(snap.recent_hitches[0], (50, 90.0));
+    }
+
+    #[test]
+    fn the_lead_of_a_zone_is_shown_as_settling_and_not_recorded() {
+        let mut rec = recorder();
+        rec.zone_begins(0, "highway_cars_noon");
+        flying(&mut rec, 0);
+        rec.present(16.7, 1, 4.0, None, Counters::now(0, 0, 0), true, None);
+        rec.present(16.7, 1, 4.0, None, Counters::now(1, 0, 0), true, None);
+        let kept = rec.zone.as_ref().unwrap().details.len();
+        assert!(kept > 0);
+        rec.update_phase(Progress { settling: true, seconds_in: -1.0, ..rec.progress });
+        assert_eq!(rec.phase, BenchPhase::Settling);
+        rec.present(300.0, 1, 4.0, None, Counters::now(2, 0, 0), true, None);
+        assert_eq!(rec.zone.as_ref().unwrap().details.len(), kept);
     }
 
     #[test]

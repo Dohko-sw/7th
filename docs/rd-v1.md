@@ -1116,3 +1116,125 @@ clairs clignotent dans le reflet des vitres, quel que soit le mode RR.
 - Si un grain fin reste dans les vitres, ce sera un autre défaut : les guides
   de RR décrivent la surface derrière la vitre (pistes : pull requests 1139 et
   1176 du projet d'origine).
+
+## 29/12 : carrés clairs dans les vitres, suite (toujours là avec 6a6bf69)
+
+- **Configuration lue.** Couche hébergée, vagues de 32, rendu 1120 x 624,
+  reflets à la moitié : 1 texel de reflet = 3,4 pixels d'écran, 5 texels =
+  17 pixels, la taille des carrés.
+- **Écarté.** Les six traceurs corrigés sont dans la clé du cache avec leurs
+  `own_lanes` : l'ancienne traduction ne peut pas resservir. Traduits comme
+  sur la carte (`LARP_PC_BINDLESS=0 LARP_HOST_MAX_WAVE=32`), le rangement
+  des rayons et la résolution temporelle des vitres ont leurs barrières au
+  bon endroit ; rien d'anormal vu dans le pré-passage. Les lectures de première voie relues dans
+  les traceurs de voxels et dans `CS_ResolveVBuffer` (cascades) portent sur
+  des valeurs uniformes ; `RayMiss`, `ResolveGBuffer_Alpha` et
+  `DeferredFallbacksAlpha` n'ont été que survolés.
+- **Mécanisme.** `CS_TemporalResolve1_Alpha` (`34992f2b65a789a5`) range
+  (0, 0, 0) pour un texel sans rayon, puis traite tout noir exact comme un
+  trou, y compris un rayon tracé revenu noir. Un seul rayon éclairé dans une
+  zone noire donne alors sa couleur entière à toute la fenêtre : un carré
+  uniforme de 5 texels. Sans échantillon, l'historique n'est pas borné : les
+  copies décalées qui s'effacent.
+- **Correctif.** Un rayon tracé et noir compte comme un échantillon (vert
+  relevé à 2^-63, invisible) ; un rayon retiré par le budget reste un trou.
+  C'est un écart voulu avec le code de la console, qui a la même règle.
+- **Pas prouvé.** Que les voisins soient bien des rayons tracés et noirs dans
+  la scène du balcon. `tools/rd/glass_fill.py <moteur> show <copie>` écrit
+  une copie qui les peint en vert ; `title` remet le code de la console. Du
+  vert à la place des carrés confirme la cause, des carrés sans vert
+  l'écartent.
+- **Vérifié.** Programme du jeu validé et pipeline créé sur la RTX 5070 Ti en
+  vagues de 32 (DXIL 33 516 puis 33 556 octets) ; validé en vagues de 64
+  (33 416 puis 33 452), sans pipeline possible sur cette carte. Rendu en jeu
+  et coût non mesurés ; aucune lecture ni écriture de texture en plus.
+- **Cache.** Un seul programme retraduit. Pas de levier `LARP_*` : le lire
+  changerait `by_hash.rs`, donc la clé de tous les programmes.
+
+## 29/12 : reprise des performances, deux moteurs à essayer
+
+Demande de l'utilisateur : reprendre la R&D avec les benchmarks reçus, au
+moins 3 % de mieux, plus de fluidité, et deux moteurs à essayer. Base e699002.
+
+- **Lecture des sept runs reçus (trois PC).** Le processeur limite partout :
+  25,0 fps (i9-11900K, RTX 4070 SUPER), 31,3 à 36,3 (i9-10900K, RTX 5070 Ti),
+  42,5 (Ryzen 7 8700F, RTX 5070, 1440p).
+- **Perte 1 : les essais du mode automatique.** Dans les journaux, nos 4
+  threads gagnent les 20 essais exploitables sur 20 (médiane 0,899), les 8
+  battent les 4 dans 10 sur 13 (médiane 0,953). Pourtant 34 à 45 % du temps
+  de jeu partait en essais, et un essai sans résultat remettait les threads
+  du titre. Un essai attend maintenant le monde, s'arrête dès qu'il est net,
+  ne change rien s'il ne trouve rien, se souvient des paires passées et
+  s'espace jusqu'à 240 s.
+- **Perte 2 : le lissage.** Il retenait un tiers des images. Rejoué sur neuf
+  scènes enregistrées (4 threads, sans lissage 24,97 ms, 133 sauts de plus de
+  8 ms pour 1000 images) : ancienne règle 1,05 ms par image et 24 sauts,
+  nouvelle 0,36 ms au plus et 43 sauts. C'est un rejeu, pas une mesure en jeu.
+- **Perte 3 : des vues relâchées alors qu'elles servent** (usage noté toutes
+  les 8 images, relâchées après 4). Notées toutes les 3 images. Pull request
+  877 du projet d'origine. Et les mêmes tampons d'entrée posés de nouveau
+  gardent leur enregistrement (pull request 815).
+- **Écarté.** Le compactage du ray tracing va avec les images longues, mais
+  pour environ 1 ms sur 8 % des images. L'attente de Reflex ne coûte rien ici.
+- **Moteur A :** tout ce qui précède. **Moteur B :** le même sans lissage et
+  avec le profil `dist` (LTO complète, une seule unité de code).
+- **Tests.** 38 échecs et 4 arrêts brutaux (`texevents`), exactement les mêmes
+  sur e699002 sans ces changements.
+- **Pas mesuré.** Aucun gain en jeu n'est établi avant les essais.
+- La ligne `even frames: this minute` du journal dit aussi combien de temps
+  les soumissions attendent nos threads (`submit_wait_ms_per_frame`).
+
+## 29/12, 12 h : benchmark refait, et la vraie cause des écarts
+
+Nouveau parcours `leonida-7th-v2` : sept scènes de 10 s mesurées, vitesses de jeu, rien ne change en pleine scène, 2 s d'élan non mesurées par scène, 2 s d'attente de textures au plus (10 s avant, toujours épuisées). Un passage dure environ 3 min, chargement compris. Les anciens passages ne se comparent pas (`route_hash` différent).
+
+Première série annulée : la génération d'images 2x était active. L'utilisateur la veut coupée pendant les essais ; le script met `fg_multiplier` à `off` puis remet la valeur d'origine.
+
+Série de six (O = moteur installé c98230f avec le nouveau parcours, A = engine-rd, B = A sans lissage, profil `dist`) :
+
+| Passage | i/s | 1 % bas | écart d'une image à l'autre |
+|---|---|---|---|
+| 1 O | 34,2 | 22,7 | 2,91 ms |
+| 2 A | 35,8 | 22,5 | 4,54 ms |
+| 3 B | 38,5 | 23,2 | 7,60 ms |
+| 4 B | 32,6 | 22,0 | 2,55 ms |
+| 5 A | 37,7 | 24,5 | 4,65 ms |
+| 6 O | 37,1 | 23,4 | 3,45 ms |
+
+Aucun gain prouvé pour A ni B : O varie de 7,8 % entre ses deux passages. La cause est le choix du mode automatique des listes différées. Temps d'image par scène, tous passages réunis :
+
+| Scène | nos threads | threads du jeu |
+|---|---|---|
+| Autoroute | 25,3 ms | 30,6 ms |
+| Centre-ville, vitres | 28,8 ms | 31,9 ms |
+| Plage | 25,1 ms | 29,1 ms |
+| Balcon | 27,1 ms | 30,8 ms |
+| Port | 25,2 ms | 29,5 ms |
+| Club | 27,6 ms | 32,0 ms |
+| Miroirs | 26,2 ms | 35,6 ms |
+
+Le premier essai du mode automatique tombe pendant que le monde se charge encore, conclut mal, et garde les threads du jeu une à deux minutes (le passage 4 en entier). À mode égal, A n'est pas plus rapide que O, et son lissage à 6 ms est moins régulier.
+
+Moteur C (commit 2b94b1d) : là où il y a la place pour huit threads, on part avec les nôtres, et une perte nette rend la main au jeu dès le premier essai ; lissage d'origine remis. Pas encore mesuré en jeu.
+
+Reste ouvert : dans les miroirs, avec nos threads, une image longue (33 à 37 ms) alterne avec une courte (16 à 22 ms).
+
+## 29/12, 19 h 30 : moteur C mesuré contre la base, moteur D compilé
+
+Huit passages de `leonida-7th-v2`, génération d'images coupée, ordre O C C O O C C O. O est c98230f avec le nouveau benchmark, C est 2b94b1d (nos threads traduisent dès le départ, sans l'essai de début de partie).
+
+| | O (4 passages) | C (4 passages) |
+|---|---|---|
+| images par seconde | 36,3 (34,9 à 37,6) | 38,6 (38,1 à 39,0) |
+| 1 % des images les plus lentes | 23,4 i/s | 25,5 i/s |
+| images de plus de 50 ms, en tout | 10 | 3 |
+| écart moyen d'une image à la suivante | 3,41 ms | 3,50 ms |
+| mémoire vidéo | 7328 Mo | 7360 Mo |
+
+Temps d'image sur les sept scènes : 6,5 % de moins, les quatre passages de C au-dessus des quatre de O. La régularité d'une image à la suivante ne change pas. Dans la scène des miroirs, un passage de O à 38,9 ms grossit le gain.
+
+Moteur D (a9d1e1d) : C, plus le moteur en ligne 61cd1d4, plus trois propositions de larp-more-better (809, 811, 1348), plus `LARP_DEFER_SPILL` (coupé par défaut). Compilé et testé (seuls des tests déjà rouges ou instables sous charge échouent), **pas mesuré** : la fenêtre du jeu a été fermée pendant le chargement du premier passage. Options à essayer, un passage chacune : 8 threads, `LARP_DEFER_SPILL=2`, `LARP_SENDPREP=1`, un groupe verrous, un groupe attentes.
+
+### 19 h 37 : moteur D, un passage
+
+38,7 i/s, 6,7 % de temps d'image en moins que la base (moyenne de quatre passages), 25,5 i/s pour le 1 % le plus lent, une image de plus de 50 ms, 7351 Mo de mémoire vidéo, aucune erreur au journal du jeu. Même niveau que C : les trois propositions de larp-more-better n'apportent rien de visible. Un seul passage, à la demande de l'utilisateur. Les options n'ont pas été essayées.

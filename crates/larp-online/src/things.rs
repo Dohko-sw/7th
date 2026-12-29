@@ -13,7 +13,8 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use seventh_proto::things::{Report, Stack, Things, weapon, weapons};
+use seventh_proto::names;
+use seventh_proto::things::{MOST_ROUNDS, Report, Stack, Things, weapon, weapons};
 
 use crate::bag::Bag;
 use crate::natives::{Entity, Game, UNARMED};
@@ -59,6 +60,20 @@ pub struct Keeper {
     foreign: BTreeMap<u32, i64>,
     /// Dead, or the screen black, since the last pass: something may have been taken away.
     cut: bool,
+    /// Laid in a chest and still on the body: taken off it until it is gone.
+    laid: BTreeSet<u32>,
+    /// The rounds left without their weapon by that: nobody's.
+    spent: BTreeSet<u32>,
+    /// Things laid in a chest and still in the inventory: how many are to stay there, and the
+    /// passes since.
+    lowered: BTreeMap<u32, (i64, u8)>,
+    /// Weapons out of a chest whose rounds are still to be added to those of the same kind.
+    came: BTreeMap<u32, u16>,
+    /// What is owned is counted otherwise than the server does: said, though nothing changed.
+    tell: bool,
+    /// The server's list was taken over what this very body had: what of it was not the
+    /// character's then.
+    again: Option<BTreeMap<u32, i64>>,
     back: u8,
     held: Option<u32>,
 }
@@ -69,13 +84,167 @@ impl Keeper {
         self.ped = None;
     }
 
+    /// Whether all of it is on the body, and what is said of it true.
+    pub fn is_settled(&self, id: i64) -> bool {
+        self.id == id && self.stage == Stage::Theirs
+    }
+
+    /// From the server's list alone, with the body as it is: what the body has more goes.
+    pub fn restart(&mut self) {
+        *self = Keeper { again: Some(std::mem::take(&mut self.foreign)), ..Keeper::default() };
+    }
+
+    /// What the character owns, as far as it is known here.
+    pub fn owned(&self, id: i64) -> Option<&Things> {
+        Some(&self.kept).filter(|_| self.id == id)
+    }
+
+    /// Whether another of the character's weapons takes the same rounds.
+    pub fn shares_rounds(&self, g: &mut impl Game, ped: Entity, w: u32) -> bool {
+        let kind = g.ammo_kind(ped, w);
+        kind.is_some() && self.kept.weapons.keys().any(|&o| o != w && g.ammo_kind(ped, o) == kind)
+    }
+
+    /// The server put it in a chest: it is no longer theirs.
+    pub fn lay(&mut self, g: &mut impl Game, ped: Entity, w: u32) {
+        if !self.shares_rounds(g, ped, w)
+            && let Some(kind) = g.ammo_kind(ped, w)
+        {
+            g.raise_rounds(ped, w, 0);
+            self.spent.insert(kind);
+        }
+        self.forget(w);
+        self.laid.insert(w);
+        g.take_weapon(ped, w);
+        tracing::info!("online: things: {} is in the chest", weapon(w).unwrap_or("?"));
+    }
+
+    /// How many more of an item can be told of: the rounds of a weapon one has are its own.
+    pub fn takes(&self, g: &mut impl Game, ped: Entity, item: u32) -> Option<u32> {
+        let has = self.fed(g, ped, item).iter().filter_map(|w| self.kept.weapons[w]).max()?;
+        Some((MOST_ROUNDS - has.min(MOST_ROUNDS)) as u32)
+    }
+
+    /// The character's weapons that take these rounds.
+    fn fed(&self, g: &mut impl Game, ped: Entity, item: u32) -> Vec<u32> {
+        self.kept.weapons.iter().filter(|(w, n)| n.is_some() && g.ammo_kind(ped, **w) == Some(item)).map(|(w, _)| *w).collect()
+    }
+
+    /// The server put some of an item in a chest: so many are left to the character.
+    pub fn lay_stack(&mut self, g: &mut impl Game, item: u32, left: u32) {
+        let Some(s) = self.kept.stacks.get_mut(&item) else { return };
+        let mut laid = s.n.saturating_sub(left);
+        s.n = left;
+        let slot = s.slot;
+        if left == 0 {
+            self.kept.stacks.remove(&item);
+        }
+        // Those the game never gave back first, then those in the inventory: by how much, for one
+        // may have been used since it was asked.
+        let short = self.short.remove(&item).unwrap_or(0);
+        if short > laid {
+            self.short.insert(item, short - laid);
+        }
+        laid = laid.saturating_sub(short);
+        let has = self.lowered.get(&item).map(|l| l.0).or_else(|| g.belongings().map(|b| count(&b, item)));
+        let stay = has.map_or(left as i64, |n| (n - laid as i64).max(0));
+        self.lowered.insert(item, (stay, 0));
+        if laid > 0 {
+            g.set_stack(item, slot, stay as u32);
+        }
+        tracing::info!("online: things: {laid} of {} are in the chest, {left} stay owned", called(item));
+    }
+
+    /// The server gave some of an item to the character: so many in all.
+    pub fn take_stack(&mut self, g: &mut impl Game, ped: Entity, item: u32, s: Stack) {
+        let had = self.kept.stacks.get(&item).map_or(0, |k| k.n as i64);
+        let more = s.n as i64 - had;
+        let fed = self.fed(g, ped, item);
+        if fed.is_empty() {
+            // Used since it was asked: that is not given back.
+            let owed = self.short.get(&item).copied().unwrap_or(0) as i64 - self.foreign.get(&item).copied().unwrap_or(0);
+            let has = g.belongings().map(|b| count(&b, item)).filter(|n| *n > 0 && !self.lowered.contains_key(&item));
+            let used = has.map_or(0, |n| (had - (n + owed).max(0)).max(0));
+            self.kept.stacks.insert(item, Stack { n: s.n - used as u32, ..s });
+            self.tell |= used > 0;
+        } else {
+            // Rounds are counted with their weapons.
+            self.kept.stacks.remove(&item);
+            for w in &fed {
+                if let Some(Some(n)) = self.kept.weapons.get_mut(w) {
+                    *n = (*n as u32).saturating_add(s.n).min(MOST_ROUNDS as u32) as u16;
+                }
+                self.tries.remove(&!w);
+            }
+            self.tell = true;
+        }
+        if let Some((stay, _)) = self.lowered.remove(&item) {
+            let has = g.belongings().map_or(0, |b| count(&b, item));
+            if has > stay + more {
+                self.lowered.insert(item, (stay + more, 0));
+            }
+        }
+        self.spent.remove(&item);
+        self.tries.remove(&item);
+        self.gone.remove(&item);
+        if self.stage == Stage::Theirs {
+            self.stage = Stage::Giving;
+        }
+        tracing::info!("online: things: {more} of {} come out of the chest", called(item));
+    }
+
+    /// The server gave it to the character, with so many rounds in all.
+    pub fn take(&mut self, w: u32, rounds: Option<u16>) {
+        let had = self.kept.weapons.get(&w).copied().flatten().unwrap_or(0);
+        if let Some(n) = rounds {
+            self.came.insert(w, n.saturating_sub(had));
+        }
+        self.forget(w);
+        self.laid.remove(&w);
+        self.kept.weapons.insert(w, rounds);
+        if self.stage == Stage::Theirs {
+            self.stage = Stage::Giving;
+        }
+        tracing::info!("online: things: {} comes out of the chest", weapon(w).unwrap_or("?"));
+    }
+
+    fn forget(&mut self, w: u32) {
+        self.kept.weapons.remove(&w);
+        self.short.remove(&w);
+        self.seen.remove(&w);
+        self.gone.remove(&w);
+        self.tries.remove(&w);
+        self.tries.remove(&!w);
+    }
+
+    /// The rounds of a weapon out of a chest go with those of the others that take the same.
+    fn pool(&mut self, g: &mut impl Game, ped: Entity) {
+        let there: Vec<(u32, u16)> = self.came.iter().filter(|(w, _)| g.has_weapon(ped, **w)).map(|(w, n)| (*w, *n)).collect();
+        for (w, more) in there {
+            self.came.remove(&w);
+            let Some(kind) = g.ammo_kind(ped, w) else { continue };
+            let fed = self.fed(g, ped, kind);
+            let loose = self.kept.stacks.remove(&kind).map_or(0, |s| s.n);
+            if fed.len() < 2 && loose == 0 {
+                continue;
+            }
+            let of = |o: &u32| self.kept.weapons[o].unwrap_or(0).saturating_sub(if *o == w { more } else { 0 }) as u32;
+            let all = fed.iter().map(of).max().unwrap_or(0).saturating_add(loose).saturating_add(more as u32);
+            for o in fed {
+                self.kept.weapons.insert(o, Some(all.min(MOST_ROUNDS as u32) as u16));
+            }
+            self.tell = true;
+        }
+    }
+
     /// `has`: what the character owned as it came in. What it owns now, once that changed.
     pub fn step(&mut self, g: &mut impl Game, now: u64, id: i64, ped: Entity, has: &Things, bag: Option<&Bag>) -> Option<Things> {
         if self.id != id {
-            *self = Keeper { id, kept: has.fair(), ..Keeper::default() };
+            *self = Keeper { id, kept: has.fair(), again: self.again.take(), ..Keeper::default() };
         }
         if self.ped != Some(ped) {
-            *self = Keeper { id, ped: Some(ped), kept: std::mem::take(&mut self.kept), next: now + NEW_MS, ..Keeper::default() };
+            let (kept, came) = (std::mem::take(&mut self.kept), std::mem::take(&mut self.came));
+            *self = Keeper { id, ped: Some(ped), kept, came, next: now + NEW_MS, again: self.again.take(), tell: self.tell, ..Keeper::default() };
             return None;
         }
         if g.is_dead(ped) || g.screen_faded_out() {
@@ -106,7 +275,7 @@ impl Keeper {
             self.given(g, ped, bag);
         }
         let owns = self.look(g, now, ped, bag)?;
-        if owns == self.kept {
+        if !std::mem::take(&mut self.tell) && owns == self.kept {
             return None;
         }
         self.say(&owns);
@@ -123,9 +292,23 @@ impl Keeper {
             tracing::info!("online: things: the body came with {}, not the character's: taken away", weapon(w).unwrap_or("?"));
             g.take_weapon(ped, w);
         }
-        for &(item, _, n) in bag.iter().flat_map(|b| &b.stacks) {
-            if !self.kept.stacks.contains_key(&item) {
-                *self.foreign.entry(item).or_default() += n;
+        if let Some(before) = self.again.take() {
+            let rounds: BTreeSet<u32> = self.kept.weapons.keys().filter_map(|w| g.ammo_kind(ped, *w)).collect();
+            let there: BTreeSet<u32> = bag.iter().flat_map(|b| &b.stacks).map(|s| s.0).filter(|i| !rounds.contains(i)).collect();
+            for item in there {
+                let has = bag.map_or(0, |b| count(b, item));
+                let foreign = before.get(&item).map_or(0, |n| *n.min(&has));
+                self.foreign.insert(item, foreign);
+                let stay = self.kept.stacks.get(&item).map_or(0, |s| s.n as i64) + foreign;
+                if has > stay {
+                    self.lowered.insert(item, (stay, 0));
+                }
+            }
+        } else {
+            for &(item, _, n) in bag.iter().flat_map(|b| &b.stacks) {
+                if !self.kept.stacks.contains_key(&item) {
+                    *self.foreign.entry(item).or_default() += n;
+                }
             }
         }
         tracing::info!(
@@ -141,6 +324,7 @@ impl Keeper {
 
     /// Asks the game for what is missing; false: nothing more to ask.
     fn give(&mut self, g: &mut impl Game, ped: Entity, bag: Option<&Bag>) -> bool {
+        self.pool(g, ped);
         let asked = Cell::new(0);
         let tries = &mut self.tries;
         let mut may = |key: u32| {
@@ -170,8 +354,9 @@ impl Keeper {
         }
         if let Some(bag) = bag.filter(|_| asked.get() == 0) {
             for (&item, s) in &self.kept.stacks {
-                if count(bag, item) < s.n as i64 && may(item) {
-                    g.set_stack(item, s.slot, s.n);
+                let want = s.n as i64 + self.foreign.get(&item).copied().unwrap_or(0);
+                if count(bag, item) < want && may(item) {
+                    g.set_stack(item, s.slot, want.min(u32::MAX as i64) as u32);
                 }
             }
         }
@@ -197,7 +382,7 @@ impl Keeper {
         }
         let mut others = 0;
         for (&item, s) in bag.iter().flat_map(|_| &self.kept.stacks) {
-            let has = bag.map_or(0, |b| count(b, item));
+            let has = bag.map_or(0, |b| count(b, item) - self.foreign.get(&item).copied().unwrap_or(0)).max(0);
             others += (has > 0) as usize;
             if has < s.n as i64 {
                 self.short.insert(item, (s.n as i64 - has) as u32);
@@ -226,6 +411,13 @@ impl Keeper {
         for w in weapons() {
             let kept = self.kept.weapons.get(&w);
             let on = g.has_weapon(ped, w);
+            if self.laid.contains(&w) {
+                if on {
+                    g.take_weapon(ped, w);
+                    continue;
+                }
+                self.laid.remove(&w);
+            }
             // One laid away somewhere is still theirs, but only one they had is.
             if on || (kept.is_some() && bag.is_some_and(|b| b.guns.contains(&w))) {
                 let rounds = g.rounds(ped, w).filter(|_| on).map(|(has, _)| (has.max(0) as u32 + self.short.get(&w).copied().unwrap_or(0)).min(9_999) as u16);
@@ -254,15 +446,20 @@ impl Keeper {
             owns.stacks = self.kept.stacks.clone();
             return Some(owns.fair());
         };
+        self.lower(g, bag);
         let mut stacks: BTreeMap<u32, Stack> = BTreeMap::new();
         for &(item, slot, n) in &bag.stacks {
             // The rounds of their weapons go with the weapons.
-            if !ammo.contains(&item) {
+            if !ammo.contains(&item) && !self.spent.contains(&item) {
                 let s = stacks.entry(item).or_insert(Stack { slot, n: 0 });
                 s.n = s.n.saturating_add(n.clamp(0, u32::MAX as i64) as u32);
             }
         }
+        self.spent.retain(|item| !ammo.contains(item) && bag.stacks.iter().any(|s| s.0 == *item));
         for (item, s) in &mut stacks {
+            if let Some((stay, _)) = self.lowered.get(item) {
+                s.n = s.n.min(*stay as u32);
+            }
             s.n = s.n.saturating_sub(self.foreign.get(item).copied().unwrap_or(0).clamp(0, u32::MAX as i64) as u32);
             s.n = s.n.saturating_add(self.short.get(item).copied().unwrap_or(0));
             self.seen.insert(*item);
@@ -277,6 +474,27 @@ impl Keeper {
         Some(owns.fair())
     }
 
+    /// What was laid in a chest and is still in the inventory is taken out of it, some tries long.
+    /// Then it is only there: not the character's.
+    fn lower(&mut self, g: &mut impl Game, bag: &Bag) {
+        for (item, (stay, passes)) in std::mem::take(&mut self.lowered) {
+            let has = count(bag, item);
+            if has <= stay {
+                continue;
+            }
+            if passes >= 2 * TRIES {
+                tracing::warn!("online: things: the game keeps {} of {} that are in the chest: not counted", has - stay, called(item));
+                *self.foreign.entry(item).or_default() += has - stay;
+                continue;
+            }
+            if passes % 2 == 1 {
+                let slot = bag.stacks.iter().find(|s| s.0 == item).map_or(0, |s| s.1);
+                g.set_stack(item, slot, stay as u32);
+            }
+            self.lowered.insert(item, (stay, passes + 1));
+        }
+    }
+
     fn say(&self, owns: &Things) {
         for (&w, rounds) in &owns.weapons {
             if !self.kept.weapons.contains_key(&w) {
@@ -289,13 +507,17 @@ impl Keeper {
         }
         for (item, s) in &owns.stacks {
             if self.kept.stacks.get(item).is_none_or(|k| k.n != s.n) {
-                tracing::info!("online: things: {} of {item:08x} (slot {:08x})", s.n, s.slot);
+                tracing::info!("online: things: {} of {} ({item:08x}, slot {:08x})", s.n, called(*item), s.slot);
             }
         }
         for item in self.kept.stacks.keys().filter(|i| !owns.stacks.contains_key(i)) {
-            tracing::info!("online: things: no more {item:08x}");
+            tracing::info!("online: things: no more {} ({item:08x})", called(*item));
         }
     }
+}
+
+fn called(item: u32) -> String {
+    names::item(item).map_or_else(|| format!("{item:08x}"), |n| n.name.to_string())
 }
 
 fn count(bag: &Bag, item: u32) -> i64 {
@@ -328,6 +550,11 @@ struct Pending {
 impl Sender {
     pub fn keep(&mut self, id: i64, things: Things) {
         self.pending.insert(id, Pending { things, refused: 0 });
+    }
+
+    /// The server knows better.
+    pub fn forget(&mut self, id: i64) {
+        self.pending.remove(&id);
     }
 
     /// What the character owns, if the server does not know it yet.
@@ -436,6 +663,133 @@ mod tests {
         assert_eq!(r.g.weapons, [(PISTOL, 48), (BAT, 0)].into());
         assert_eq!(r.g.bag.as_ref().unwrap().stacks, [(KIT, 7, 2)]);
         assert!(r.said.is_empty(), "{:?}", r.said);
+    }
+
+    #[test]
+    fn a_weapon_laid_in_a_chest_leaves_the_body_and_one_taken_comes_to_it() {
+        let mut r = Run::new(owns(&[(PISTOL, Some(48)), (BAT, None)], &[]));
+        r.pass(8_000);
+        assert!(r.k.is_settled(4));
+        r.k.lay(&mut r.g, r.ped, PISTOL);
+        r.has.weapons.remove(&PISTOL);
+        r.pass(8_000);
+        assert_eq!(r.g.weapons, [(BAT, 0)].into());
+        assert!(r.said.iter().all(|t| !t.weapons.contains_key(&PISTOL)), "{:?}", r.said);
+        r.k.take(PISTOL, Some(20));
+        assert!(!r.k.is_settled(4), "nothing is laid in while it comes");
+        r.pass(8_000);
+        assert_eq!(r.g.weapons, [(PISTOL, 20), (BAT, 0)].into());
+        assert!(r.k.is_settled(4));
+        // A new body has what is owned now, and not what was laid in.
+        r.k.lay(&mut r.g, r.ped, BAT);
+        r.has.weapons.remove(&BAT);
+        r.new_body();
+        r.pass(8_000);
+        assert_eq!(r.g.weapons, [(PISTOL, 20)].into());
+        // Bought again, it is theirs again.
+        r.g.weapons.insert(BAT, 0);
+        r.pass(1_000);
+        assert!(r.said.last().unwrap().weapons.contains_key(&BAT));
+    }
+
+    fn has(r: &Run, item: u32) -> i64 {
+        count(r.g.bag.as_ref().unwrap(), item)
+    }
+
+    #[test]
+    fn some_of_an_item_goes_in_a_storage_and_comes_back() {
+        let mut r = Run::new(owns(&[], &[(KIT, 5)]));
+        r.pass(8_000);
+        r.k.lay_stack(&mut r.g, KIT, 3);
+        assert_eq!((has(&r, KIT), r.k.owned(4)), (3, Some(&owns(&[], &[(KIT, 3)]))));
+        r.pass(8_000);
+        assert_eq!((has(&r, KIT), r.said.len()), (3, 0), "the server has it already");
+        r.k.lay_stack(&mut r.g, KIT, 0);
+        r.pass(8_000);
+        assert!(r.g.bag.as_ref().unwrap().stacks.is_empty() && r.k.owned(4).unwrap().is_empty());
+        r.k.take_stack(&mut r.g, r.ped, KIT, Stack { slot: 7, n: 4 });
+        assert!(!r.k.is_settled(4), "nothing is laid in while it comes");
+        r.pass(8_000);
+        assert!(has(&r, KIT) == 4 && r.k.is_settled(4) && r.said.is_empty(), "{:?}", r.said);
+        // A new body has what is owned now.
+        r.k.lay_stack(&mut r.g, KIT, 1);
+        r.new_body();
+        r.pass(8_000);
+        assert_eq!((has(&r, KIT), r.said.len()), (1, 0));
+    }
+
+    #[test]
+    fn what_is_used_while_the_server_answers_is_used_once() {
+        for (now, after) in [(3, 2), (7, 6)] {
+            let mut r = Run::new(owns(&[], &[(KIT, 5)]));
+            r.pass(8_000);
+            r.g.bag.as_mut().unwrap().stacks[0].2 = 4;
+            if now < 5 {
+                r.k.lay_stack(&mut r.g, KIT, now);
+            } else {
+                r.k.take_stack(&mut r.g, r.ped, KIT, Stack { slot: 7, n: now });
+            }
+            r.pass(8_000);
+            assert_eq!((has(&r, KIT), r.said.last()), (after as i64, Some(&owns(&[], &[(KIT, after)]))));
+        }
+    }
+
+    #[test]
+    fn what_the_game_does_not_let_go_is_not_counted_twice() {
+        let mut r = Run::new(owns(&[], &[(KIT, 5)]));
+        r.pass(8_000);
+        r.g.nothing_comes = true;
+        r.k.lay_stack(&mut r.g, KIT, 2);
+        r.pass(30_000);
+        assert_eq!((has(&r, KIT), r.said.len(), r.k.owned(4)), (5, 0, Some(&owns(&[], &[(KIT, 2)]))));
+        // One more of it is one more.
+        r.g.bag.as_mut().unwrap().stacks[0].2 = 6;
+        r.pass(1_000);
+        assert_eq!(r.said.last(), Some(&owns(&[], &[(KIT, 3)])));
+        // Let go in the end.
+        r.g.nothing_comes = false;
+        r.k.lay_stack(&mut r.g, KIT, 0);
+        r.pass(8_000);
+        assert!(r.k.owned(4).unwrap().is_empty(), "{:?}", r.k.owned(4));
+    }
+
+    #[test]
+    fn rounds_out_of_a_storage_go_with_the_weapon_that_takes_them() {
+        let mut r = Run::new(owns(&[(PISTOL, Some(30))], &[]));
+        r.g.ammo.insert(PISTOL, AMMO);
+        r.pass(8_000);
+        assert_eq!(r.k.takes(&mut r.g, r.ped, AMMO), Some(MOST_ROUNDS as u32 - 30));
+        assert_eq!(r.k.takes(&mut r.g, r.ped, KIT), None);
+        r.k.take_stack(&mut r.g, r.ped, AMMO, Stack { slot: 7, n: 12 });
+        r.pass(8_000);
+        assert_eq!(r.g.weapons, [(PISTOL, 42)].into());
+        assert_eq!(r.said.last(), Some(&owns(&[(PISTOL, Some(42))], &[])), "the server had them apart");
+    }
+
+    #[test]
+    fn a_weapon_out_of_a_storage_adds_its_rounds_to_those_of_its_kind() {
+        let mut r = Run::new(owns(&[(PISTOL, Some(30))], &[]));
+        r.g.ammo.extend([(PISTOL, AMMO), (RIFLE, AMMO)]);
+        r.pass(8_000);
+        r.k.take(RIFLE, Some(20));
+        r.pass(8_000);
+        assert_eq!(r.g.weapons, [(PISTOL, 50), (RIFLE, 50)].into());
+        assert_eq!(r.said.last(), Some(&owns(&[(PISTOL, Some(50)), (RIFLE, Some(50))], &[])));
+    }
+
+    #[test]
+    fn after_a_cut_the_servers_list_is_the_bodys() {
+        // Laid in: the body still has it. Taken: it does not yet.
+        for (server, body) in [(owns(&[], &[(KIT, 2)]), 5), (owns(&[(BAT, None)], &[(KIT, 9)]), 5), (Things::default(), 5)] {
+            let mut r = Run::new(owns(&[(PISTOL, Some(30))], &[(KIT, body)]));
+            r.pass(8_000);
+            r.k.restart();
+            r.has = server.clone();
+            r.pass(20_000);
+            assert_eq!(r.g.weapons.keys().collect::<Vec<_>>(), server.weapons.keys().collect::<Vec<_>>());
+            assert_eq!(has(&r, KIT), server.stacks.get(&KIT).map_or(0, |s| s.n as i64));
+            assert!(r.said.is_empty(), "{:?}", r.said);
+        }
     }
 
     #[test]

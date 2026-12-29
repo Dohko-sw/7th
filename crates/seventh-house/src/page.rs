@@ -9,14 +9,17 @@
 //!
 //! What waits for an answer: `save` ([`Saved`]), and with `null` for an answer `shell.open`,
 //! `shell.new`, `shell.rename`, `shell.delete`, `shell.place`, `home.photo`, `home.save`,
-//! `home.delete`, `home.visit`, `home.enter`, `home.buy`, `home.ring`, `home.key`, `admin.set`. The lists that change are
-//! pushed again.
+//! `home.delete`, `home.visit`, `home.enter`, `home.buy`, `home.ring`, `home.key`, `stash.put`,
+//! `stash.take`, `admin.set`, `site.new`, `site.open`, `garage.out`, `garage.drop`, `arena.new`,
+//! `arena.open`, `arena.save`, `arena.delete`. The lists that change are pushed again.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::catalogue::{Category, Place};
 use crate::plan::{key, Flight, Hole};
+use crate::edit::{ArenaView, YardDo, YardView};
+use crate::heist::Arena;
 use crate::talk::{Admin, Owner, ShellCard};
 use crate::uses::{LOOKS, USES, Use};
 
@@ -71,9 +74,9 @@ pub enum FromPage {
     Shells {},
     #[serde(rename = "admins")]
     Admins {},
-    /// Draws a new interior.
+    /// Draws a new interior; `ready`: on the ready-made flat ([`crate::ready`]).
     #[serde(rename = "shell.new")]
-    ShellNew {},
+    ShellNew { #[serde(default)] ready: bool },
     /// Draws on this one.
     #[serde(rename = "shell.open")]
     ShellOpen { id: i64 },
@@ -93,7 +96,7 @@ pub enum FromPage {
     /// The home as the form says; `id` 0 is a new one. The client adds the door: where the
     /// administrator stands when `here` (always for a new one), else the one it has.
     #[serde(rename = "home.save")]
-    HomeSave { id: i64, shell: i64, name: String, about: String, price: i64, here: bool },
+    HomeSave { id: i64, shell: i64, name: String, about: String, price: i64, here: bool, #[serde(default)] base: bool, #[serde(default)] tier: Option<u8> },
     #[serde(rename = "home.delete")]
     HomeDelete { id: i64 },
     /// From a home's card, by an administrator: shows `home_edit`.
@@ -111,6 +114,58 @@ pub enum FromPage {
     /// A double of the keys given to a character, or taken back.
     #[serde(rename = "home.key")]
     HomeKey { id: i64, who: String, give: bool },
+    /// The door locked, or left open to everyone.
+    #[serde(rename = "home.lock")]
+    HomeLock { id: i64, on: bool },
+
+    /// To the list of the bases.
+    #[serde(rename = "bases")]
+    Bases {},
+    /// Draws a new base around where the administrator stands, or one there is.
+    #[serde(rename = "site.new")]
+    SiteNew { #[serde(default)] shell: Option<i64> },
+    #[serde(rename = "site.open")]
+    SiteOpen { id: i64 },
+    /// For what is drawn outside: [`crate::edit::Yard::command`]. `home.save` keeps it, `home.photo`
+    /// takes the picture as the camera is.
+    #[serde(rename = "site.do")]
+    SiteDo(YardDo),
+    #[serde(rename = "site.leave")]
+    SiteLeave {},
+
+    /// To the list of the maps of the activities.
+    #[serde(rename = "arenas")]
+    Arenas {},
+    /// Draws a new map around where the administrator stands, or one there is: with `site.do` and
+    /// `site.leave`, as the outside of a base.
+    #[serde(rename = "arena.new")]
+    ArenaNew {},
+    #[serde(rename = "arena.open")]
+    ArenaOpen { id: i64 },
+    /// Keeps the map being drawn; `lasts` in seconds. The list is shown again.
+    #[serde(rename = "arena.save")]
+    ArenaSave { name: String, money: i64, lasts: u32 },
+    #[serde(rename = "arena.delete")]
+    ArenaDelete { id: i64 },
+
+    /// A vehicle of the garage shown, by its number there.
+    #[serde(rename = "garage.out")]
+    GarageOut { id: i64 },
+    #[serde(rename = "garage.drop")]
+    GarageDrop { id: i64 },
+    /// Lays something in the storage: a weapon by its hash, or a number of an item
+    /// ([`crate::talk::StashPut`]).
+    #[serde(rename = "stash.put")]
+    StashPut {
+        #[serde(flatten)]
+        what: Value,
+    },
+    /// Takes something from it ([`crate::talk::StashTake`]).
+    #[serde(rename = "stash.take")]
+    StashTake {
+        #[serde(flatten)]
+        what: Value,
+    },
 
     /// A login, or the name of a character in the world.
     #[serde(rename = "admin.set")]
@@ -142,6 +197,48 @@ pub enum Mode {
     HomeEdit,
     Card,
     Admins,
+    Bases,
+    /// The outside of a base, drawn over the world: the pointer is the editor's as for [`Mode::Editor`].
+    Site,
+    Garage,
+    Stash,
+    /// The maps of the activities, and one drawn over the world.
+    Arenas,
+    Arena,
+}
+
+impl Mode {
+    /// The player draws on the picture.
+    pub fn draws(self) -> bool {
+        matches!(self, Mode::Editor | Mode::Site | Mode::Arena)
+    }
+}
+
+/// The storage of the home one is in, and what is on the player.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StashView {
+    /// The home's.
+    pub name: String,
+    /// One may take, not only lay in.
+    pub take: bool,
+    /// All of it is there; else more comes.
+    pub whole: bool,
+    pub me: Vec<Good>,
+    pub there: Vec<Good>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Good {
+    /// Of a stored weapon, else 0.
+    pub id: i64,
+    pub hash: u32,
+    pub weapon: bool,
+    /// `seventh_proto::names::Named::kind`.
+    pub kind: String,
+    pub name: String,
+    pub n: i64,
+    /// For each; none: it takes none, or is no weapon.
+    pub rounds: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -170,6 +267,15 @@ pub enum Push {
     Card { card: Card },
     /// `me`: the login of the one who looks.
     Admins { me: String, admins: Vec<Admin> },
+    Bases { bases: Vec<BaseSays> },
+    Site { view: YardView },
+    Arenas { arenas: Vec<ArenaSays> },
+    /// The map to be drawn, then what is drawn of it each time it changes.
+    Arena { arena: ArenaSays },
+    Drawn { view: ArenaView },
+    Garage { garage: GarageSays },
+    /// What is in the storage and on the player, each time one of them changed.
+    Stash { stash: StashView },
     /// A word that goes by itself.
     Told { text: String, good: bool },
 }
@@ -210,6 +316,11 @@ pub struct HomeForm {
     pub place: String,
     /// Someone lives there: it is not for deleting.
     pub owned: bool,
+    /// For groups to buy.
+    pub base: bool,
+    /// The tier of reputation it takes, from 1, and what each is called.
+    pub tier: u8,
+    pub tiers: Vec<String>,
     /// Those it can have.
     pub shells: Vec<ShellCard>,
 }
@@ -233,6 +344,68 @@ pub struct Card {
     /// For the owner: who has one, and the players close by.
     pub keys: Vec<String>,
     pub near: Vec<String>,
+    /// As [`crate::talk::Home`] has them.
+    pub base: bool,
+    pub group: Option<String>,
+    pub mine: bool,
+    pub unlocked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BaseSays {
+    pub id: i64,
+    pub name: String,
+    pub price: i64,
+    /// Where its door is, in words.
+    pub place: String,
+    /// The group it is the base of.
+    pub group: Option<String>,
+    /// It is somebody's.
+    pub owned: bool,
+    /// For groups to buy; else a home of a player.
+    pub base: bool,
+    pub zone: bool,
+    pub garage: bool,
+    /// How many parking places.
+    pub spots: usize,
+}
+
+/// A map of an activity; `id` 0 is a new one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArenaSays {
+    pub id: i64,
+    pub name: String,
+    pub money: i64,
+    /// In seconds.
+    pub lasts: u32,
+    /// Where it is, in words.
+    pub place: String,
+    pub loot: usize,
+    pub outs: usize,
+}
+
+impl ArenaSays {
+    pub fn new(a: &Arena, place: String) -> ArenaSays {
+        ArenaSays { id: a.id, name: a.name.clone(), money: a.money, lasts: a.lasts, place, loot: a.loot.len(), outs: a.outs.len() }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GarageSays {
+    pub home: i64,
+    pub name: String,
+    pub cars: Vec<CarSays>,
+    pub most: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CarSays {
+    pub id: i64,
+    pub name: String,
+    /// Who put it there.
+    pub by: String,
+    /// In the world now.
+    pub out: bool,
 }
 
 /// What one builds and furnishes with.
@@ -280,6 +453,8 @@ pub struct ObjectSays {
     pub place: Place,
     /// Wide, deep and high, about, in centimetres.
     pub size: [i32; 3],
+    /// What a player can do at it, in one line ([`crate::act::says`]); `None`: nothing.
+    pub good_for: Option<String>,
 }
 
 /// A door, a window or an arch of the catalogue.
@@ -301,6 +476,7 @@ pub struct Finish {
     pub wall: bool,
     pub floor: bool,
     pub ceiling: bool,
+    pub door: bool,
     /// A small picture of it, as a `data:` address.
     pub picture: String,
 }
@@ -309,7 +485,7 @@ pub struct Finish {
 const SWATCH: usize = 80;
 
 impl Finish {
-    /// From the finish the game shows: where it goes (walls 1, floors 2, ceilings 4) and its
+    /// From the finish the game shows: where it goes (walls 1, floors 2, ceilings 4, doors 8) and its
     /// picture, `side` rows from the top, four bytes a pixel.
     pub fn new(name: &str, kinds: u8, side: usize, rgba: &[u8]) -> Finish {
         let bytes = SWATCH * SWATCH * 3;
@@ -329,16 +505,22 @@ impl Finish {
             }
         }
         let picture = format!("data:image/bmp;base64,{}", crate::base64::encode(&bmp));
-        Finish { name: name.into(), wall: kinds & 1 != 0, floor: kinds & 2 != 0, ceiling: kinds & 4 != 0, picture }
+        Finish { name: name.into(), wall: kinds & 1 != 0, floor: kinds & 2 != 0, ceiling: kinds & 4 != 0, door: kinds & 8 != 0, picture }
     }
 }
 
 /// The styles are those `shape` draws.
-const OPENINGS: [(Hole, u8, &str, i32, i32, i32); 12] = [
+const OPENINGS: [(Hole, u8, &str, i32, i32, i32); 18] = [
     (Hole::Door, 0, "Porte simple", 90, 210, 0),
     (Hole::Door, 1, "Porte à panneaux", 90, 210, 0),
     (Hole::Door, 2, "Porte vitrée", 90, 210, 0),
+    (Hole::Door, 4, "Porte moderne", 90, 210, 0),
+    (Hole::Door, 5, "Porte à six panneaux", 90, 210, 0),
+    (Hole::Door, 6, "Porte d'atelier", 90, 215, 0),
+    (Hole::Door, 8, "Porte de ferme", 100, 210, 0),
+    (Hole::Door, 9, "Porte à jour vertical", 90, 210, 0),
     (Hole::Door, 3, "Double porte", 160, 210, 0),
+    (Hole::Door, 7, "Double porte vitrée", 160, 215, 0),
     (Hole::Window, 0, "Fenêtre simple", 120, 120, 90),
     (Hole::Window, 1, "Fenêtre à deux battants", 140, 120, 90),
     (Hole::Window, 2, "Fenêtre à carreaux", 120, 120, 90),
@@ -362,7 +544,7 @@ impl Stock {
         Stock {
             categories: crate::catalogue::CATEGORIES.iter().map(|c| CategorySays { id: c.0, title: c.2.into() }).collect(),
             objects: objects
-                .map(|o| ObjectSays { key: o.key, model: o.model.into(), name: o.name.into(), category: o.category, place: o.place, size: o.size })
+                .map(|o| ObjectSays { key: o.key, model: o.model.into(), name: o.name.into(), category: o.category, place: o.place, size: o.size, good_for: crate::act::says(o.key) })
                 .collect(),
             openings: openings(),
             finishes,
@@ -388,8 +570,30 @@ pub enum Tool {
     /// Cuts a wall in two where it is clicked: each half and the new corner move by themselves.
     Cut,
     Stair { flight: Flight, wide: i32 },
-    Opening { hole: Hole, style: u8, wide: i32, high: i32, sill: i32 },
+    /// Where the home's storage is opened.
+    Stash,
+    /// `leaf`, `frame`: the finishes it comes with; its usual ones without.
+    Opening {
+        hole: Hole,
+        style: u8,
+        wide: i32,
+        high: i32,
+        sill: i32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        leaf: Option<u8>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame: Option<u8>,
+    },
     Paint { on: Face, finish: u8 },
+    /// `void`: a hole in the floor one is on, for it to be a mezzanine; else a ceiling so much higher.
+    Hollow {
+        void: bool,
+        cut: Cut,
+        #[serde(default)]
+        up: i32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        finish: Option<u8>,
+    },
     Item {
         #[serde(with = "key")]
         model: u64,
@@ -399,6 +603,21 @@ pub enum Tool {
     Entry,
     /// The eyedropper.
     Pick,
+}
+
+/// The form of what is cut out, drawn from a corner to the one across it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cut {
+    Square,
+    /// Its corners are cut.
+    Corners,
+    /// Its corners are a little round.
+    Soft,
+    /// As round as it can be.
+    Round,
+    /// It goes around a corner.
+    Bent,
 }
 
 /// What is painted.
@@ -411,6 +630,10 @@ pub enum Face {
     Walls,
     Floor,
     Ceiling,
+    /// A door.
+    Leaf,
+    /// What goes around a door or a window.
+    Frame,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -440,6 +663,8 @@ pub enum Do {
     Grid { step: i32 },
     Walls { walls: Walls },
     Top { on: bool },
+    /// To look at the ceiling, from under it.
+    Under { on: bool },
     /// The editor's own light over the storey; without it, what its lamps alone give.
     Lit { on: bool },
     /// Selects a room of the storey one is on, and looks at it.
@@ -472,6 +697,15 @@ pub enum Set {
     /// Walls, floor and ceiling of the room at once: one of [`LOOKS`].
     Look { look: usize },
     Style { style: u8, wide: i32, high: i32, sill: i32 },
+    /// The finish of a door, and of what goes around it or a window.
+    Leaf { finish: u8 },
+    Frame { finish: u8 },
+    /// How a door between two rooms stands open; `None`: only its frame is there.
+    Swing { to: Option<u8> },
+    /// How round the corner picked is, or all of them.
+    Round { to: i32 },
+    /// How much higher than the ceiling around it, below 0 lower.
+    Rise { to: i32 },
     Wide { to: i32 },
     High { to: i32 },
     Sill { to: i32 },
@@ -490,7 +724,8 @@ pub enum Set {
 pub enum Chosen {
     Wall { long: i32, thick: i32, finish: u8 },
     Room { room: usize, #[serde(flatten)] says: RoomSays },
-    Opening { hole: Hole, style: u8, wide: i32, high: i32, sill: i32 },
+    /// `inner`: between two rooms, where a door can stand open as `swing` says.
+    Opening { hole: Hole, style: u8, wide: i32, high: i32, sill: i32, leaf: u8, frame: u8, inner: bool, swing: Option<u8> },
     Item {
         #[serde(with = "key")]
         model: u64,
@@ -501,6 +736,9 @@ pub enum Chosen {
     Light { colour: [u8; 3], power: u8, reach: i32, lift: i32 },
     Entry { turn: i32 },
     Stair { flight: Flight, wide: i32, finish: u8, turn: i32 },
+    Stash,
+    /// `round`: of the corner picked (`corner`), else the most round one's. `least`, `most`: of `up`.
+    Hollow { void: bool, up: i32, least: i32, most: i32, finish: u8, round: i32, corner: Option<usize>, corners: usize, area: f32 },
 }
 
 /// A closed room. `walls`: their finish when they all have the same. The area in square metres.
@@ -541,6 +779,8 @@ pub struct View {
     pub grid: i32,
     pub walls: Walls,
     pub top: bool,
+    /// The ceiling is looked at.
+    pub under: bool,
     pub lit: bool,
     /// Those of the storey one is on.
     pub rooms: Vec<RoomSays>,
@@ -581,6 +821,9 @@ mod tests {
         );
         assert_eq!(read(r#"{"n":2,"route":"home.buy","data":{"id":7,"card":true}}"#).what, FromPage::HomeBuy { id: 7, card: true });
         assert!(serde_json::from_str::<Said>(r#"{"n":1,"route":"shell.format","data":{}}"#).is_err());
+        let put = FromPage::StashPut { what: serde_json::json!({ "item": 7, "n": 2 }) };
+        assert_eq!(read(r#"{"n":2,"route":"stash.put","data":{"item":7,"n":2}}"#).what, put);
+        assert_eq!(serde_json::to_value(put).unwrap()["data"], serde_json::json!({ "item": 7, "n": 2 }));
     }
 
     #[test]
@@ -589,6 +832,7 @@ mod tests {
         let v = serde_json::to_value(&push).unwrap();
         assert_eq!((v["push"].as_str(), v["categories"].as_array().unwrap().len()), (Some("stock"), 14));
         assert_eq!(v["objects"][0]["key"].as_str().unwrap().len(), 16);
+        assert_eq!(v["objects"][0]["good_for"], "On peut s'y asseoir : 3 places");
         assert_eq!(serde_json::from_value::<Push>(v).unwrap(), push);
         let v = serde_json::to_value(Push::Mode { mode: Mode::HomeEdit }).unwrap();
         assert_eq!(v, serde_json::json!({ "push": "mode", "mode": "home_edit" }));
@@ -601,11 +845,25 @@ mod tests {
         // The left half red, the right one blue.
         let rgba: Vec<u8> = (0..160 * 160).flat_map(|i| if i % 160 < 80 { [255, 0, 0, 255] } else { [0, 0, 255, 255] }).collect();
         let f = Finish::new("Deux", 1 | 4, 160, &rgba);
-        assert!(f.wall && !f.floor && f.ceiling);
+        assert!(f.wall && !f.floor && f.ceiling && !f.door);
         let bmp = crate::base64::decode(f.picture.strip_prefix("data:image/bmp;base64,").unwrap()).unwrap();
         assert_eq!((bmp.len(), &bmp[..2]), (54 + 80 * 80 * 3, &b"BM"[..]));
         assert_eq!((&bmp[54..57], &bmp[54 + 79 * 3..54 + 80 * 3]), (&[0, 0, 255][..], &[255, 0, 0][..]));
         assert!(Finish::new("Vide", 0, 0, &[]).picture.len() > 1_000);
+    }
+
+    /// What the page starts from, for its screens to be looked at without the game:
+    /// `STOCK_JSON=<file> cargo test -p seventh-house the_stock -- --ignored`.
+    #[test]
+    #[ignore = "writes a file"]
+    fn the_stock_for_the_screens() {
+        let one = |f: &crate::finish::Finish| {
+            let p = f.small();
+            Finish::new(f.name, f.kinds, p.side, &p.rgba)
+        };
+        let all = Stock::new(crate::finish::LIST.iter().map(one).collect());
+        assert!(all.finishes.iter().filter(|f| f.door).count() >= 16);
+        std::fs::write(std::env::var("STOCK_JSON").unwrap(), serde_json::to_vec(&all).unwrap()).unwrap();
     }
 
     #[test]

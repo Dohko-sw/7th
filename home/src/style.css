@@ -116,6 +116,7 @@ h2 {
   background: var(--chosen);
 }
 .button.main:hover:enabled {
+  background: var(--chosen);
   filter: brightness(1.12);
 }
 .button.bad {

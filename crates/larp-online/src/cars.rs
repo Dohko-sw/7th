@@ -194,6 +194,11 @@ impl Cars {
     }
 
     #[cfg(test)]
+    pub(crate) fn with_copy(net: u16, car: Entity) -> Cars {
+        Cars { copies: [(net, Copy { car: Some(car), ready: true, ..Copy::default() })].into(), ..Cars::default() }
+    }
+
+    #[cfg(test)]
     pub(crate) fn net_of_first(&self) -> Option<u16> {
         self.mine.first().and_then(|m| m.net)
     }
@@ -254,6 +259,17 @@ impl Cars {
         out.push(Outgoing::Claim { local, kind: ENTITY_VEHICLE });
         let model = Model { model, look: g.preset(car).unwrap_or(0) };
         self.mine.push(Mine { car, local, net: None, asked_at: now, model, said: false, sent: None, used_at: now, street, told: Told::default(), read_at: 0 });
+    }
+
+    /// It stands on a parking place now ([`crate::homes`]): no longer the player's to share.
+    pub(crate) fn give_up(&mut self, car: Entity, out: &mut Vec<Outgoing>) {
+        self.mine.retain(|m| {
+            if m.car == car {
+                // Not answered yet: the answer finds nobody, and is given back then.
+                out.extend(m.net.map(|net| Outgoing::Release { net }));
+            }
+            m.car != car
+        });
     }
 
     pub(crate) fn net_of(&self, car: Entity) -> Option<u16> {
@@ -1036,6 +1052,25 @@ mod tests {
         let mut out = Vec::new();
         c.update(g, now, ME, [0.0, 0.0, 10.0], view, &mut out);
         out
+    }
+
+    #[test]
+    fn one_left_on_a_parking_place_is_given_back_and_stays() {
+        let (mut g, mut c) = world();
+        let mut view = View { session: 1, ..View::default() };
+        g.seated.insert(ME, (CAR, -1));
+        step(&mut c, &mut g, 0, &view);
+        view.mine.insert(1, 40);
+        view.owned.insert(40);
+        step(&mut c, &mut g, 16, &view);
+        g.seated.clear();
+        let mut out = Vec::new();
+        c.give_up(CAR, &mut out);
+        assert_eq!(out, [Outgoing::Release { net: 40 }]);
+        assert!(g.existing.contains(&CAR) && c.net_of(CAR).is_none());
+        out.clear();
+        c.give_up(CAR, &mut out);
+        assert!(out.is_empty(), "once");
     }
 
     #[test]

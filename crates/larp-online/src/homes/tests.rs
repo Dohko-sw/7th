@@ -7,6 +7,14 @@ use seventh_house::talk::{Get, Piece, Put, Stored};
 use seventh_proto::phone::Says;
 use std::sync::{Mutex, MutexGuard};
 
+/// The furniture one uses.
+mod act;
+mod arena;
+mod guards;
+mod stands;
+mod locks;
+mod stash;
+
 /// The desk is one for the whole program, and so is the picture without anything of ours.
 pub(super) static ONE: Mutex<()> = Mutex::new(());
 
@@ -32,6 +40,10 @@ impl Run {
         r.frame();
         let hello = r.call(talk::HELLO);
         r.answer(&hello, &Hello { admin });
+        let guards = r.call(talk::GUARDS);
+        r.answer(&guards, &());
+        let stands = r.call(talk::STANDS);
+        r.answer(&stands, &());
         r
     }
 
@@ -96,7 +108,7 @@ impl Run {
 }
 
 fn home(owner: Owner) -> Home {
-    Home { id: 4, shell: 7, door: [1.0, 0.0, 9.0, 0.5], name: "Loft".into(), about: "Calme.".into(), price: 5_000, owner, photo: 0, key: false, keys: vec![] }
+    Home { id: 4, shell: 7, door: [1.0, 0.0, 9.0, 0.5], name: "Loft".into(), about: "Calme.".into(), price: 5_000, owner, tier: 1, photo: 0, key: false, keys: vec![], base: false, group: None, mine: false, site: None, unlocked: false, doors: vec![], bolts: false }
 }
 
 #[test]
@@ -231,7 +243,7 @@ fn an_interior_is_drawn_saved_and_kept_through_a_lost_connection() {
     let shells = r.call(talk::SHELLS);
     r.answer(&shells, &Vec::<ShellCard>::new());
     assert_eq!(desk().mode(), Mode::Shells);
-    r.page(1, FromPage::ShellNew {});
+    r.page(1, FromPage::ShellNew { ready: false });
     r.frame();
     let edit = r.call(talk::EDIT);
     r.answer(&edit, &());
@@ -346,10 +358,96 @@ fn the_drawing_comes_back_as_it_was_after_the_furniture_is_photographed() {
     std::fs::remove_dir_all(&dir).unwrap_or_default();
 }
 
+/// From the administrators' panel to the white room and back, whatever ends it.
+#[test]
+fn the_dealer_s_vehicles_are_photographed_from_the_panel_and_the_player_goes_back() {
+    use seventh_house::vehicles;
+    let model = vehicles::sold()[0].cars[0].id;
+    let dir = studio::tests::folder("panel");
+    let mut r = Run::new(true);
+    let me = r.g.player.unwrap();
+    r.g.loaded_models.insert(model);
+    studio::tests::leaves(1);
+    let cars = |r: &Run| r.g.existing.iter().filter(|e| r.g.models.get(*e) == Some(&model)).count();
+    // The page of the interiors has nothing to do with it.
+    desk().dead = true;
+    for how in ["done", "escape", "lost", "thrown out", "the scene"] {
+        std::fs::remove_dir_all(&dir).unwrap_or_default();
+        r.h.cars = studio::Cars::pretend(dir.clone(), &[model]);
+        r.out.clear();
+        wish(Wish::Cars);
+        r.frames(2);
+        let edit = r.call(talk::EDIT);
+        r.answer(&edit, &());
+        r.push(&Push::Inside { home: 0, shell: 0, rev: 0, as_: As::Editor });
+        assert_eq!(desk().busy.as_deref(), Some("Le studio photo se prépare…"));
+        r.until("the vehicle", |r| cars(r) == 1);
+        assert!(is_shooting() && r.h.draft.is_none() && desk().mode() == Mode::None && desk().busy.is_none(), "{how}");
+        assert!(r.g.shot.is_some() && r.g.hidden.last().is_some());
+        match how {
+            "done" => r.until("the end", |r| !r.h.cars.is_on()),
+            "escape" => assert!(cars_keys(&[crate::menu::vk::ESCAPE])),
+            "lost" => {
+                r.h.lost();
+                r.frame();
+                assert!(!r.h.cars.is_on() && cars(&r) == 0 && !is_shooting());
+                // The server has them outside: it is told nothing.
+                r.net.state = ConnState::Welcomed { id: 1 };
+                r.frame();
+                let hello = r.call(talk::HELLO);
+                r.answer(&hello, &Hello { admin: true });
+                assert!(r.out.iter().all(|c| c.route != talk::LEAVE));
+            }
+            "the scene" => {
+                let d = &mut *desk();
+                r.h.give_up("essai", r.now, d);
+            }
+            _ => {}
+        }
+        if !matches!(how, "lost" | "thrown out") {
+            r.frames(3);
+            let leave = r.call(talk::LEAVE);
+            r.answer(&leave, &());
+            assert!(!r.h.cars.is_on() && cars(&r) == 0 && !is_shooting() && !cars_keys(b"W"), "{how}");
+        }
+        r.h.go_out(&mut r.g, Some(me));
+        r.until("nothing left", |r| r.g.existing.len() == 1);
+        assert!(r.g.shot.is_none() && !is_shooting() && !r.h.away() && !r.h.cars.is_on() && desk().busy.is_none(), "{how}");
+        assert_eq!(r.g.hidden.last(), Some(&(me, false)));
+        assert!(!r.g.frozen.contains(&me));
+    }
+    // Not from a vehicle, nor by who is no administrator, nor when the server refuses.
+    let car = [900, 0];
+    r.h.cars = studio::Cars::pretend(dir.clone(), &[model]);
+    r.g.seated.insert(me, (car, 0));
+    wish(Wish::Cars);
+    r.frames(3);
+    assert!(!r.h.cars.is_on() && r.out.iter().all(|c| c.route != talk::EDIT));
+    r.g.seated.clear();
+    wish(Wish::Cars);
+    r.frames(2);
+    assert!(r.h.cars.is_on());
+    r.until("it is refused for good", |r| {
+        if let Some(at) = r.out.iter().position(|c| c.route == talk::EDIT) {
+            let c = r.out.remove(at);
+            r.says(c.number, false, "sors d'abord".into());
+        }
+        !r.h.cars.is_on()
+    });
+    assert!(r.h.step == Step::Out && r.h.edit == (0, 0));
+    std::fs::remove_dir_all(&dir).unwrap_or_default();
+    drop(r);
+    let mut r = Run::new(false);
+    r.h.cars = studio::Cars::pretend(dir, &[model]);
+    wish(Wish::Cars);
+    r.frames(3);
+    assert!(!r.h.cars.is_on() && r.out.is_empty());
+}
+
 #[test]
 fn a_wall_drawn_is_seen_before_the_button_is_let_go_and_stays() {
     let mut r = Run::new(true);
-    r.page(1, FromPage::ShellNew {});
+    r.page(1, FromPage::ShellNew { ready: false });
     r.frame();
     let edit = r.call(talk::EDIT);
     r.answer(&edit, &());
@@ -382,7 +480,7 @@ fn a_home_is_put_where_the_administrator_stands() {
     let mut r = Run::new(true);
     r.page(2, FromPage::ShellPlace { id: 9 });
     assert_eq!(desk().mode(), Mode::HomeEdit);
-    r.page(3, FromPage::HomeSave { id: 0, shell: 9, name: "Loft".into(), about: String::new(), price: 10, here: false });
+    r.page(3, FromPage::HomeSave { id: 0, shell: 9, name: "Loft".into(), about: String::new(), price: 10, here: false, base: false, tier: None });
     let put = r.call(talk::HOME_PUT);
     let edit: HomeEdit = serde_json::from_str(&put.body).unwrap();
     assert_eq!((edit.id, edit.shell, edit.door[2]), (0, 9, 9.0), "the ground under them");
@@ -395,4 +493,221 @@ fn a_photo_is_made_of_the_picture_the_engine_leaves() {
     let raw: Vec<u8> = [16u32, 9].map(u32::to_le_bytes).concat().into_iter().chain(vec![90; 16 * 9 * 3]).collect();
     assert!(developed(&raw).unwrap().starts_with(&[0xFF, 0xD8]));
     assert!(developed(&raw[..40]).is_none() && developed(&[1, 2]).is_none());
+}
+
+// ---- a base's outside and its garage -----------------------------------------------------------
+
+const HEAVY: u64 = 0x9132_b1fa_6b15_6c7c;
+
+fn base() -> Home {
+    let site = talk::Site { zone: vec![[-20.0, -20.0, 9.0], [40.0, -20.0, 9.0], [40.0, 40.0, 9.0]], garage: Some([10.0, 0.0, 9.0, 0.0]), exit: Some([20.0, 0.0, 9.0, 1.0]), spots: vec![] };
+    Home { base: true, mine: true, owner: Owner::Friend, group: Some("Les Deux".into()), site: Some(site), ..home(Owner::Friend) }
+}
+
+fn look_again(r: &mut Run) {
+    r.now += LOOK_EVERY_MS;
+    r.frames(2);
+}
+
+#[test]
+fn a_vehicle_is_driven_in_and_comes_out_with_the_player_in_it() {
+    let mut r = Run::new(false);
+    let me = r.g.player.unwrap();
+    r.push(&Push::Homes(vec![base()]));
+    r.g.coords.insert(me, [10.0, 0.5, 10.0]);
+    look_again(&mut r);
+    assert_eq!(desk().offer.as_deref(), Some("Sortir un véhicule"), "on foot, the same point");
+    let car = [77, 0];
+    r.g.add_vehicle(car, HEAVY, [10.0, 0.5, 10.0]);
+    r.g.seated.insert(me, (car, -1));
+    r.h.rides = Some((car, Some(5)));
+    r.frames(2);
+    assert_eq!(desk().offer.as_deref(), Some("Ranger ce véhicule"));
+    r.act();
+    let put = r.call(talk::GARAGE_IN);
+    assert_eq!(serde_json::from_str::<talk::ParkIn>(&put.body).unwrap(), talk::ParkIn { home: 4, net: 5, spot: None });
+    r.says(put.number, false, "ce véhicule est une épave".into());
+    r.frames(2);
+    assert!(r.g.existing.contains(&car) && desk().offer.is_some(), "refused, it goes on");
+    r.act();
+    let put = r.call(talk::GARAGE_IN);
+    r.answer(&put, &Id { id: 3 });
+    r.frame();
+    assert!(r.g.existing.contains(&car), "not with the player in it");
+    r.g.seated.remove(&me);
+    r.h.rides = None;
+    r.frames(2);
+    assert!(!r.g.existing.contains(&car));
+
+    r.g.coords.insert(me, [20.0, 0.5, 10.0]);
+    look_again(&mut r);
+    assert_eq!(desk().offer, None, "nothing shows where they come out");
+    r.g.coords.insert(me, [10.0, 0.5, 10.0]);
+    look_again(&mut r);
+    assert_eq!(desk().offer.as_deref(), Some("Sortir un véhicule"));
+    r.act();
+    let list = r.call(talk::GARAGE);
+    let bob = |id, model| talk::Parked { id, model, by: "Bob".into(), out: false };
+    r.answer(&list, &vec![bob(3, HEAVY), bob(4, 1)]);
+    assert!(desk().mode() == Mode::Garage && r.told().contains("Emerus"), "which one is asked");
+    r.page(8, FromPage::GarageOut { id: 3 });
+    let out = r.call(talk::GARAGE_OUT);
+    let state = base64::encode(&seventh_proto::condition::Condition::default().encode());
+    r.g.loaded_models.insert(HEAVY);
+    r.answer(&out, &talk::Fetched { car: 3, model: HEAVY, look: 7, state });
+    assert_eq!(desk().mode(), Mode::None);
+    r.frames(400);
+    let (new, seat) = r.g.seated[&me];
+    assert!(seat == -1 && r.g.existing.contains(&new) && r.g.hidden.last() == Some(&(new, false)), "{:?}", r.g.hidden);
+    assert!(r.out.iter().all(|c| c.route != talk::GARAGE_IS), "the server does not know it yet");
+    r.h.rides = Some((new, Some(9)));
+    r.frames(2);
+    let is = r.call(talk::GARAGE_IS);
+    assert_eq!(serde_json::from_str::<talk::Drives>(&is.body).unwrap(), talk::Drives { car: 3, net: 9 });
+}
+
+#[test]
+fn a_garage_is_only_for_those_with_the_keys_and_a_way_out_must_be_free() {
+    let mut r = Run::new(false);
+    let me = r.g.player.unwrap();
+    r.push(&Push::Homes(vec![Home { mine: false, owner: Owner::Other, ..base() }]));
+    r.g.coords.insert(me, [10.0, 0.5, 10.0]);
+    look_again(&mut r);
+    assert!(desk().offer.is_none() && desk().overlay.is_none() && r.h.marks.len() == 1);
+    r.push(&Push::Homes(vec![base()]));
+    look_again(&mut r);
+    r.act();
+    r.g.street = vec![crate::crowd::Near { handle: [5, 0], id: 5, kind: crate::crowd::Kind::Vehicle, model: 1, pos: [21.0, 0.0, 9.5], heading: 0.0, mission: false, player: false, dead: false, train: false, ride: None }];
+    let list = r.call(talk::GARAGE);
+    r.answer(&list, &vec![talk::Parked { id: 3, model: HEAVY, by: "Bob".into(), out: false }]);
+    assert!(r.out.is_empty() && desk().mode() == Mode::None, "the only one would come out at once, but for this one in the way");
+    r.g.street.clear();
+    r.act();
+    let list = r.call(talk::GARAGE);
+    r.answer(&list, &vec![talk::Parked { id: 3, model: HEAVY, by: "Bob".into(), out: false }]);
+    assert_eq!(serde_json::from_str::<talk::Pick>(&r.call(talk::GARAGE_OUT).body).unwrap(), talk::Pick { home: 4, car: 3 });
+    assert_eq!(desk().mode(), Mode::None, "nothing to choose");
+}
+
+#[test]
+fn a_base_is_drawn_from_above_and_the_administrator_is_back_where_they_stood() {
+    let mut r = Run::new(true);
+    let me = r.g.player.unwrap();
+    r.g.ground = Some(9.0);
+    let stood = r.g.coords[&me];
+    wish(Wish::Bases);
+    r.frame();
+    assert_eq!(desk().mode(), Mode::Bases);
+    let shells = r.call(talk::SHELLS);
+    r.answer(&shells, &vec![ShellCard { id: 7, name: "Dock".into(), rev: 1, homes: 0 }]);
+    r.page(1, FromPage::SiteNew { shell: None });
+    assert!(desk().mode() == Mode::Site && r.g.shot.is_some() && r.told().contains("\"push\":\"site\""));
+    let save = FromPage::HomeSave { id: 0, shell: 7, name: "Le Dock".into(), about: String::new(), price: 5_000, here: false, base: true, tier: None };
+    r.page(2, save.clone());
+    assert!(r.out.is_empty() && r.told().contains("porte"));
+    r.page(0, FromPage::SiteDo(seventh_house::edit::YardDo::Step { step: seventh_house::edit::YardStep::Door }));
+    let point = |left| Point { at: (0.5, 0.5), off: false, left, right: false, middle: false };
+    for left in [false, true, false] {
+        desk().hands.points.push(point(left));
+        r.frame();
+    }
+    // Far away the body follows the camera, unseen.
+    desk().hands.held = vec![b'Z'];
+    r.frames(400);
+    desk().hands.held.clear();
+    assert!(near(r.g.coords[&me], stood) > 20.0);
+    r.page(3, save);
+    let put = r.call(talk::HOME_PUT);
+    let edit: HomeEdit = serde_json::from_str(&put.body).unwrap();
+    assert!(near(xyz(edit.door), [stood[0], stood[1], 9.0]) < 0.5 && edit.site == Some(talk::Site::default()), "{edit:?}");
+    r.answer(&put, &Id { id: 4 });
+    r.frame();
+    assert_eq!((desk().mode(), r.g.shot.is_none()), (Mode::None, true));
+    assert_eq!(xyz(r.h.trip.take().unwrap()), stood);
+}
+
+#[test]
+fn a_home_is_given_a_garage_and_parking_places_from_the_list() {
+    use seventh_house::edit::{YardDo, YardStep};
+    let mut r = Run::new(true);
+    r.g.ground = Some(9.0);
+    let loft = Home { door: [0.0, -8.0, 9.0, 0.5], ..home(Owner::Other) };
+    r.push(&Push::Homes(vec![loft.clone(), Home { id: 5, ..base() }]));
+    wish(Wish::Bases);
+    r.frame();
+    let shells = r.call(talk::SHELLS);
+    r.answer(&shells, &vec![ShellCard { id: 7, name: "Dock".into(), rev: 1, homes: 0 }]);
+    let told = r.told();
+    assert!(told.contains("\"base\":false,\"zone\":false,\"garage\":false,\"spots\":0"), "the home too: {told}");
+    assert!(told.contains("\"base\":true,\"zone\":true,\"garage\":true,\"spots\":0"));
+    r.page(1, FromPage::SiteOpen { id: 4 });
+    assert!(desk().mode() == Mode::Site && r.told().contains("\"step\":\"garage\""));
+    let save = FromPage::HomeSave { id: 4, shell: 7, name: "Loft".into(), about: "Calme.".into(), price: 5_000, here: false, base: false, tier: None };
+    arena::step(&mut r, YardStep::Spots);
+    for x in [-6.0, -3.0, -4.0] {
+        arena::click(&mut r, x, 6.0);
+    }
+    assert!(r.told().contains("\"spots\":2"), "the third press took the one it was on");
+    arena::click(&mut r, 0.0, 6.0);
+    arena::click(&mut r, 1.6, 6.0);
+    r.page(2, save.clone());
+    assert!(r.out.is_empty() && r.told().contains("se toucheraient"));
+    arena::picture(&mut r, "site-crowded");
+    r.page(0, FromPage::SiteDo(YardDo::Delete));
+    // Places are enough, without grounds nor a garage; the drawing goes on when the server refuses.
+    r.page(3, save.clone());
+    let put = r.call(talk::HOME_PUT);
+    let edit: HomeEdit = serde_json::from_str(&put.body).unwrap();
+    let site = edit.site.unwrap();
+    assert!((edit.id, edit.base) == (4, Some(false)) && near(xyz(edit.door), xyz(loft.door)) < 0.01);
+    assert!(site.spots.len() == 3 && site.zone.is_empty() && site.garage.is_none() && site.exit.is_none(), "{site:?}");
+    r.says(put.number, false, "réessaie".into());
+    assert!(r.h.works.is_some());
+    arena::step(&mut r, YardStep::Garage);
+    arena::click(&mut r, 8.0, 0.0);
+    r.page(4, save.clone());
+    assert!(r.out.is_empty() && r.told().contains("sa sortie"));
+    arena::step(&mut r, YardStep::Exit);
+    arena::click(&mut r, 8.0, 6.0);
+    arena::step(&mut r, YardStep::Spots);
+    desk().hands.points.push(Point { at: (0.8, 0.3), off: false, left: false, right: false, middle: false });
+    arena::picture(&mut r, "site-spots");
+    r.page(5, save);
+    let put = r.call(talk::HOME_PUT);
+    let site = serde_json::from_str::<HomeEdit>(&put.body).unwrap().site.unwrap();
+    assert!(site.garage.is_some() && site.exit.is_some() && site.spots.len() == 3);
+    r.answer(&put, &Id { id: 4 });
+    r.frames(2);
+    assert!(r.h.works.is_none() && desk().mode() == Mode::None);
+
+    // What the server has now is what the list says, and what is drawn again.
+    r.push(&Push::Homes(vec![Home { site: Some(site), ..loft }]));
+    wish(Wish::Bases);
+    r.frame();
+    assert!(r.told().contains("\"garage\":true,\"spots\":3"));
+    r.page(6, FromPage::SiteOpen { id: 4 });
+    let told = r.told();
+    assert!(told.contains("\"spots\":3,\"crowded\":false") && told.contains("\"dirty\":false"), "{told}");
+}
+
+#[test]
+fn the_largest_outside_fits_a_call() {
+    let far = [-4_321.123_4, -3_210.987_6, 123.456_78, -1.234_567_8];
+    let zone = vec![xyz(far); *talk::CORNERS.end()];
+    let site = Some(talk::Site { zone, garage: Some(far), exit: Some(far), spots: vec![far; talk::MOST_SPOTS] });
+    let (name, about) = ("é".repeat(talk::MOST_NAME), "é".repeat(talk::MOST_ABOUT));
+    let edit = HomeEdit { id: i64::MAX, shell: i64::MAX, door: far, name, about, price: 50_000_000, base: Some(true), tier: Some(3), site };
+    let long = calls::json(&edit).len();
+    assert!(long <= seventh_proto::phone::MOST_CALL, "{long}");
+}
+
+#[test]
+fn drawing_a_base_ends_with_the_right_to() {
+    let mut r = Run::new(true);
+    r.g.ground = Some(9.0);
+    r.page(1, FromPage::SiteNew { shell: None });
+    assert!(r.h.works.is_some());
+    r.push(&Push::Admin(false));
+    r.frames(2);
+    assert!(r.h.works.is_none() && desk().mode() == Mode::None && r.h.trip.is_some());
 }

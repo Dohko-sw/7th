@@ -40,7 +40,7 @@ const loved = computed(() => favourites.value.includes(props.thing.key))
           <dd>{{ metres(cm) }}</dd>
         </template>
       </dl>
-      <p class="place">{{ PLACE[thing.place] }}</p>
+      <p class="place">{{ thing.good_for ?? PLACE[thing.place] }}</p>
       <button class="love" :class="{ on: loved }" @click="favour(thing.key)"><Star size="1.125rem" />{{ loved ? 'En favori' : 'Favori' }}</button>
     </figcaption>
   </figure>

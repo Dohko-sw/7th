@@ -12,7 +12,8 @@ const WIDE: f32 = 16.0 / 9.0;
 
 thread_local! {
     /// What the engine leaves to the test of this thread: nothing (0), a picture with something
-    /// everywhere (1), a black one (2), or one too bright to be told anything from (3).
+    /// everywhere (1), a black one (2), one too bright to be told anything from (3), or one that is
+    /// all white (4).
     static LEAVES: Cell<u8> = const { Cell::new(1) };
 }
 
@@ -23,6 +24,7 @@ fn camera(path: &Path, f: Frame, _: usize) -> bool {
     let value = |i: usize| if (i % w) % 9 < 4 && (i / w) % 9 < 4 { object } else { 150 };
     let rgb: Vec<u8> = match LEAVES.get() {
         0 => return true,
+        4 => vec![255; w * h * 3],
         1 | 3 => (0..w * h).flat_map(|i| [value(i); 3]).collect(),
         _ => vec![0; w * h * 3],
     };

@@ -10,6 +10,7 @@ build = "build.rs"
 
 [dependencies]
 seventh-proto.workspace = true
+seventh-presence.workspace = true
 larp-phone.workspace = true
 larp-settings-core.workspace = true
 larp-weather.workspace = true

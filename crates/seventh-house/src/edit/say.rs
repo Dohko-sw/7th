@@ -7,11 +7,12 @@ use super::hand::{Grip, Hold};
 use super::overlay::{self, Overlay, Tint};
 use super::place::foot;
 use super::{Editor, Held, InHand, Thing, stairs};
+use crate::act;
 use crate::catalogue::{self, Place};
 use super::closed::Closed;
 use crate::finish;
 use crate::page::{Chosen, Count, Face, Hint, RoomSays, Tool, View};
-use crate::plan::{MOST_ITEMS, MOST_LIGHTS, Opening, Plan, Room, Stair, Wall};
+use crate::plan::{Hole, Item, MOST_ITEMS, MOST_LIGHTS, Opening, Plan, Room, Stair, Wall};
 use crate::uses::{self, Use};
 
 impl Editor {
@@ -33,6 +34,7 @@ impl Editor {
             grid: self.grid,
             walls: self.walls,
             top: self.camera.is_top(),
+            under: self.is_under(),
             lit: self.lit,
             rooms: self.rooms(plan),
             storey: self.at,
@@ -76,7 +78,9 @@ impl Editor {
             }
             Thing::Opening(i) => {
                 let o = plan.openings.get(i)?;
-                Chosen::Opening { hole: o.kind, style: o.style, wide: o.wide, high: o.high, sill: o.sill }
+                let inner = [true, false].iter().all(|l| self.closed.iter().any(|c| c.sides.contains(&(o.wall, *l))));
+                let (leaf, frame) = (o.leaf.unwrap_or(finish::LEAF), o.frame.unwrap_or(finish::FRAME));
+                Chosen::Opening { hole: o.kind, style: o.style, wide: o.wide, high: o.high, sill: o.sill, leaf, frame, inner, swing: o.swing }
             }
             Thing::Item(i) => {
                 let item = plan.items.get(i)?;
@@ -92,6 +96,16 @@ impl Editor {
                 let s = plan.stairs.get(i)?;
                 Chosen::Stair { flight: s.flight, wide: s.wide, finish: s.finish, turn: s.turn }
             }
+            Thing::Stash(_) => Chosen::Stash,
+            Thing::Hollow { void, index } => {
+                let h = plan.hollows(void).get(index)?;
+                let own = || self.closed.iter().position(|c| c.has(h.inside())).and_then(|r| plan.rooms.get(r)).map_or(finish::BARE_CEILING, |r| r.ceiling);
+                let corner = self.knob.filter(|k| *k < h.points.len());
+                let round = corner.map_or_else(|| h.round.iter().copied().max().unwrap_or(0), |k| h.round_of(k));
+                let (least, most) = super::hollows::rises(&self.house, self.at, plan.height);
+                let finish = h.finish.unwrap_or_else(|| if void { finish::FRAME } else { own() });
+                Chosen::Hollow { void, up: h.up, least, most, finish, round, corner, corners: h.points.len(), area: square_metres(h.area()) }
+            }
         })
     }
 
@@ -103,11 +117,14 @@ impl Editor {
         if let (true, Some(_)) = (one, self.corner) {
             return of(&[("Glisser", "Déplacer le coin"), ("Suppr", "Réunir les deux murs"), ("Échap", "Lâcher")]);
         }
+        if let (true, Some(_)) = (one, self.knob) {
+            return of(&[("Glisser", "Déplacer le coin"), ("Suppr", "Enlever ce coin"), ("Échap", "Lâcher")]);
+        }
         match (&self.hold, self.tool) {
             (Hold::Corner { .. }, _) => of(&[free, ("Maj", "Tout droit"), ("Échap", "Annuler")]),
             (Hold::MoveStair { .. }, _) => of(&[("R", "Tourner"), free, ("Échap", "Annuler")]),
             (Hold::TurnStair { .. }, _) => of(&[("Alt", "Par 15°"), ("Échap", "Annuler")]),
-            (Hold::Pull { .. } | Hold::MoveRoom { .. }, _) => of(&[free, ("Échap", "Annuler")]),
+            (Hold::Pull { .. } | Hold::MoveRoom { .. } | Hold::MoveStash { .. } | Hold::DrawHollow { .. } | Hold::Knob { .. } | Hold::MoveHollow { .. }, _) => of(&[free, ("Échap", "Annuler")]),
             (Hold::MoveItem { .. }, _) => of(&[("R", "Tourner"), free, ("Page ↑ ↓", "Hauteur"), ("Échap", "Annuler")]),
             (Hold::TurnItem { .. } | Hold::TurnEntry, _) => of(&[("Alt", "Angle libre"), ("Échap", "Annuler")]),
             (Hold::LiftItem { .. } | Hold::LiftLight { .. }, _) => of(&[("Alt", "Au centimètre"), ("Échap", "Annuler")]),
@@ -115,10 +132,16 @@ impl Editor {
                 None => of(&[("Clic", "Choisir"), ("Clic droit maintenu", "Tourner"), ("Z Q S D", "Se déplacer"), ("Molette", "Zoomer")]),
                 Some(Thing::Wall { .. }) => of(&[("Flèches bleues", "Tirer le mur"), ("Ronds bleus", "Déplacer un coin"), ("X", "Couper"), ("Suppr", "Enlever"), free]),
                 Some(Thing::Room(_)) => of(&[("Flèches bleues", "Tirer un côté"), ("Ronds bleus", "Déplacer un coin"), ("Croix bleue", "Déplacer la pièce"), turn, ("Z Q S D", "Se déplacer"), ("Molette", "Zoomer")]),
+                Some(Thing::Opening(i)) if self.plan.openings.get(i).is_some_and(|o| o.kind == Hole::Door) => {
+                    of(&[("Glisser", "Déplacer"), ("R", "Changer de sens"), ("Ctrl D", "Dupliquer"), ("Suppr", "Enlever")])
+                }
                 Some(Thing::Opening(_)) => of(&[("Glisser", "Déplacer"), ("Ctrl D", "Dupliquer"), ("Suppr", "Enlever")]),
+                Some(Thing::Item(i)) if self.covered(i) => of(&[("Glisser", "Déplacer"), ("Recliquer", "Choisir l'autre meuble"), ("R", "Tourner"), ("Page ↑ ↓", "Hauteur"), ("Ctrl D", "Dupliquer"), ("Suppr", "Enlever")]),
                 Some(Thing::Item(_)) => of(&[("Glisser", "Déplacer"), ("R", "Tourner"), ("Page ↑ ↓", "Hauteur"), ("Ctrl D", "Dupliquer"), ("Suppr", "Enlever")]),
                 Some(Thing::Light(_)) => of(&[("Glisser", "Déplacer"), ("Page ↑ ↓", "Hauteur"), ("Ctrl D", "Dupliquer"), ("Suppr", "Enlever")]),
                 Some(Thing::Entry) => of(&[("Glisser", "Déplacer"), ("R", "Tourner")]),
+                Some(Thing::Stash(_)) => of(&[("Glisser", "Déplacer"), ("Ctrl D", "Dupliquer"), ("Suppr", "Enlever")]),
+                Some(Thing::Hollow { .. }) => of(&[("Ronds bleus", "Déplacer un coin"), ("Petits ronds", "Ajouter un coin"), ("Glisser", "Déplacer"), ("Ctrl D", "Dupliquer"), ("Suppr", "Enlever")]),
                 Some(Thing::Stair(_)) => of(&[("Glisser", "Déplacer"), ("R", "Tourner"), ("Ctrl D", "Dupliquer"), ("Suppr", "Enlever")]),
             },
             (_, Tool::Wall) if !self.chain.is_empty() => of(&[("Clic", "Coin suivant"), ("Maj", "Tout droit"), ("Alt", "Angle libre"), ("Ctrl Z", "Revenir d'un coin"), ("Clic droit", "Finir")]),
@@ -126,13 +149,16 @@ impl Editor {
             (_, Tool::Room { is: Use::Other }) => of(&[("Glisser", "Tracer une pièce"), ("Maj", "Un seul mur"), free, ("Échap", "Finir")]),
             (_, Tool::Room { .. }) => of(&[("Glisser", "Tracer la pièce"), ("Clic", "Donner ce type à une pièce"), free, ("Échap", "Finir")]),
             (_, Tool::Remove) => of(&[("Clic", "Enlever"), ("Ctrl Z", "Revenir"), ("Échap", "Finir")]),
+            (_, Tool::Opening { hole: Hole::Door, .. }) => of(&[("Clic", "Poser dans le mur"), ("R", "Changer de sens"), ("Maj", "En poser plusieurs"), free, ("Échap", "Finir")]),
             (_, Tool::Opening { .. }) => of(&[("Clic", "Poser dans le mur"), ("Maj", "En poser plusieurs"), free, ("Échap", "Finir")]),
             (_, Tool::Paint { on: crate::page::Face::Wall, .. }) => of(&[("Clic", "Peindre ce mur"), ("Maj Clic", "Toute la pièce"), ("E", "Pipette"), ("Ctrl Z", "Revenir"), ("Échap", "Finir")]),
             (_, Tool::Paint { on: crate::page::Face::Walls, .. }) => of(&[("Clic", "Peindre toute la pièce"), ("E", "Pipette"), ("Ctrl Z", "Revenir"), ("Échap", "Finir")]),
             (_, Tool::Paint { .. }) => of(&[("Clic", "Peindre"), ("E", "Pipette"), ("Échap", "Finir")]),
             (_, Tool::Item { .. }) => of(&[("Clic", "Poser"), ("R", "Tourner"), ("Maj", "En poser plusieurs"), free, ("Page ↑ ↓", "Hauteur")]),
             (_, Tool::Light { .. }) => of(&[("Clic", "Poser"), ("Page ↑ ↓", "Hauteur"), ("Maj", "En poser plusieurs"), ("Échap", "Finir")]),
+            (_, Tool::Stash) => of(&[("Clic", "Poser"), ("Maj", "En poser plusieurs"), free, ("Échap", "Finir")]),
             (_, Tool::Entry) => of(&[("Clic", "Arriver ici"), ("Glisser", "Choisir le regard"), ("Échap", "Finir")]),
+            (_, Tool::Hollow { .. }) => of(&[("Glisser", "Tracer d'un coin à l'autre"), ("Maj", "En tracer plusieurs"), free, ("Échap", "Finir")]),
             (_, Tool::Pick) => of(&[("Clic", "Reprendre le même"), ("Échap", "Finir")]),
             (_, Tool::Cut) => of(&[("Clic", "Couper le mur ici"), free, ("Échap", "Finir")]),
             (_, Tool::Stair { .. }) => of(&[("Clic", "Poser"), ("R", "Tourner"), ("Alt R", "Par 15°"), free, ("Échap", "Finir")]),
@@ -147,17 +173,23 @@ impl Editor {
         if walls || matches!(self.tool, Tool::Wall | Tool::Room { .. }) {
             grid(&mut o, self.seen());
         }
-        if self.at == 0 {
+        if self.at == 0 && !self.under {
             self.arrival(&mut o);
         }
         // What comes up from below.
-        for well in self.house.wells(self.at) {
+        for well in self.house.wells(self.at).into_iter().filter(|_| !self.under) {
             o.ring(&well.map(|q| [q[0], q[1], 1.0]), Tint::Handle, 2.0);
         }
         for (i, l) in plan.lights.iter().enumerate() {
             let c = l.at.map(f64::from);
             let tint = if self.chosen == Some(Thing::Light(i)) || self.hover == Some(Thing::Light(i)) { Tint::Chosen } else { Tint::Handle };
             bulb(&mut o, c, tint);
+        }
+        // The one that is moved is drawn where it goes.
+        let moved = if let Hold::MoveStash { index, .. } = self.hold { Some(index) } else { None };
+        for (i, s) in plan.stashes.iter().enumerate().filter(|(i, _)| moved != Some(*i) && !self.under) {
+            let picked = self.chosen == Some(Thing::Stash(i)) || self.hover == Some(Thing::Stash(i));
+            chest(&mut o, p(s.at), if picked { Tint::Chosen } else { Tint::Handle });
         }
         if let Some(t) = self.hover.filter(|t| Some(*t) != self.chosen) {
             match self.tool {
@@ -174,6 +206,27 @@ impl Editor {
         if walls {
             self.change(&mut o);
         }
+        if self.under {
+            for i in (0..plan.ceilings.len()).filter(|_| self.hold == Hold::No) {
+                let t = Thing::Hollow { void: false, index: i };
+                if self.chosen != Some(t) && self.hover != Some(t) {
+                    self.outline(&mut o, t, Tint::Handle);
+                }
+            }
+        }
+        if let (Some(h), Hold::DrawHollow { .. } | Hold::Knob { .. } | Hold::MoveHollow { .. }) = (&self.tried, &self.hold) {
+            let (z, tint) = (self.just_off(), if self.refused.is_some() { Tint::Bad } else { Tint::Good });
+            o.ring(&h.outline().iter().map(|q| [q[0], q[1], z]).collect::<Vec<_>>(), tint, 4.0);
+            if let Some(q) = self.last.ray.and_then(|r| r.level(self.plane())) {
+                let off = self.size_at(q);
+                if let Some(says) = &self.measure {
+                    o.label([q[0], q[1], z + off * 1.5], says.clone(), Tint::Chosen);
+                }
+                if let Some(why) = &self.refused {
+                    o.label([q[0], q[1], z + off * 0.7], why.clone(), Tint::Bad);
+                }
+            }
+        }
         if self.camera.is_top() || matches!(self.tool, Tool::Room { .. }) {
             for (i, (c, name)) in self.closed.iter().zip(uses::names(plan)).enumerate() {
                 if self.chosen != Some(Thing::Room(i)) {
@@ -187,7 +240,7 @@ impl Editor {
             self.shadow(&mut o, hand);
         }
         if let (Some(q), false) = (self.start, self.tool == Tool::Entry) {
-            o.circle([q[0], q[1], 2.0], 9.0, Tint::Held, 3.0);
+            o.circle([q[0], q[1], self.just_off()], 9.0, Tint::Held, 3.0);
         }
         let under = self.last.ray.filter(|_| self.hold == Hold::No).and_then(|r| self.handle_at(&r));
         for h in self.handles() {
@@ -220,6 +273,14 @@ impl Editor {
                         o.circle(h.at, h.size * 0.28, Tint::Held, 2.5);
                     }
                 }
+                Grip::Knob(k) => {
+                    let picked = self.knob == Some(*k);
+                    o.knob(h.at, h.size * 0.17, if picked { Tint::Chosen } else { tint });
+                    if picked {
+                        o.circle(h.at, h.size * 0.28, Tint::Held, 2.5);
+                    }
+                }
+                Grip::Between(_) => o.knob(h.at, h.size * 0.09, tint),
                 Grip::Pull(_) => o.arrow(h.at, h.way, h.size, tint),
             }
         }
@@ -240,12 +301,12 @@ impl Editor {
             (Thing::Room(r), Face::Floor | Face::Ceiling) => {
                 self.outline(o, t, Tint::Hover);
                 // The ceiling is not shown in here.
-                if let (Face::Ceiling, Some(c), Some(room)) = (on, self.closed.get(r), self.seen().rooms.get(r)) {
+                if let (Face::Ceiling, false, Some(c), Some(room)) = (on, self.under, self.closed.get(r), self.seen().rooms.get(r)) {
                     let [x, y] = p(c.middle());
                     o.label([x, y, 3.0], format!("Plafond : {}", finish::get(room.ceiling).name), Tint::Chosen);
                 }
             }
-            (Thing::Stair(_), _) => self.outline(o, t, Tint::Hover),
+            (Thing::Stair(_) | Thing::Opening(_) | Thing::Hollow { .. }, _) => self.outline(o, t, Tint::Hover),
             _ => {}
         }
     }
@@ -304,6 +365,11 @@ impl Editor {
         }
     }
 
+    /// Just off the level one works on, on the side it is seen from.
+    fn just_off(&self) -> f64 {
+        if self.under { self.plane() - 1.5 } else { 1.5 }
+    }
+
     fn outline(&self, o: &mut Overlay, t: Thing, tint: Tint) {
         let plan = &self.plan;
         match t {
@@ -323,8 +389,11 @@ impl Editor {
             Thing::Room(r) => {
                 let Some(c) = self.closed.get(r) else { return };
                 for line in std::iter::once(&c.outline).chain(&c.holes) {
-                    let points: Vec<_> = line.iter().map(|q| [q[0] as f64, q[1] as f64, 1.5]).collect();
+                    let points: Vec<_> = line.iter().map(|q| [q[0] as f64, q[1] as f64, self.just_off()]).collect();
                     o.ring(&points, tint, 3.0);
+                }
+                if self.under {
+                    return;
                 }
                 if tint == Tint::Chosen {
                     let q = c.middle();
@@ -341,7 +410,12 @@ impl Editor {
                 }
             }
             Thing::Opening(i) => hole(o, plan, &plan.openings[i], tint),
-            Thing::Item(i) => o.body(&self.sizes.body(&plan.items[i]), tint),
+            Thing::Item(i) => {
+                o.body(&self.sizes.body(&plan.items[i]), tint);
+                if tint == Tint::Chosen {
+                    self.places(o, &plan.items[i]);
+                }
+            }
             Thing::Light(i) => {
                 let l = &plan.lights[i];
                 let c = l.at.map(f64::from);
@@ -352,6 +426,24 @@ impl Editor {
                 }
             }
             Thing::Stair(i) => self.flight(o, &plan.stairs[i], tint),
+            Thing::Stash(i) => chest(o, p(plan.stashes[i].at), tint),
+            Thing::Hollow { void, index } => {
+                let (h, z) = (&plan.hollows(void)[index], self.just_off());
+                let line: Vec<_> = h.outline().iter().map(|q| [q[0], q[1], z]).collect();
+                o.ring(&line, tint, if tint == Tint::Handle { 1.5 } else { 3.0 });
+                if tint == Tint::Handle {
+                    return;
+                }
+                for piece in h.pieces() {
+                    o.fill(piece.iter().map(|q| [q[0], q[1], z]), tint, 0.15);
+                }
+                if tint == Tint::Chosen {
+                    let q = h.inside();
+                    let name = if void { "Vide" } else if h.up < 0 { "Faux plafond" } else { "Découpe" };
+                    let high = if h.up == 0 { String::new() } else { format!(" · {} {}", if h.up > 0 { "+" } else { "-" }, overlay::metres(f64::from(h.up.abs()))) };
+                    o.label([q[0], q[1], z], format!("{name} · {}{high}", overlay::area(h.area())), tint);
+                }
+            }
             Thing::Entry => o.circle([plan.entry[0] as f64, plan.entry[1] as f64, 2.0], 26.0, tint, 3.0),
         }
     }
@@ -399,6 +491,20 @@ impl Editor {
         }
     }
 
+    /// Where one uses an object, by the feet of who does: they need room before them.
+    fn places(&self, o: &mut Overlay, item: &Item) {
+        for s in act::spots(item, &self.sizes.of(item.model)) {
+            let (at, way) = (s.at.map(f64::from), geo::turned([0.0, -1.0], s.turn as f64));
+            let (ahead, z) = match s.does.held() {
+                act::Held::Seat => (65.0, item.at[2] as f64),
+                act::Held::Flat => (85.0, at[2]),
+                act::Held::Floor => (0.0, 0.0),
+            };
+            let q = geo::add([at[0], at[1]], geo::mul(way, ahead));
+            o.feet([q[0], q[1], z + 2.0], way, Tint::Handle);
+        }
+    }
+
     fn shadow(&self, o: &mut Overlay, hand: &InHand) {
         let tint = if hand.good { Tint::Good } else { Tint::Bad };
         match &hand.what {
@@ -407,6 +513,7 @@ impl Editor {
                 o.body(&b, tint);
                 let c = b.corners();
                 o.fill(c.map(|q| [q[0], q[1], 1.0]), tint, 0.3);
+                self.places(o, item);
                 // How high it is, when it is not on the floor.
                 let hung = catalogue::find(item.model).is_some_and(|m| m.place != Place::Floor);
                 if hung && b.bottom() > 5.0 {
@@ -422,6 +529,7 @@ impl Editor {
                 o.circle([c[0], c[1], 2.0], light.reach as f64, tint, 1.0);
             }
             Held::Stair { stair, .. } => self.flight(o, stair, tint),
+            Held::Stash { stash, .. } => chest(o, p(stash.at), tint),
             Held::Opening { opening, .. } => {
                 hole(o, &self.plan, opening, tint);
                 // What is left of the wall on both sides.
@@ -473,6 +581,17 @@ fn bulb(o: &mut Overlay, c: [f64; 3], tint: Tint) {
         o.line(q, top, tint, 2.0);
         o.line(q, low, tint, 2.0);
     }
+}
+
+/// The mark of a storage point: a small chest, the ring one stands in, and its name.
+fn chest(o: &mut Overlay, q: P, tint: Tint) {
+    let foot = [[-20.0, -13.0], [20.0, -13.0], [20.0, 13.0], [-20.0, 13.0]].map(|d| geo::add(q, d));
+    o.block(foot, 1.0, 26.0, tint, 2.0);
+    // Its lid.
+    o.ring(&foot.map(|c| [c[0], c[1], 17.0]), tint, 1.5);
+    o.fill(foot.map(|c| [c[0], c[1], 26.0]), tint, 0.3);
+    o.circle([q[0], q[1], 2.0], 34.0, tint, 2.0);
+    o.label([q[0], q[1], 44.0], "Stockage".into(), tint);
 }
 
 /// The floor's lines, each metre, around the plan.

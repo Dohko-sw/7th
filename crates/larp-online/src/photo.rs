@@ -9,7 +9,8 @@ use std::sync::OnceLock;
 use seventh_proto::Look;
 
 /// How long the person must have been there, dressed and still.
-const STILL_MS: u64 = 400;
+/// The game's eye gets used to a room's light in about a second.
+const STILL_MS: u64 = 1_500;
 
 /// Where the person is in the picture ([`crate::stage`]'s whole view), clear of the panel and of
 /// the line under them: in heights of the picture, across from its middle and down from its top.
@@ -46,7 +47,8 @@ pub(crate) fn take_as(path: &Path, frame: Frame, most: usize) -> bool {
 
 /// The same for the same look, on every machine.
 fn key(look: &Look) -> u64 {
-    look.encode().iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3))
+    // The 2: those taken outside, before there was a room for it, are taken again.
+    look.encode().iter().chain(&[2]).fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3))
 }
 
 #[derive(Debug, Default)]

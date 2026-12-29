@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use larp_phone::{Heard, Phone, Tell};
 use serde_json::{Value, json};
+use seventh_house::dealer;
 use seventh_proto::MAX_NAME;
 use seventh_proto::group::{MOST_MEMBERS, Party};
 use seventh_proto::phone::{Call, MOST_CALL};
@@ -33,6 +34,18 @@ pub struct Setup {
     pub window: fn() -> Option<(isize, (i32, i32))>,
 }
 
+/// Where the page asked to be shown the way.
+static GO_TO: Mutex<Option<[f32; 2]>> = Mutex::new(None);
+
+/// Taken by the game's own thread, once.
+pub(crate) fn way() -> Option<[f32; 2]> {
+    GO_TO.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+/// Places one asks the names of at once.
+const MOST_PLACES: usize = 200;
+/// And photos of vehicles.
+const MOST_PHOTOS: usize = 200;
 const EVERY: Duration = Duration::from_millis(8);
 const BUSY_AGAIN_MS: u64 = 1_200;
 const ANSWER_WAIT_MS: u64 = 10_000;
@@ -93,6 +106,11 @@ pub(crate) struct Hand {
     waiting: Vec<Waiting>,
     count: u32,
     errors: u32,
+    /// The dealer's vehicles this game does not have, and whether this page was told.
+    lacks: Vec<String>,
+    lacks_said: bool,
+    /// Photos it asked for: which vehicles, and whether from behind.
+    photos: Vec<(Vec<u64>, bool)>,
     out: Vec<Tell>,
 }
 
@@ -111,6 +129,9 @@ impl Hand {
             waiting: Vec::new(),
             count: 0,
             errors: 0,
+            lacks: Vec::new(),
+            lacks_said: false,
+            photos: Vec::new(),
             out: Vec::new(),
         }
     }
@@ -202,11 +223,36 @@ impl Hand {
                 self.set_open(false);
                 return None;
             }
+            dealer::WAY => {
+                let at = data["at"].as_array().and_then(|a| Some([a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32]));
+                if let Some(to) = at.filter(|p| p.iter().all(|c| c.abs() < 20_000.0)) {
+                    *GO_TO.lock().unwrap_or_else(|e| e.into_inner()) = Some(to);
+                }
+                return None;
+            }
+            "ui.photos" => {
+                let id = |v: &Value| u64::from_str_radix(v.as_str()?, 16).ok();
+                let ids = data["ids"].as_array().into_iter().flatten().take(MOST_PHOTOS).filter_map(id);
+                self.photos.push((ids.collect(), data["back"].as_bool().unwrap_or(false)));
+                return None;
+            }
             _ if n == 0 => return None,
             _ => {}
         }
         if self.who.is_none() || !sh.state.is_welcomed() {
             self.say(json!({ "n": n, "error": "not in the world" }));
+            return None;
+        }
+        if route == "ui.places" {
+            let at = |p: &Value| Some([p[0].as_f64()? as f32, p[1].as_f64()? as f32, 0.0]);
+            let all: Vec<String> = data["at"].as_array().into_iter().flatten().take(MOST_PLACES).filter_map(at).map(crate::homes::whereabouts).collect();
+            self.say(json!({ "n": n, "answer": all }));
+            return None;
+        }
+        if crate::chest::is_exchange(route) {
+            if !crate::chest::ask(crate::chest::Lane::Phone, n, route, data, now) {
+                self.say(json!({ "n": n, "error": "too fast" }));
+            }
             return None;
         }
         let Some(what) = route.strip_prefix("group.") else {
@@ -240,7 +286,7 @@ impl Hand {
                 self.set_open(false);
             }
             self.who = who.as_ref().map(|w| w.0);
-            (self.group, self.peek) = (None, false);
+            (self.group, self.peek, self.lacks_said) = (None, false, false);
             self.waiting.clear();
             self.say(json!({ "push": "who", "name": who.map(|w| w.1) }));
             self.show();
@@ -249,6 +295,13 @@ impl Hand {
             self.set_open(false);
         }
         let here = self.who.is_some();
+        for (ids, back) in self.photos.drain(..) {
+            crate::homes::ask_cars(ids.into_iter(), back);
+        }
+        if here && !self.lacks.is_empty() && !std::mem::replace(&mut self.lacks_said, true) {
+            self.say(json!({ "push": "car.none", "ids": self.lacks }));
+        }
+        sh.phone.iter().for_each(|s| crate::chest::hear(crate::chest::Lane::Phone, s));
         for s in sh.phone.drain(..).filter(|_| here) {
             let said = if s.ok { serde_json::from_str(&s.body).ok() } else { None };
             match (s.number, said) {
@@ -296,7 +349,7 @@ impl Hand {
 
     /// The page is gone: nothing of it is left.
     fn lost(&mut self) {
-        *self = Hand { key: self.key, count: self.count, errors: self.errors, ..Hand::new() };
+        *self = Hand { key: self.key, count: self.count, errors: self.errors, lacks: std::mem::take(&mut self.lacks), ..Hand::new() };
     }
 }
 
@@ -323,6 +376,28 @@ fn group_json(me: i64, party: &Party) -> Value {
     });
     let invites: Vec<Value> = party.invites.iter().map(|i| json!({ "id": i.group, "name": i.name, "from": i.from })).collect();
     json!({ "push": "group", "me": me, "group": group, "invites": invites, "most": MOST_MEMBERS })
+}
+
+/// Something for the page, when somebody plays.
+pub(crate) fn push(what: &Value) {
+    let mut h = hand();
+    if h.who.is_some() {
+        h.say(what.clone());
+    }
+}
+
+/// The dealer's vehicles this game does not have: said to the page now, and to the next one.
+pub(crate) fn lacks(ids: Vec<String>) {
+    let mut h = hand();
+    (h.lacks, h.lacks_said) = (ids, false);
+}
+
+pub(crate) fn open() {
+    hand().set_open(true);
+}
+
+pub(crate) fn close() {
+    hand().set_open(false);
 }
 
 /// The phone's key while the phone is closed; whether it is open now.
@@ -375,7 +450,8 @@ pub(crate) fn start(shared: std::sync::Arc<Mutex<Shared>>, tx: std::sync::mpsc::
             let window = (setup.window)();
             let mut sh = shared.lock().unwrap_or_else(|e| e.into_inner());
             if page.is_none() {
-                // Nobody hears them.
+                // Nobody hears them, but the body follows what was done.
+                sh.phone.iter().for_each(|s| crate::chest::hear(crate::chest::Lane::Phone, s));
                 sh.phone.clear();
                 let wanted = sh.playing.is_some() && now >= next && starts < STARTS;
                 drop(sh);
@@ -464,6 +540,35 @@ mod tests {
         h.pump(sh, 0, false);
         assert_eq!(told(&mut h), [json!({ "push": "who", "name": "Ana" })]);
         h
+    }
+
+    #[test]
+    fn the_page_puts_a_point_on_the_map() {
+        let (mut h, sh) = (Hand::new(), Shared::new("Ana"));
+        assert!(h.said(r#"{"n":0,"route":"ui.way","data":{"at":[120.5,-40]}}"#, &sh, 0).is_none());
+        assert_eq!((way(), way()), (Some([120.5, -40.0]), None), "once");
+        for wrong in [r#"{"at":[1]}"#, r#"{"at":["a",2]}"#, r#"{"at":[1e9,2]}"#, "null"] {
+            assert!(h.said(&format!(r#"{{"n":0,"route":"ui.way","data":{wrong}}}"#), &sh, 0).is_none());
+        }
+        assert_eq!(way(), None);
+    }
+
+    #[test]
+    fn the_page_asks_for_photos_and_hears_which_vehicles_there_are_not() {
+        let mut sh = world();
+        let mut h = ready(&mut sh);
+        assert!(h.said(r#"{"n":0,"route":"ui.photos","data":{"ids":["00000000000000fe",7,"zz"],"back":true}}"#, &mut sh, 0).is_none());
+        assert_eq!(h.photos, [(vec![0xFE], true)], "no answer is waited for");
+        let none = json!({ "push": "car.none", "ids": ["00000000000000ff"] });
+        h.lacks = vec!["00000000000000ff".into()];
+        h.pump(&mut sh, 0, false);
+        h.pump(&mut sh, 10, false);
+        assert_eq!(told(&mut h), [none.clone()], "once");
+        // The next page hears it too.
+        h.lost();
+        h.said(r#"{"n":0,"route":"ui.ready"}"#, &mut sh, 0);
+        h.pump(&mut sh, 20, false);
+        assert!(told(&mut h).contains(&none));
     }
 
     #[test]

@@ -156,7 +156,11 @@ fn follow(plan: &Plan, sizes: &Sizes, swings: &[Swing], new: &mut Plan) {
         }
     }
     new.rooms.iter_mut().for_each(|r| round(&mut r.at, 10.0, false));
+    new.stashes.iter_mut().for_each(|s| round(&mut s.at, 40.0, true));
     round(&mut new.entry, 40.0, false);
+    for void in [true, false] {
+        new.hollows_mut(void).iter_mut().flat_map(|h| &mut h.points).for_each(|q| round(q, 0.0, true));
+    }
     for s in &mut new.stairs {
         let b = Body::of_stair(s, stairs::rise(plan));
         s.at = geo::whole(goes(swings, b.middle(), |n| b.half_along(n), true).0);

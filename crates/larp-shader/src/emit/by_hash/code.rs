@@ -458,6 +458,45 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
             0x1B00_001B,
         ],
     },
+    // 34992f2b65a789a5 (CS_TemporalResolve1_Alpha: glass and water), its fill again: a ray that
+    // was traced and came back black is a sample, not a hole.
+    //
+    // The fill leaves (0, 0, 0) for a texel without a ray (its ray word, `v23`, is -1) and for
+    // one whose ray the budget took away (bit 29, set by CS_RayBudgeting_Cull). The two loops
+    // that filter a pixel's neighbourhood (0x9f8 and 0xdc0) know a hole by those three zeros
+    // alone (0xa78-0xa98 and its like), leave it out and divide by the weights of the rest. A
+    // traced ray that returns black stores the same zeros, so it was left out as well: where one
+    // ray in a dark stretch of glass hits something lit, every pixel with that texel in its
+    // window takes its colour whole. That is a uniform square five texels wide, about 17 pixels
+    // of a 1080p screen with the reflections at half of a 1120 x 624 render, and the history
+    // keeps it for seconds, since a pixel without samples does not clamp it.
+    //
+    // The fill now raises the green of a texel with a traced ray to bit 29 of the inverted ray
+    // word read as a float: 2^-63 (0x20000000) for a traced ray, 0 for one the budget took away.
+    // It is far below anything visible, and it survives the fill's scaling, so the texel counts
+    // with its own weight. A texel that is not black keeps its colour to the bit. The room is
+    // the `s_cbranch_execz` over the block (nothing in it acts without a live lane) and three
+    // `s_nop`; the words from 0x354 to 0x37c but the last three are the title's.
+    Code {
+        len: 9728,
+        fnv: 0x4a91_3b36_d8c4_f41d,
+        from: 0x354,
+        to: 0x380,
+        every_host: true,
+        words: &[
+            0xF000_170A, // 354 image_load v[16:18], [v21,v19], s[20:27] dmask:0x7 (at 0x364)
+            0x0005_1015,
+            0x0000_0013,
+            0xD548_0016, // 360 v_bfe_u32 v22, v23, 24, 1 (at 0x370)
+            0x0205_3117,
+            0xD548_0014, // 368 v_bfe_u32 v20, v23, 25, 1 (at 0x378)
+            0x0205_3317,
+            0x7E2E_6F17, // 370 v_not_b32 v23, v23
+            0x362E_2EFF, // 374 v_and_b32 v23, 0x20000000, v23
+            0x2000_0000,
+            0x2022_2F11, // 37c v_max_f32 v17, v17, v23
+        ],
+    },
     // The reflections' spatial filters, SpatialFilter_Std (63381c3250b287fa) and SpatialFilter
     // (ff6fdf23ce0b9048): where they store a texel's filtered colour when the reflections are
     // traced at the screen's resolution (`global_illumination_quality` ultra), which the console

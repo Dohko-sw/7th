@@ -408,7 +408,7 @@ fn icon_resource() {
     let rc_path = out_dir.join("7th-icon.rc");
     let res_path = out_dir.join("7th-icon.res");
     if std::fs::copy(&icon, out_dir.join("7th.ico")).is_err()
-        || std::fs::write(&rc_path, "1 ICON \"7th.ico\"\n").is_err()
+        || std::fs::write(&rc_path, format!("1 ICON \"7th.ico\"\n{VERSION_BLOCK}")).is_err()
     {
         return;
     }
@@ -427,6 +427,35 @@ fn icon_resource() {
     }
     println!("cargo:warning=no resource compiler found: 7th.exe is built without its icon");
 }
+
+/// What Windows, and the programs that list games by it, call `7th.exe`. The version number stays
+/// with `version.json`, which the launcher reads.
+const VERSION_BLOCK: &str = r#"
+1 VERSIONINFO
+FILEVERSION 0,9,0,0
+PRODUCTVERSION 0,9,0,0
+FILEFLAGSMASK 0x3f
+FILEFLAGS 0x0
+FILEOS 0x40004
+FILETYPE 0x1
+FILESUBTYPE 0x0
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", "7th\0"
+      VALUE "InternalName", "7th\0"
+      VALUE "OriginalFilename", "7th.exe\0"
+      VALUE "ProductName", "7th\0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
+"#;
 
 /// The resource compiler: `rc.exe` of the newest Windows Kit on this
 /// machine, else `rc.exe` or `llvm-rc` on the path.

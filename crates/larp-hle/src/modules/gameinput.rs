@@ -734,6 +734,8 @@ pub struct OnlineHooks {
     pub open: fn() -> bool,
     pub menu_open: fn() -> bool,
     pub menu: fn(&OnlineMenuInput),
+    /// Whether the player is an administrator there: their panel's key is then no other's.
+    pub admin: fn() -> bool,
 }
 
 /// What the online client's menu is given each poll.
@@ -760,10 +762,18 @@ pub struct OnlineDown<'a> {
     pub map: &'a [u8],
     pub menu: &'a [u8],
     pub phone: &'a [u8],
+    pub admin: &'a [u8],
+    /// Where the keys of walking and a pad push: to the right, ahead, and up (the pad's triggers).
+    pub go: [f32; 3],
+    /// Wheel notches since the last poll while the client flies (`fly`), away from the player positive.
+    pub wheel: i8,
     /// The keys that use things (the pad's Right).
     pub act: &'a [u8],
     /// The pad's Down, or a key bound to it: the title shows health and money.
     pub hud: bool,
+    /// The buttons held on the pads, in the title's bits, and what the player used last.
+    pub pad: u32,
+    pub last: Option<LastInput>,
 }
 
 /// The online client's answer for the keys held.
@@ -781,6 +791,12 @@ pub struct OnlineKeys {
     pub panel: bool,
     /// The keys that use things are the client's.
     pub act: bool,
+    /// The key of the administrators' panel is the client's.
+    pub admin: bool,
+    /// The client flies the player's body: the title only looks round, and pauses.
+    pub fly: bool,
+    /// The buttons of a pad that are the client's.
+    pub pad: u32,
 }
 
 /// Backspace, Enter, Escape and the arrows.
@@ -839,20 +855,64 @@ fn online_menu(pads: &[Option<PadState>; PADS], keys: &[KeyState]) {
     (h.menu)(&OnlineMenuInput { keys: &keys, phone: &phone, pointer, buttons, wheel, turn });
 }
 
+/// Where the player pushes to: right, ahead, up.
+fn pushed(pads: &[Option<PadState>; PADS], down: &[u8], moves: [u8; 4]) -> [f32; 3] {
+    const DEAD: f32 = 0.25;
+    let [ahead, back, left, right] = moves.map(|k| f32::from(u8::from(mouse::holds(down, k))));
+    let mut go = [right - left, ahead - back, 0.0];
+    for p in pads.iter().flatten() {
+        for (g, push) in go.iter_mut().zip([p.left_x, p.left_y, p.right_trigger - p.left_trigger]) {
+            if push.abs() > DEAD {
+                *g = (*g + push).clamp(-1.0, 1.0);
+            }
+        }
+    }
+    go
+}
+
+/// A pad as the title has it while the client flies: it looks round, and pauses.
+fn only_looks(pad: &mut PadState) {
+    *pad = PadState { buttons: pad.buttons & MENU, right_x: pad.right_x, right_y: pad.right_y, ..PadState::default() };
+}
+
 /// Hands the keys held to the online client and leaves the title what it answers.
-fn online_keys(pads: &[Option<PadState>; PADS], keys: &mut Vec<KeyState>) {
+fn online_keys(pads: &mut [Option<PadState>; PADS], keys: &mut Vec<KeyState>) {
     let Some(h) = ONLINE.get() else { return };
     let down: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
     let binds = mouse::online_binds();
     let hud = pads.iter().flatten().any(|p| p.buttons & DOWN != 0) || down.iter().any(|k| binds.hud.contains(k));
-    let answer = (h.keys)(&OnlineDown { keys: &down, map: &binds.map, menu: &binds.menu, phone: &binds.phone, act: &binds.act, hud });
+    let answer = (h.keys)(&OnlineDown {
+        keys: &down,
+        map: &binds.map,
+        menu: &binds.menu,
+        phone: &binds.phone,
+        admin: &binds.admin,
+        go: pushed(pads, &down, binds.moves),
+        wheel: mouse::online_flight_wheel(),
+        act: &binds.act,
+        hud,
+        pad: pads.iter().flatten().fold(0, |all, p| all | p.buttons),
+        last: last_input(),
+    });
     keep_for_title(keys, answer, &binds);
+    pads.iter_mut().flatten().for_each(|p| p.buttons &= !answer.pad);
+    mouse::set_online_flies(answer.fly);
+    if answer.fly {
+        pads.iter_mut().flatten().for_each(only_looks);
+    }
 }
 
 fn keep_for_title(keys: &mut Vec<KeyState>, answer: OnlineKeys, binds: &mouse::OnlineBinds) {
     if answer.all {
         keys.clear();
         return;
+    }
+    if answer.fly {
+        // What pauses the game still does, unless the panel has it.
+        keys.retain(|k| k.virtual_key == 0x1B);
+    }
+    if answer.admin {
+        keys.retain(|k| !binds.admin.contains(&k.virtual_key));
     }
     if answer.map {
         keys.retain(|k| !binds.map.contains(&k.virtual_key));
@@ -882,6 +942,11 @@ pub(super) fn online_char(c: u32) -> bool {
 /// Whether the online client runs: its menu's key is no other's.
 pub(super) fn online_on() -> bool {
     ONLINE.get().is_some()
+}
+
+/// Whether the player is an administrator of the online mode.
+pub(super) fn online_admin() -> bool {
+    ONLINE.get().is_some_and(|h| (h.admin)())
 }
 
 /// Whether the online chat line is open (keys are its, not the title's).
@@ -2668,7 +2733,7 @@ mod online_keys_tests {
     #[test]
     fn the_title_gets_what_the_online_client_leaves() {
         let key = |vk: u8| KeyState { virtual_key: vk, ..KeyState::default() };
-        let binds = mouse::OnlineBinds { map: b"M".to_vec(), menu: vec![0x74], phone: vec![0x71], act: b"E".to_vec(), hud: vec![0x28], back: Some(0x08) };
+        let binds = mouse::OnlineBinds { map: b"M".to_vec(), menu: vec![0x74], phone: vec![0x71], admin: vec![0x75], moves: *b"WSAD", act: b"E".to_vec(), hud: vec![0x28], back: Some(0x08) };
         let run = |answer: OnlineKeys| {
             let mut keys = vec![key(b'W'), key(b'M')];
             keep_for_title(&mut keys, answer, &binds);
@@ -2689,6 +2754,27 @@ mod online_keys_tests {
         assert_eq!(keys.len(), 2, "the title's, unless a shop of the client's is offered");
         keep_for_title(&mut keys, OnlineKeys { act: true, ..none }, &binds);
         assert_eq!(keys.iter().map(|k| k.virtual_key).collect::<Vec<_>>(), b"W");
+        // The administrators' key is the title's for everyone else.
+        let mut keys = [b'W', 0x75, 0x1B].map(key).to_vec();
+        keep_for_title(&mut keys, none, &binds);
+        assert_eq!(keys.len(), 3);
+        keep_for_title(&mut keys, OnlineKeys { admin: true, ..none }, &binds);
+        assert_eq!(keys.iter().map(|k| k.virtual_key).collect::<Vec<_>>(), [b'W', 0x1B]);
+        keep_for_title(&mut keys, OnlineKeys { fly: true, ..none }, &binds);
+        assert_eq!(keys.iter().map(|k| k.virtual_key).collect::<Vec<_>>(), [0x1B], "flying: nothing walks, jumps or strikes");
+    }
+
+    #[test]
+    fn the_keys_of_walking_as_bound_and_a_pad_push_the_flight() {
+        let none = [None; PADS];
+        assert_eq!(pushed(&none, b"W", *b"WSAD"), [0.0, 1.0, 0.0]);
+        assert_eq!(pushed(&none, b"ZQ", *b"ZSQD"), [-1.0, 1.0, 0.0]);
+        assert_eq!(pushed(&none, b"WS", *b"WSAD"), [0.0; 3]);
+        let mut pads = none;
+        pads[0] = Some(PadState { buttons: A | MENU, left_x: 1.0, left_y: 0.1, left_trigger: 1.0, right_x: 0.5, ..PadState::default() });
+        assert_eq!(pushed(&pads, &[], *b"WSAD"), [1.0, 0.0, -1.0]);
+        only_looks(pads[0].as_mut().unwrap());
+        assert_eq!(pads[0], Some(PadState { buttons: MENU, right_x: 0.5, ..PadState::default() }));
     }
 }
 

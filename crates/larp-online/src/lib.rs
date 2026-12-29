@@ -38,6 +38,8 @@
 
 #![cfg_attr(not(windows), allow(dead_code))]
 
+pub mod admin;
+mod admin_paint;
 pub mod arms;
 mod atlas;
 mod atlas_places;
@@ -46,6 +48,7 @@ pub mod body;
 pub mod cars;
 pub mod crowd;
 pub mod street;
+pub mod chest;
 pub mod clothes;
 pub mod condition;
 pub mod config;
@@ -55,6 +58,8 @@ pub mod engine;
 pub mod faces;
 pub mod fight;
 pub mod gate;
+pub mod heist;
+mod heist_paint;
 pub mod homes;
 pub mod house;
 pub mod guard;
@@ -71,16 +76,20 @@ pub mod menu_paint;
 pub mod natives;
 pub mod net;
 pub mod pedals;
+pub mod pad;
+mod parlour;
 pub mod phone;
 pub mod rank;
 pub mod remotes;
 pub mod ride;
 pub mod photo;
 pub mod pose;
+pub mod powers;
 mod pictos;
 pub mod shape;
 mod shield;
 pub mod circle;
+mod rings;
 pub mod sellers;
 mod machines;
 pub mod shops;
@@ -88,6 +97,7 @@ pub mod shops_paint;
 pub mod solo;
 pub mod stage;
 pub mod things;
+mod theft;
 pub mod tick;
 mod typist;
 pub mod ui;
@@ -138,6 +148,11 @@ pub fn shared() -> Option<&'static Arc<Mutex<net::Shared>>> {
 /// tick).
 pub fn my_position() -> Option<[f32; 3]> {
     RUNTIME.try_lock().ok().and_then(|g| g.as_ref().and_then(|rt| rt.machine.my_pos))
+}
+
+/// What Discord shows of the player.
+pub fn presence() -> seventh_presence::Now {
+    SHARED.get().map_or(seventh_presence::Now::Joining, |s| s.lock().unwrap_or_else(|e| e.into_inner()).presence())
 }
 
 /// Sends an order to the network thread (a chat line, say).

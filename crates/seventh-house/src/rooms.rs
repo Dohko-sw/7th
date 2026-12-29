@@ -674,7 +674,7 @@ pub(crate) mod tests {
     #[test]
     fn an_opening_goes_with_what_its_wall_was_cut_in() {
         let mut p = walls(&[&SQUARE[..], &[([300, 0], [300, 400])]].concat());
-        p.openings = vec![Opening { wall: 0, kind: Hole::Arch, style: 0, at: 280, wide: 200, sill: 0, high: 210 }];
+        p.openings = vec![Opening { wall: 0, kind: Hole::Arch, style: 0, at: 280, wide: 200, sill: 0, high: 210, ..Opening::default() }];
         p.check().unwrap();
         let g = Graph::of(&p);
         let cuts: Vec<Cut> = g.edges.iter().flat_map(|e| e.cuts.clone()).collect();

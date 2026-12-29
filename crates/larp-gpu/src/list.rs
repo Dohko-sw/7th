@@ -5627,6 +5627,17 @@ pub(crate) fn thin_deferring() -> bool {
     thin::on() && thin::deferring()
 }
 
+/// How many chunks the title's threads translated for ours since the last call.
+pub(crate) fn take_thin_spilled() -> u64 {
+    thin::take_spilled()
+}
+
+/// How long submissions waited for translator threads since the last call, in
+/// all and at most, ms.
+pub(crate) fn take_thin_waits() -> (f64, f64) {
+    thin::take_waits()
+}
+
 /// Per-frame update for `LARP_DEFER_LISTS=auto`.
 pub(crate) fn thin_frame(now: std::time::Instant) {
     thin::frame(now);

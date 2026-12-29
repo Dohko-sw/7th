@@ -1,14 +1,14 @@
 //! The photos, one set for all the administrators: what one of them has goes to the server, what
 //! another took comes from there. A little at a time and behind everything else, so that neither
-//! the drawing nor the game waits for it; what the page shows comes first.
+//! the drawing nor the game waits for it; what the page shows comes first. Those of the dealer's
+//! vehicles are for everyone, and come only when they are shown.
 
 use std::collections::{HashMap, HashSet};
 
 use seventh_house::talk::{self, MOST_PICTURE, What};
 
 use super::super::calls::{Calls, For, Got};
-use super::album::{Album, Errand};
-use super::set::MADE;
+use super::album::{Album, Errand, Kind};
 
 /// How many come at once. They go up one at a time.
 const DOWN: usize = 3;
@@ -27,6 +27,7 @@ pub(super) enum List {
 
 #[derive(Debug, Default)]
 pub(super) struct Share {
+    pub kind: Kind,
     pub(super) list: List,
     /// The server said which it has, or would not: the page may be told what is missing.
     pub settled: bool,
@@ -56,9 +57,10 @@ impl Share {
         self.coming.clear();
     }
 
-    pub fn step(&mut self, now: u64, have: &HashSet<u64>, wanted: &HashSet<u64>, album: &Album, calls: &mut Calls) {
+    /// `sends`: what is here goes to the others.
+    pub fn step(&mut self, now: u64, have: &HashSet<u64>, wanted: &HashSet<u64>, sends: bool, album: &Album, calls: &mut Calls) {
         if let (Some(key), Some(data)) = (self.going, self.bytes.take()) {
-            calls.put(What::Picture { key, made: MADE }, data, For::PictureKept { key }, now);
+            calls.put(What::Picture { key, made: self.kind.made() }, data, For::PictureKept { key }, now);
         }
         if now < self.rest {
             return;
@@ -66,7 +68,7 @@ impl Share {
         match self.list {
             List::Unknown => {
                 self.list = List::Asked;
-                return calls.fetch(talk::PICTURES, MADE, For::Pictures, now);
+                return calls.fetch(talk::PICTURES, self.kind.made(), self.list_of(), now);
             }
             List::Asked => return,
             List::Known => {}
@@ -76,11 +78,12 @@ impl Share {
         while self.coming.len() < DOWN {
             let next = |k: &&u64| !have.contains(*k) && !self.coming.contains(*k) && may(k);
             let first = wanted.iter().filter(|k| self.there.contains(*k)).find(next);
-            let Some(&key) = first.or_else(|| self.there.iter().find(next)) else { break };
+            let Some(&key) = first.or_else(|| self.there.iter().filter(|_| self.kind == Kind::Pieces).find(next)) else { break };
             self.coming.insert(key);
             calls.fetch(talk::PICTURE_GET, key as i64, For::Picture { key }, now);
         }
-        if self.going.is_none()
+        if sends
+            && self.going.is_none()
             && let Some(&key) = have.iter().find(|k| !self.there.contains(*k) && may(k))
         {
             self.going = Some(key);
@@ -104,17 +107,24 @@ impl Share {
 
     /// What the server answered; whether it was for this.
     pub fn got(&mut self, now: u64, then: &For, got: &Result<Got, String>, album: Option<&Album>) -> bool {
+        let mine = match then {
+            For::Picture { key } | For::PictureKept { key } => self.kind.knows(*key),
+            list => *list == self.list_of(),
+        };
+        if !mine {
+            return false;
+        }
         match (then, got) {
-            (For::Pictures, Ok(Got::File { data, .. })) => {
+            (For::Pictures | For::CarPictures, Ok(Got::File { data, .. })) => {
                 self.there = data.chunks_exact(8).map(|k| u64::from_le_bytes(k.try_into().unwrap_or_default())).collect();
-                self.there.retain(|k| seventh_house::catalogue::find(*k).is_some());
-                tracing::info!("online: homes: the server has {} photos of objects", self.there.len());
+                self.there.retain(|k| self.kind.knows(*k));
+                tracing::info!("online: homes: the server has {} photos of {}", self.there.len(), if self.kind == Kind::Pieces { "objects" } else { "vehicles" });
                 (self.list, self.settled) = (List::Known, true);
             }
-            (For::Pictures, _) => {
+            (For::Pictures | For::CarPictures, _) => {
                 (self.list, self.settled, self.rest) = (List::Unknown, true, now + REST_MS);
             }
-            (For::Picture { key }, Ok(Got::File { rev, data, .. })) if *rev == MADE && data.starts_with(&[0xFF, 0xD8]) => {
+            (For::Picture { key }, Ok(Got::File { rev, data, .. })) if *rev == self.kind.made() && data.starts_with(&[0xFF, 0xD8]) => {
                 self.coming.remove(key);
                 if let Some(a) = album {
                     a.ask(Errand::Keep { key: *key, jpeg: data.clone() });
@@ -141,6 +151,23 @@ impl Share {
             _ => return false,
         }
         true
+    }
+
+    fn list_of(&self) -> For {
+        match self.kind {
+            Kind::Pieces => For::Pictures,
+            Kind::Cars => For::CarPictures,
+        }
+    }
+
+    /// It was asked for as often as it may be.
+    pub fn gave_up(&self, key: u64) -> bool {
+        self.fails.get(&key).is_some_and(|n| *n >= TRIES)
+    }
+
+    /// The server just would not say which it has.
+    pub fn refused(&self, now: u64) -> bool {
+        self.settled && self.list == List::Unknown && now < self.rest
     }
 
     fn fail(&mut self, key: u64, now: u64) {

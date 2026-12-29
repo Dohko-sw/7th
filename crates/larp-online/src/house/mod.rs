@@ -8,6 +8,7 @@ mod shapes;
 mod storeys;
 
 pub(crate) use shapes::bounds::stay_in;
+pub(crate) use shapes::doors::{is_locked, near as doors_near};
 pub(crate) use shapes::indoors::indoors;
 pub(crate) use shapes::signals::signals;
 

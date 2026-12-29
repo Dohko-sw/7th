@@ -19,13 +19,15 @@
 //! The way of working is that of the life simulations' build mode. Its logic leans on two
 //! MIT projects named in CREDITS.md.
 
-mod body;
+mod arena;
+pub(crate) mod body;
 mod camera;
 mod change;
-mod closed;
-mod geo;
+pub(crate) mod closed;
+pub(crate) mod geo;
 mod graph;
 mod hand;
+mod hollows;
 mod overlay;
 mod pick;
 mod place;
@@ -37,6 +39,7 @@ mod swing;
 #[cfg(test)]
 mod tests;
 mod walls;
+mod yard;
 
 use std::collections::VecDeque;
 
@@ -45,13 +48,17 @@ use body::Sizes;
 pub use camera::{Camera, FOV, Pose};
 use closed::{Closed, closed};
 use geo::{P, p};
+pub(crate) use geo::round_turn;
 use hand::Hold;
 pub use overlay::{Fill, Label, Line, Overlay, Tint};
 use pick::Scene;
 pub use ray::Ray;
+pub use arena::View as ArenaView;
+pub use yard::{Do as YardDo, Step as YardStep, View as YardView, Yard, GARAGE_RING_M};
 
 use crate::page::{Do, Face, Set, Tool, Walls};
-use crate::plan::{FLIGHTS, HEIGHTS, Item, Light, Opening, Plan, Stair};
+use crate::plan::{FLIGHTS, HEIGHTS, Item, Light, Opening, Plan, Stair, Stash};
+use crate::hollow::Hollow;
 use crate::uses::Use;
 use walls::Mark;
 
@@ -73,6 +80,9 @@ pub enum Thing {
     Light(usize),
     Entry,
     Stair(usize),
+    Stash(usize),
+    /// Cut in the floor, or in the ceiling.
+    Hollow { void: bool, index: usize },
 }
 
 /// What the player does with the pointer, this frame.
@@ -114,6 +124,8 @@ pub enum Held {
     Opening { index: Option<usize>, opening: Opening },
     /// Shown by the overlay alone.
     Stair { index: Option<usize>, stair: Stair },
+    /// So is this.
+    Stash { index: Option<usize>, stash: Stash },
 }
 
 /// Virtual keys.
@@ -192,13 +204,25 @@ pub struct Editor {
     steps: u8,
     /// What was painted last, and with what: the pot is taken up again as it was.
     pot: (Face, u8),
+    /// How the next door stands open.
+    swing: Option<u8>,
     /// The editor's own light is on.
     lit: bool,
     /// Its rays as on the ground floor.
     last: Pointer,
     looks: Option<Looks>,
+    /// The object clicked was already the one chosen: let go without moving, the next one there is.
+    again: bool,
+    /// The one chosen so, by going through those under the pointer.
+    through: Option<usize>,
     /// The corner picked, of the walls of what is selected.
     corner: Option<[i32; 2]>,
+    /// The same of what is cut out that is selected, by its place.
+    knob: Option<usize>,
+    /// What is cut out as it was last drawn or pulled, whether it can be so or not.
+    tried: Option<Hollow>,
+    /// The ceiling is looked at, from under it.
+    under: bool,
     /// The corners of the walls being drawn one after the other; the next goes from the last.
     chain: Vec<P>,
     /// Where the wall under the pointer would be cut.
@@ -211,18 +235,72 @@ pub struct Editor {
     unfinished: Option<String>,
     no_storey: Option<&'static str>,
     elsewhere: f64,
+    ready: Option<Ready>,
+}
+
+/// The ready-made flat ([`crate::ready`]) while its furniture finds its place: how large it is
+/// comes from the game bit by bit.
+#[derive(Debug, Clone, Copy, Default)]
+struct Ready {
+    /// Some size came since it was last laid out.
+    news: bool,
+    /// Seconds since then, and since it was begun.
+    waited: f32,
+    age: f32,
+}
+
+/// It is laid out again no more often than this while sizes come, and no more after so long:
+/// a model the game never says anything of keeps the size it was guessed.
+const LAID_EVERY: f32 = 1.5;
+const LAID_FOR: f32 = 20.0;
+
+/// The rooms of each storey as its walls make them.
+fn tidy(mut house: Plan) -> Plan {
+    for n in 0..house.storeys() {
+        let Some(before) = house.storey(n) else { break };
+        let mut floor = before.clone();
+        graph::settle(&before, &mut floor);
+        floor.rooms.truncate(crate::plan::MOST_ROOMS);
+        house.put(n, floor);
+    }
+    house
 }
 
 impl Editor {
-    /// On a plan that was read ([`Plan::read`]), or a new one.
-    pub fn new(mut house: Plan) -> Editor {
-        for n in 0..house.storeys() {
-            let Some(before) = house.storey(n) else { break };
-            let mut floor = before.clone();
-            graph::settle(&before, &mut floor);
-            floor.rooms.truncate(crate::plan::MOST_ROOMS);
-            house.put(n, floor);
+    /// On the ready-made flat, not saved yet.
+    pub fn ready() -> Editor {
+        let mut e = Editor::new(crate::ready::plan(body::Size::guess_of));
+        e.saved = Plan::default();
+        e.ready = Some(Ready::default());
+        e
+    }
+
+    /// Lays the ready-made flat out with the sizes that are known by now, until all are, or until
+    /// the player changes something: from then on it is theirs.
+    fn lay(&mut self, seconds: f32) {
+        let Some(r) = &mut self.ready else { return };
+        (r.waited, r.age) = (r.waited + seconds, r.age + seconds);
+        let r = *r;
+        if !self.undo.is_empty() || !self.redo.is_empty() {
+            self.ready = None;
+            return;
         }
+        let over = self.unknown().is_empty() || r.age > LAID_FOR;
+        if r.news && (over || r.waited > LAID_EVERY) && self.hold == Hold::No {
+            let house = tidy(crate::ready::plan(|m| self.sizes.of(m)));
+            if house != self.house {
+                self.house = house;
+                self.changed();
+            }
+            self.ready = Some(Ready { news: false, waited: 0.0, age: r.age });
+        } else if over && !r.news {
+            self.ready = None;
+        }
+    }
+
+    /// On a plan that was read ([`Plan::read`]), or a new one.
+    pub fn new(house: Plan) -> Editor {
+        let house = tidy(house);
         let mut e = Editor {
             camera: Camera::default(),
             rev: 1,
@@ -251,16 +329,23 @@ impl Editor {
             lift: 0,
             steps: graph::BARE_FLOOR,
             pot: (Face::Wall, 2),
+            swing: Some(0),
             lit: true,
             last: Pointer::default(),
             looks: None,
+            again: false,
+            through: None,
             corner: None,
+            knob: None,
+            tried: None,
+            under: false,
             chain: Vec::new(),
             mark: None,
             pivot: None,
             unfinished: None,
             no_storey: None,
             elsewhere: 0.0,
+            ready: None,
         };
         e.load();
         e.chosen = (e.closed.len() == 1).then_some(Thing::Room(0));
@@ -313,6 +398,9 @@ impl Editor {
     /// The box of a model as the game has it, in centimetres from its own point.
     pub fn learn(&mut self, model: u64, size: Size) {
         self.sizes.learn(model, size);
+        if let Some(r) = &mut self.ready {
+            r.news = true;
+        }
     }
 
     /// The server has this plan: the one that was sent, for the player went on meanwhile.
@@ -326,7 +414,7 @@ impl Editor {
 
     /// Why it cannot be kept yet.
     pub fn unfinished(&self) -> Option<String> {
-        self.unfinished.clone()
+        self.unfinished.clone().or_else(|| self.ready.map(|_| "les meubles se mettent en place, quelques secondes".into()))
     }
 
     /// The house with this for the storey one is on.
@@ -346,6 +434,9 @@ impl Editor {
         }
         if stairs::fit(&self.house).is_ok() {
             stairs::fit(&house)?;
+        }
+        if hollows::fit(&self.house, &self.sizes).is_ok() {
+            hollows::fit(&house, &self.sizes)?;
         }
         Ok(house)
     }
@@ -392,8 +483,9 @@ impl Editor {
         self.closed = closed(&self.plan.walls);
         self.closed.truncate(self.plan.rooms.len());
         (self.hover, self.ghost, self.corner, self.mark) = (None, None, None, None);
+        (self.knob, self.tried) = (None, None);
         // The pointer is over another floor until it is looked at again.
-        if self.camera.lift(self.base()) {
+        if self.camera.lift(self.base() + self.plane()) {
             self.last.ray = None;
         }
         self.judge();
@@ -426,6 +518,8 @@ impl Editor {
             Thing::Light(i) => i < p.lights.len(),
             Thing::Entry => true,
             Thing::Stair(i) => i < p.stairs.len(),
+            Thing::Stash(i) => i < p.stashes.len(),
+            Thing::Hollow { void, index } => index < p.hollows(void).len(),
         });
         self.lower();
     }
@@ -434,7 +528,7 @@ impl Editor {
     fn drop_hold(&mut self) {
         self.hold = Hold::No;
         (self.draft, self.ghost, self.measure, self.start) = (None, None, None, None);
-        (self.corner, self.mark) = (None, None);
+        (self.corner, self.mark, self.knob, self.tried) = (None, None, None, None);
         self.chain.clear();
     }
 
@@ -462,7 +556,7 @@ impl Editor {
     }
 
     fn scene(&self) -> Scene<'_> {
-        Scene { plan: &self.plan, closed: &self.closed, sizes: &self.sizes, down: &self.down, ground: self.at == 0 }
+        Scene { plan: &self.plan, closed: &self.closed, sizes: &self.sizes, down: &self.down, ground: self.at == 0, under: self.under }
     }
 
     /// The camera, as from the floor one is on.
@@ -476,7 +570,11 @@ impl Editor {
         self.down = match self.walls {
             Walls::Up => vec![false; self.plan.walls.len()],
             Walls::Down => vec![true; self.plan.walls.len()],
-            Walls::Cut => pick::hiding(&self.plan, &self.closed, self.eye()),
+            Walls::Cut => {
+                let [x, y, z] = self.eye();
+                let z = if self.under { f64::from(self.plan.height) - z } else { z };
+                pick::hiding(&self.plan, &self.closed, [x, y, z])
+            }
         };
     }
 
@@ -497,6 +595,7 @@ impl Editor {
             self.camera.walk(right * fast, ahead * fast, seconds);
         }
         self.camera.step(seconds);
+        self.lay(seconds);
         self.lower();
     }
 
@@ -550,6 +649,8 @@ impl Editor {
             Do::Delete => {
                 if let Some(corner) = self.corner {
                     self.join(corner);
+                } else if let (Some(Thing::Hollow { void, index }), Some(knob)) = (self.chosen, self.knob) {
+                    self.without_knob(void, index, knob);
                 } else if let Some(t) = self.chosen {
                     self.take_away(t);
                 }
@@ -558,11 +659,14 @@ impl Editor {
             Do::Turn { by } => self.turn_by(by),
             Do::Set { set, live } => {
                 let slid = self.draft.take();
+                let knob = self.knob;
                 self.drop_hold();
+                self.knob = knob;
                 self.refused = None;
                 let new = match (self.chosen, set) {
                     (Some(Thing::Item(i)), Set::Turn { to }) => Ok(self.turned(i, to, !live)),
                     (Some(Thing::Stair(i)), set) => self.stair_as(i, set),
+                    (Some(Thing::Hollow { void, index }), set) if !matches!(set, Set::Height { .. }) => self.hollow_as(void, index, set),
                     _ => change::set(&self.plan, &self.closed, &self.sizes, self.chosen, set).map_err(String::from),
                 };
                 match new.and_then(|n| self.allowed(&n).map(|h| (n, h))) {
@@ -578,13 +682,21 @@ impl Editor {
                         }
                     }
                 }
+                self.knob = knob.filter(|_| matches!(self.chosen, Some(Thing::Hollow { .. })));
             }
             Do::Grid { step } => self.grid = if [50, 25, 10].contains(&step) { step } else { 0 },
             Do::Walls { walls } => {
                 self.walls = walls;
                 self.lower();
             }
+            Do::Under { on } => {
+                if self.tool_looks(self.tool).is_some_and(|under| under != on) {
+                    self.take(Tool::Select);
+                }
+                self.look_under(on);
+            }
             Do::Top { on } => {
+                self.look_under(false);
                 self.camera.from_top(on);
                 if on {
                     self.centre();
@@ -621,18 +733,27 @@ impl Editor {
         if !same {
             (self.turn, self.by_hand, self.lift, self.steps) = (0, false, 0, graph::BARE_FLOOR);
         }
+        if let Some(under) = self.tool_looks(tool) {
+            self.look_under(under);
+        }
         self.tool = match tool {
             // What the page says is not trusted further than what a plan can hold.
             Tool::Light { colour, power, reach } => Tool::Light { colour, power: power.clamp(1, 100), reach: reach.clamp(50, 3_000) },
-            Tool::Opening { hole, style, wide, high, sill } => {
+            Tool::Opening { hole, style, wide, high, sill, leaf, frame } => {
                 let high = high.clamp(40, *HEIGHTS.end());
-                Tool::Opening { hole, style, wide: wide.clamp(40, 600), high, sill: sill.clamp(0, 500) }
+                let known = |f: Option<u8>| f.filter(|f| *f < crate::plan::FINISHES);
+                Tool::Opening { hole, style, wide: wide.clamp(40, 600), high, sill: sill.clamp(0, 500), leaf: known(leaf), frame: known(frame) }
             }
             Tool::Paint { on, finish } => {
                 self.pot = (on, finish.min(crate::plan::FINISHES - 1));
                 Tool::Paint { on, finish: self.pot.1 }
             }
             Tool::Stair { flight, wide } => Tool::Stair { flight, wide: wide.clamp(*FLIGHTS.start(), *FLIGHTS.end()) },
+            Tool::Hollow { void: true, .. } if self.at == 0 => {
+                self.refused = Some("une mezzanine se fait à l'étage : ajoute un étage, puis trace le vide".into());
+                Tool::Select
+            }
+            Tool::Hollow { void, cut, up, finish } => Tool::Hollow { void, cut, up, finish: finish.filter(|f| *f < crate::plan::FINISHES) },
             Tool::Entry if self.at > 0 => {
                 self.refused = Some("on arrive toujours au rez-de-chaussée".into());
                 Tool::Select
@@ -647,7 +768,7 @@ impl Editor {
 
     fn cancel(&mut self) -> bool {
         self.refused = None;
-        if self.hold != Hold::No || !self.chain.is_empty() || self.corner.is_some() {
+        if self.hold != Hold::No || !self.chain.is_empty() || self.corner.is_some() || self.knob.is_some() {
             self.drop_hold();
         } else if self.tool != Tool::Select {
             self.take(Tool::Select);
@@ -661,7 +782,7 @@ impl Editor {
 
     fn take_away(&mut self, what: Thing) {
         self.drop_hold();
-        let new = change::take_away(&self.plan, &self.closed, what).map_err(String::from);
+        let new = change::take_away(&self.plan, &self.closed, what).map(|n| self.rehung(n)).map_err(String::from);
         // The storey above is reached by them.
         let last = new.as_ref().is_ok_and(|n| n.stairs.is_empty()) && !self.plan.stairs.is_empty() && self.at + 1 < self.house.storeys();
         let new = if last { Err("l'étage du dessus a besoin de cet escalier".into()) } else { new };
@@ -687,7 +808,8 @@ impl Editor {
             }
             Some(Thing::Opening(i)) => {
                 let o = p.openings[i];
-                self.take(Tool::Opening { hole: o.kind, style: o.style, wide: o.wide, high: o.high, sill: o.sill });
+                self.take(Tool::Opening { hole: o.kind, style: o.style, wide: o.wide, high: o.high, sill: o.sill, leaf: o.leaf, frame: o.frame });
+                self.swing = o.swing;
             }
             Some(Thing::Light(i)) => {
                 let l = p.lights[i];
@@ -698,6 +820,8 @@ impl Editor {
                 self.take(Tool::Stair { flight: s.flight, wide: s.wide });
                 (self.turn, self.steps) = (s.turn, s.finish);
             }
+            Some(Thing::Stash(_)) => self.take(Tool::Stash),
+            Some(Thing::Hollow { void, index }) => self.copy_hollow(void, index),
             _ => self.refused = Some("choisis un meuble, une ouverture, une lumière ou un escalier".into()),
         }
     }

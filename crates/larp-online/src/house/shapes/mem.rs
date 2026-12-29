@@ -101,6 +101,14 @@ pub(super) fn holds(at: usize, bytes: &[u8]) -> bool {
     unsafe { larp_online_solo_write(there.as_mut_ptr().cast(), at as *const c_void, n) == 0 && there == bytes }
 }
 
+/// What lies there, whole; `None`: it cannot be read.
+pub(super) fn copy(at: usize, len: usize) -> Option<Vec<u8>> {
+    let mut there = vec![0u8; len];
+    let n = i32::try_from(len).ok()?;
+    // SAFETY: as in `holds`.
+    (unsafe { larp_online_solo_write(there.as_mut_ptr().cast(), at as *const c_void, n) } == 0).then_some(there)
+}
+
 pub(super) fn put<T: Copy>(at: usize, v: T) -> bool {
     // SAFETY: the bytes of a plain number or array of them, all of them set.
     put_bytes(at, unsafe { std::slice::from_raw_parts((&raw const v).cast(), size_of::<T>()) })
@@ -146,6 +154,8 @@ mod tests {
         let at = ours.as_mut_ptr() as usize;
         assert!(put(at + 4, 7u32));
         assert_eq!(get::<u32>(at + 4), Some(7));
+        assert_eq!(copy(at, 8), Some(vec![0, 0, 0, 0, 7, 0, 0, 0]));
+        assert_eq!(copy(0x10, 8), None);
         assert!(!put(writable as *const () as usize, 0u8), "code");
         static FIXED: [u8; 64] = [1; 64];
         assert!(!put(FIXED.as_ptr() as usize, 0u8), "read-only data");

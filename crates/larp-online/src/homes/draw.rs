@@ -5,7 +5,9 @@ use larp_ui::theme::{Rgba, TypeToken};
 use larp_ui::views::Painter;
 use seventh_house::edit::Tint;
 
-use super::page::{desk, KEY_OPEN, KEY_REFUSE};
+use crate::pad;
+
+use super::page::{desk, KEY_CHANGE, KEY_OPEN, KEY_REFUSE};
 use crate::look;
 use crate::ui::CameraPose;
 
@@ -17,27 +19,27 @@ const HATCH: f32 = 3.0;
 const MOST_STROKES: usize = 5_000;
 
 /// Where the camera sees things, on a picture of `w` by `h`.
-struct Eye<'a> {
-    cam: &'a CameraPose,
-    w: f32,
-    h: f32,
+pub(crate) struct Eye<'a> {
+    pub(crate) cam: &'a CameraPose,
+    pub(crate) w: f32,
+    pub(crate) h: f32,
 }
 
 impl Eye<'_> {
     /// Across, up and ahead of the camera, in metres.
-    fn of(&self, at: [f32; 3]) -> [f32; 3] {
+    pub(crate) fn of(&self, at: [f32; 3]) -> [f32; 3] {
         let m = &self.cam.matrix;
         let d: [f32; 3] = std::array::from_fn(|k| at[k] - m[3][k]);
         let dot = |r: &[f32; 4]| d[0] * r[0] + d[1] * r[1] + d[2] * r[2];
         [dot(&m[0]), dot(&m[1]), -dot(&m[2])]
     }
 
-    fn place(&self, [x, y, ahead]: [f32; 3]) -> [f32; 2] {
+    pub(crate) fn place(&self, [x, y, ahead]: [f32; 3]) -> [f32; 2] {
         let f = 0.5 * self.h / (self.cam.fov_degrees.to_radians() * 0.5).tan();
         [self.w * 0.5 + x * f / ahead, self.h * 0.5 - y * f / ahead]
     }
 
-    fn line(&self, a: [f32; 3], b: [f32; 3]) -> Option<([f32; 2], [f32; 2])> {
+    pub(crate) fn line(&self, a: [f32; 3], b: [f32; 3]) -> Option<([f32; 2], [f32; 2])> {
         let (a, b) = (self.of(a), self.of(b));
         let cut = |from: [f32; 3], to: [f32; 3]| {
             let t = (NEAR_M - from[2]) / (to[2] - from[2]);
@@ -95,9 +97,9 @@ fn colour(t: Tint, strong: f32) -> Rgba {
 
 /// Over the picture, under the rest of ours.
 pub(crate) fn paint(p: &mut Painter, cam: Option<&CameraPose>) {
-    let (overlay, offer, busy, key, bell) = {
+    let (overlay, offer, busy, key, bell, other) = {
         let d = desk();
-        (d.overlay.clone(), d.offer.clone(), d.busy.clone(), d.key, d.bell.clone())
+        (d.overlay.clone(), d.offer.clone(), d.busy.clone(), d.key, d.bell.clone(), d.change.then_some(d.other))
     };
     if let (Some(o), Some(cam)) = (overlay, cam) {
         let eye = Eye { cam, w: p.full_w(), h: p.full_h() };
@@ -136,6 +138,9 @@ pub(crate) fn paint(p: &mut Painter, cam: Option<&CameraPose>) {
         let w = p.measure(&busy, look::ROW_ON, false);
         let (x, y) = ((p.full_w() - w) * 0.5, p.full_h() * 0.84);
         look::outlined(p, &busy, x, y, look::ROW_ON, look::PAPER);
+    } else if let (Some(offer), Some(other)) = (&offer, other) {
+        let y = p.full_h() * 0.84;
+        ways(p, y, &[(key, offer), (or_pad(KEY_CHANGE, pad::OTHER), other)]);
     } else if let Some(offer) = offer {
         crate::shops_paint::prompt(p, key, &offer);
     }
@@ -151,13 +156,21 @@ pub(crate) fn rings(p: &mut Painter, who: &str) {
     let w = p.measure(&text, look::ROW_ON, false);
     let (x, y) = ((p.full_w() - w) * 0.5, p.full_h() * 0.7);
     look::outlined(p, &text, x, y, look::ROW_ON, look::PAPER);
-    let ways = [(KEY_OPEN, "Ouvrir"), (KEY_REFUSE, "Refuser")];
+    ways(p, y + 30.0, &[(or_pad(KEY_OPEN, pad::YES), "Ouvrir"), (or_pad(KEY_REFUSE, pad::NO), "Refuser")]);
+}
+
+/// The key, or the way of the pad's cross when the player holds a pad.
+fn or_pad(key: u8, cross: u8) -> u8 {
+    if pad::shown() == pad::Held::Keys { key } else { cross }
+}
+
+/// Two keys side by side and what each does, in the middle of the picture.
+fn ways(p: &mut Painter, cy: f32, ways: &[(u8, &str); 2]) {
     let (after_key, between) = (10.0, 28.0);
-    let key_w = 26.0;
-    let all: f32 = ways.iter().map(|(_, t)| key_w + after_key + p.measure(t, look::ROW_ON, false)).sum::<f32>() + between;
-    let (mut x, cy) = ((p.full_w() - all) * 0.5, y + 30.0);
+    let all: f32 = ways.iter().map(|(k, t)| look::press_width(p, *k) + after_key + p.measure(t, look::ROW_ON, false)).sum::<f32>() + between;
+    let mut x = (p.full_w() - all) * 0.5;
     for (key, text) in ways {
-        let kw = look::key_of(p, &(key as char).to_string(), x, cy);
+        let kw = look::press(p, *key, x, cy);
         x += kw + after_key;
         look::outlined(p, text, x, cy + look::ROW.size * 0.36, look::ROW_ON, look::PAPER);
         x += p.measure(text, look::ROW_ON, false) + between;

@@ -1,4 +1,4 @@
-# 7th 0.9.8.2
+# 7th 0.9.9
 
 7th permet de faire tourner sur PC (Windows 11, 64 bits) un titre Xbox Series
 que vous possédez déjà. Il apporte son propre launcher, un panneau de réglages
@@ -23,12 +23,13 @@ interface is in French. GPL-3.0. No game files are included.*
 | Premier lancement | Le launcher demande une seule fois le dossier du jeu, propose d'importer une sauvegarde, puis de préparer les shaders | Rien à régler à la main |
 | Mémoire vidéo | Sur les cartes de moins de 19,5 Go, la mémoire gardée vide par le moteur est plafonnée et rendue après un délai | Moins de VRAM gaspillée pendant les longues sessions |
 | Processeur | Les attentes du moteur (carte graphique, génération d'images, limiteur, manette) dorment au lieu de tourner à vide | Moins de travail inutile pour le processeur |
+| Images par seconde | Le moteur prépare les images sur ses propres threads dès le début de la partie | Environ 6 % de plus que le moteur 7th précédent, mesuré sur un seul PC |
 | Image | L'éclairage indirect abandonne plus vite une ombre périmée | La traînée sombre derrière les véhicules est corrigée |
-| Benchmark | Un vol de caméra de 192 secondes sur dix zones, avec FPS, 1 % low, saccades, processeur, carte graphique et mémoire | Des réglages proposés selon les FPS que vous visez |
+| Benchmark | Un vol de caméra de 109 secondes sur sept scènes, avec FPS, 1 % low, saccades, processeur, carte graphique et mémoire | Des réglages proposés selon les FPS que vous visez |
 | Touches | Réglables en jeu (F10) et dans la page Touches du launcher, gardées après un redémarrage, avec une copie locale | Vos touches ne se perdent plus |
 | Mises à jour | Le launcher signale chaque nouvelle version et ne l'installe qu'avec votre accord | Plus de zip à remplacer à la main |
 | En jeu | Panneau F10 et compteur F9 refaits, écran de préparation des shaders | Tout se règle sans quitter la partie |
-| Mode en ligne | Facultatif : un monde ouvert à plusieurs, avec personnages, niveaux, groupes, boutiques, logements et téléphone | Le launcher installe ses fichiers seulement si vous l'activez |
+| Mode en ligne | Facultatif : un monde ouvert à plusieurs, avec personnages, niveaux, groupes, activités, boutiques, véhicules, logements et téléphone | Le launcher installe ses fichiers seulement si vous l'activez |
 | DLSS 5 | L'option Neural Rendering du launcher cherche le fichier signé par NVIDIA dans vos jeux installés et le copie | Pas de fichier à chercher vous-même. Il n'est pas fourni : sans jeu qui l'utilise, l'option reste indisponible |
 | Launcher | Presets, réglages expliqués en français, mods, logs et historique des réglages | Tout au même endroit |
 
@@ -38,8 +39,10 @@ interface is in French. GPL-3.0. No game files are included.*
   de 50 minutes sur une carte de 16 Go faisait passer la mémoire vidéo de 9,2 à
   12,2 Go, dont 1,6 Go de mémoire gardée vide. C'est cette part que 7th
   plafonne. La même session n'a pas encore été refaite depuis.
-- **FPS.** Aucun gain n'est annoncé face à la 0.9.0 d'origine : elle n'a pas
-  été mesurée avec le même benchmark.
+- **FPS.** 38,7 images par seconde contre 36,3 pour le moteur 7th précédent, sans
+  génération d'images, sur une RTX 5070 Ti et un i9-10900K. La version 0.9.9 n'a
+  été mesurée qu'une fois. Aucun gain n'est annoncé face à la 0.9.0 d'origine :
+  elle n'a pas été mesurée avec le même benchmark.
 - **Processeur.** Le changement porte sur les attentes. Son effet n'a pas été
   chiffré.
 
@@ -58,13 +61,31 @@ ligne :
    jeu.
 
 Vous y trouvez un monde ouvert sans les missions de l'histoire, jusqu'à cinq
-personnages gardés sur le serveur, des niveaux, des groupes, des boutiques, un
-compte en banque et un téléphone (**F2**). Le menu en ligne est sur **F5**. On y
+personnages gardés sur le serveur, des niveaux, des groupes, des activités, des
+boutiques, des véhicules à acheter, un compte en banque et un téléphone (**F2**). Le menu en ligne est sur **F5**. On y
 voit marcher et conduire les autres joueurs, et on peut monter à plusieurs dans
 un véhicule. Les joueurs proches partagent les mêmes passants et la même
 circulation ; `/pnj` dans le chat coupe ce partage s'il pose problème.
 
-**Nouveau dans la 0.9.8.2 :**
+**Nouveau dans la 0.9.9 :**
+
+- **Braquage en équipes :** depuis l'appli Activités du téléphone, deux équipes de 3 à 6 joueurs
+  s'affrontent. L'une défend l'argent de sa base, l'autre le vole et s'échappe avec.
+- **Concession :** 181 véhicules à acheter depuis le téléphone, en carte ou en liquide. Ils sont
+  gardés dans votre garage ou sur votre place de parking.
+- **Groupes :** sept rôles avec leurs permissions, sept paliers de réputation, un compte en banque
+  commun et une base à acheter.
+- **Banque :** nouvelle appli, avec cagnottes, placements et virements.
+- **Logements et bases :** meubles utilisables (s'asseoir, dormir, se doucher), rangement sans limite,
+  garage, portes à clé.
+- **Personnage :** le choix et la création se font dans une pièce éclairée.
+- **Véhicules :** plus de touches à enchaîner pour déverrouiller ou démarrer une voiture.
+- **Points au sol :** plus petits, fixes et plus discrets. À la manette, la flèche gauche remplace E.
+
+Les activités, bases, logements et places de parking apparaissent une fois créés par les
+administrateurs du serveur. Un joueur les visite, les achète et les utilise.
+
+**Depuis la 0.9.8.2 :**
 
 - **Gestes des autres joueurs :** tous les os du corps sont transmis, doigts et
   visage compris. Les mains suivent le volant et l'arme.
@@ -109,7 +130,7 @@ circulation ; `/pnj` dans le chat coupe ce partage s'il pose problème.
 ## Installation
 
 1. Sur la page [Releases](https://github.com/Dohko-sw/7th/releases),
-   téléchargez `7th-0.9.8.2-windows-x64.zip`.
+   téléchargez `7th-0.9.9-windows-x64.zip`.
 2. Dézippez-le dans un dossier à lui, par exemple `C:\Jeux\7th`. Évitez
    `Program Files` : le launcher écrit à côté de lui.
 3. Ouvrez `7th-launcher.exe`. Au premier lancement, il vous demande :
@@ -126,7 +147,7 @@ Vos fichiers du jeu ne sont ni copiés ni modifiés, et la sauvegarde d'origine
 reste à sa place.
 
 Vous avez la 0.9.6 ou une version plus récente ? Le launcher vous propose la mise à jour. Depuis
-la 0.9.5, dézippez la 0.9.8.2 par-dessus : vos réglages et vos sauvegardes restent en place.
+la 0.9.5, dézippez la 0.9.9 par-dessus : vos réglages et vos sauvegardes restent en place.
 
 Windows peut afficher « Windows a protégé votre ordinateur », car les
 exécutables ne sont pas signés. Vérifiez d'abord que votre téléchargement est
@@ -134,7 +155,7 @@ intact : dans PowerShell, cette commande doit donner la même valeur que
 `SHA256SUMS.txt`, publié avec la release.
 
 ```powershell
-Get-FileHash .\7th-0.9.8.2-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\7th-0.9.9-windows-x64.zip -Algorithm SHA256
 ```
 
 **Prérequis :** Windows 11 64 bits et une carte compatible DirectX 12 Ultimate.

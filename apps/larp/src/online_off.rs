@@ -12,6 +12,11 @@ pub fn active() -> bool {
 
 pub fn on_script_tick() {}
 
+/// What Discord shows.
+pub fn presence() -> seventh_presence::Now {
+    seventh_presence::Now::Story(Default::default())
+}
+
 pub fn install(_blake3_hex: &str, _base: usize) {
     if std::env::var_os("LARP_ONLINE").is_some() {
         tracing::warn!("online: this engine has no online mode; turn it on in the launcher");

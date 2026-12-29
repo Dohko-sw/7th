@@ -14,6 +14,7 @@ struct Ring {
     g: FakeGame,
     f: Fight,
     peds: RemotePeds,
+    passers: RemotePeds,
     net: Shared,
     me: Entity,
     now: u64,
@@ -65,7 +66,7 @@ impl Ring {
         net.state = ConnState::Welcomed { id: 7 };
         net.session = 1;
         net.remotes.insert(BETO, view(BETO, "Beto"));
-        let mut r = Ring { g, f: Fight::default(), peds: RemotePeds::new(7), net, me, now: 1_000, dead: false, out: vec![] };
+        let mut r = Ring { g, f: Fight::default(), peds: RemotePeds::new(7), passers: RemotePeds::default(), net, me, now: 1_000, dead: false, out: vec![] };
         r.frames(20);
         assert!(r.g.fair.contains(&r.copy()), "someone to fight");
         r
@@ -77,10 +78,12 @@ impl Ring {
 
     fn frame(&mut self) {
         self.now += 16;
-        let infos: Vec<_> = self.net.remotes.values().map(|r| info(r.net, r.dead)).collect();
-        self.peds.update(&mut self.g, self.now, &infos);
+        let of = |kind| self.net.remotes.values().filter(move |r| r.kind == kind).map(|r| info(r.net, r.dead)).collect::<Vec<_>>();
+        let (players, others) = (of(ENTITY_PLAYER), of(ENTITY_PED));
+        self.peds.update(&mut self.g, self.now, &players);
+        self.passers.update(&mut self.g, self.now, &others);
         self.f.look(&mut self.g, self.now, self.me, self.dead);
-        self.f.step(&mut self.g, self.now, &self.net, self.me, self.dead, &mut self.peds, &mut self.out);
+        self.f.step(&mut self.g, self.now, &self.net, self.me, self.dead, &mut self.peds, &mut self.passers, &mut self.out);
     }
 
     fn frames(&mut self, n: usize) {
@@ -250,6 +253,29 @@ fn the_games_reaction_shows_on_the_copy_for_a_moment() {
 }
 
 #[test]
+fn a_mate_of_the_group_cannot_be_fought_until_they_leave_it() {
+    use seventh_proto::group::{Group, Member, Party};
+    let mut r = Ring::new();
+    let c = r.copy();
+    let of = |net| Member { id: net as i64, name: String::new(), level: 1, net };
+    r.net.party = Some(Party { group: Some(Group { members: vec![of(7), of(BETO)], ..Group::default() }), invites: vec![] });
+    r.g.swings = true;
+    r.frames(20);
+    assert!(!r.g.fair.contains(&c));
+    r.loses(22);
+    r.frames(20);
+    assert!(r.hits().is_empty() && r.copy() == c, "told to nobody");
+    // The group was dissolved.
+    r.net.party = Some(Party::default());
+    r.frames(20);
+    assert!(r.g.fair.contains(&c));
+    r.hits();
+    r.loses(22);
+    r.frame();
+    assert_eq!(r.hits().len(), 1);
+}
+
+#[test]
 fn a_copy_far_away_or_dead_cannot_be_fought_and_can_again() {
     let mut r = Ring::new();
     let c = r.copy();
@@ -262,7 +288,7 @@ fn a_copy_far_away_or_dead_cannot_be_fought_and_can_again() {
     // Made passive by who shows it after a vehicle that was not here: fought all the same.
     let seat = |car| RemoteInfo { seat: Some(crate::remotes::Seat { car, seat: 0 }), ..info(BETO, false) };
     r.peds.update(&mut r.g, r.now, &[seat(None)]);
-    r.f.step(&mut r.g, r.now, &r.net, r.me, false, &mut r.peds, &mut r.out);
+    r.f.step(&mut r.g, r.now, &r.net, r.me, false, &mut r.peds, &mut r.passers, &mut r.out);
     r.frame();
     assert!(!r.g.fair.contains(&c));
     r.frames(10);
@@ -398,8 +424,9 @@ fn the_passers_by_and_those_not_shown_strike_nobody_here() {
     let mut other = view(12, "x");
     other.kind = seventh_proto::ENTITY_PED;
     r.net.remotes.insert(12, other);
+    r.passers.set_fallback(7);
     r.frames(30);
-    let passer = r.peds.get(12).and_then(|p| p.ped).unwrap();
+    let passer = r.passers.get(12).and_then(|p| p.ped).unwrap();
     assert!(!r.g.fair.contains(&passer));
     assert_eq!((r.mine(), r.g.shots.len()), (150, 0));
 }
@@ -413,4 +440,42 @@ fn health_is_told_when_it_changes_and_a_death_at_once() {
     assert_eq!(v.tell(1_610, true, Some(0)), Some(seventh_proto::health(0, true)));
     assert_eq!(v.tell(9_000, true, Some(0)), None);
     assert_eq!(v.tell(9_010, false, None), Some(seventh_proto::health(-1, false)));
+}
+
+#[test]
+fn another_games_guard_is_fought_like_a_player_and_its_shots_are_seen() {
+    const GUARD: u16 = 40;
+    let mut r = Ring::new();
+    r.net.my_id = Some(7);
+    let mut it = view(GUARD, "");
+    it.kind = ENTITY_PED;
+    it.owner = BETO;
+    it.model = Some(seventh_proto::Model { model: 7, look: 0 });
+    r.net.remotes.insert(GUARD, it);
+    r.net.weapons.insert(GUARD, (PISTOL, true));
+    r.passers.set_fallback(7);
+    r.frames(20);
+    let copy = r.passers.get(GUARD).and_then(|p| p.ped).expect("its copy");
+    assert!(!r.g.fair.contains(&copy), "not without a reason");
+    for _ in 0..20 {
+        r.f.foes.insert(GUARD);
+        r.frame();
+    }
+    assert!(r.g.fair.contains(&copy));
+    r.g.view = Some(([0.0, 0.0, 10.0], [0.0, 0.0, 0.0]));
+    r.f.foes.insert(GUARD);
+    r.fire();
+    r.g.health.get_mut(&copy).unwrap().0 -= 30;
+    r.g.harms.insert((copy, r.me));
+    r.f.foes.insert(GUARD);
+    r.frame();
+    assert!(r.hits().iter().any(|h| h.victim == GUARD && h.damage == 30));
+    r.net.fights.lock().unwrap().push_back(Told { from: GUARD, at: r.now, what: Act::Shot([0.0, 0.0, 10.0]) });
+    r.frames(3);
+    assert!(r.g.shots.iter().any(|s| s.0 == copy && s.3 == PISTOL));
+    // What Beto did to a guard of ours is not done to us.
+    let had = r.mine();
+    r.told(Act::Hit(Hit { victim: 41, weapon: PISTOL, damage: 50, kind: Kind::Shot, down: false }));
+    r.frames(3);
+    assert_eq!((r.mine(), r.f.on_ours.len(), r.f.on_ours[0].victim), (had, 1, 41));
 }

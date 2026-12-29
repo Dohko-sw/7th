@@ -423,7 +423,7 @@ covers them.
 - **Where it starts.** Both entry points call
   `larp_gpu::vitals::init("7th", seventh_version())` before the title loads:
   the hosted `run.rs` and the native `native/run.rs`. The version label is
-  `0.9.8.2-7th+<commit>`, so VItals' "compare with another runtime" tells
+  `0.9.9-7th+<commit>`, so VItals' "compare with another runtime" tells
   builds apart. Log line at startup: `vitals: frame facts published ...`.
 - **Install side.** VItals is a ViceHook `.asi`; it goes in `mods\` with VISE
   active (VISE carries the ViceHook compatibility). The launcher library got a
@@ -537,7 +537,7 @@ lives in the upstream launcher interface, not yet in the 7th launcher.
 
 What the batch changes, as a 7th-only feature set on top of 0.9.0.
 
-- **Native benchmark** (`crates/larp-bench`, `larp_gpu::bench`, `apps/larp/src/bench_route.rs`): a camera flight over the built-in route `leonida-7th` (10 zones of 15 s, 192 s) started from the launcher only (`LARP_BENCH_START=1`); when the game's script changes in mid-zone (seen at the day to night change) the zone is flown again, 5 times at most per run, instead of losing the run; one record per present while a zone flies; real frames joined into scenes scored the VItals way (FPS, 1 % low, p99, hitches with causes, microstutters); per frame the CPU phase split from the flight ring (game, submit, present wait, pipeline wait, streaming), GPU busy, draws, VRAM, RAM and pipelines waiting; per scene and run the averaged phases, p99, memory start/end/peak and the bound side. Files under `<install>\benchmarks\<id>\`: `run.json` (written last), `frames.csv` (31 columns), `rapport.txt` (French). `LARP_*` variables of the process go in `run.json` with any name containing TOKEN, SECRET, KEY, PASSWORD or WEBHOOK masked. `LARP_BENCH_START` is excepted from every `bench_mode` gate so the overlay, the spawn hook and the loading cap behave as a normal session. `larp_core::flight` fills its ring on request (`want_frames`) without the dump recorder.
+- **Native benchmark** (`crates/larp-bench`, `larp_gpu::bench`, `apps/larp/src/bench_route.rs`): a camera flight over the built-in route `leonida-7th` (7 scenes, 109 s, since 0.9.9) started from the launcher only (`LARP_BENCH_START=1`); when the game's script changes in mid-zone (seen at the day to night change) the zone is flown again, 5 times at most per run, instead of losing the run; one record per present while a zone flies; real frames joined into scenes scored the VItals way (FPS, 1 % low, p99, hitches with causes, microstutters); per frame the CPU phase split from the flight ring (game, submit, present wait, pipeline wait, streaming), GPU busy, draws, VRAM, RAM and pipelines waiting; per scene and run the averaged phases, p99, memory start/end/peak and the bound side. Files under `<install>\benchmarks\<id>\`: `run.json` (written last), `frames.csv` (31 columns), `rapport.txt` (French). `LARP_*` variables of the process go in `run.json` with any name containing TOKEN, SECRET, KEY, PASSWORD or WEBHOOK masked. `LARP_BENCH_START` is excepted from every `bench_mode` gate so the overlay, the spawn hook and the loading cap behave as a normal session. `larp_core::flight` fills its ring on request (`want_frames`) without the dump recorder.
 - **Overlay v3** (`crates/larp-ingame-ui`, `crates/larp-hle/src/settings/overlay.rs`): the F10 panel is a full-height opaque right panel in the VItals style, all texts French with French decimals; a live strip during a benchmark (frame-time trace, FPS, zone and time left, CPU/GPU/VRAM facts), a results screen that opens on its own at the end (a short summary: the FPS against the target, the proposed settings, one button to send the run to our server; every other figure behind `Détails`); the key-binding panel takes every key and mouse button and carries the two mouse sensitivity sliders; new bindable controls (camera, lean, F5/F6/F8, sensitivity keys). The pipeline compilation screen is a full opaque screen (the 7th logo, wide accent bar, count, percent, help line).
 - **Launcher**: Benchmark tab (runs list, detail card with phases, memory and per-scene table, comparison of two runs, target frame rate). One window at a time (named mutex, the existing window is brought to the front). Round logo as the icon of both executables; sidebar grouped under headings (Jouer, Configurer, Mesurer, Entretenir); the Réglages screen redone (groups, French titles and help, switches, segmented pills, stepped sliders).
 - **Target and proposed settings**: a run aims at a frame rate and ends with the settings that should reach it, scored in percent for quality, performance and fluidity; one click applies them and flies the confirmation run, 6 at most (`docs/benchmark.md`, section 9).
@@ -597,3 +597,45 @@ What the batch changes, as a 7th-only feature set on top of 0.9.0.
 
 - Texture compaction (`LARP_MID_TIER_COMPACT`) was already on by default for cards under 16 GiB in v0.8.1 (32 MiB blocks on a 15,995 MiB card); the 50-minute measurement above came from v0.6.3, which had neither.
 - The trimmer tiers (70/80/88/100 % of budget, `cardmem/trim.rs`) are untouched.
+
+## What a group has (0.9.9, 2026-12-29)
+
+- Seven roles with rights the chief sets, a reputation of seven tiers, a shared account
+  beside one's own in the phone's bank, a base bought from a catalogue, and its chest
+  of weapons (`docs/online.md`, "What a group has"). The protocol did not change.
+
+## Furniture that meets, and that can be picked (0.9.9, 2026-12-29)
+
+- **Side by side.** Pieces only fell on the grid, so two sofas 2.40 m wide could not meet on a grid of
+  25 cm. A piece now goes against the one near it and level with it when both are turned alike
+  (`seventh-house`, `edit/place.rs` `against`); what hangs on a wall does too. Alt still leaves it free.
+- **Picking.** A click took the nearest box, and the box of a corner sofa holds the empty corner too.
+  What stands in the box of a larger piece now goes first, and a second click on the same spot takes
+  the next piece there (`edit/pick.rs` `items`).
+
+## Bases with grounds and a garage (0.9.9, 2026-12-29)
+
+- An administrator draws a base outside, seen from above: its zone, its door, where vehicles are put
+  away and where they come out (`docs/online-housing.md`, "The outside of a base"). The protocol did
+  not change; an older game does not see the grounds nor the garage.
+
+## The engine's own threads from the start (0.9.9, 2026-12-29)
+
+- Lists are recorded on the engine's threads as soon as a session starts instead of after a trial.
+  38.7 fps against 36.3 with frame generation off, on one PC (`docs/rd-v1.md`). The time between two
+  frames is as uneven as before (3.7 ms against 3.4 ms).
+- The benchmark flies seven scenes in 109 s. Runs made on the older route do not compare with it.
+- A correction for the light squares in reflections on glass; not yet seen in the game.
+
+## Online: what one does together (0.9.9, 2026-12-29)
+
+- **Heist activity.** Two teams of 3 to 6, from a phone app; maps drawn by an administrator.
+- **Dealer.** 181 vehicles bought on the phone, kept in the garage of a home or a base, or parked on
+  a place of one's own in the street.
+- **Bank app** with pockets and funds, **administrators' panel** on F6, storage points and furniture
+  one uses, doors locked with a key, and a ready-made furnished flat in the editor
+  (`docs/online-housing.md`).
+- **Characters** are chosen and made in a lit room of ours.
+- **Prompts.** No more button game to start or unlock a car; E, or the pad's left arrow.
+- **Discord presence** (`docs/presence.md`) is in the code and off until an application id is set.
+- The protocol is still 14.

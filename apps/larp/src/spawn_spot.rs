@@ -275,6 +275,8 @@ unsafe extern "system" fn player_ped_id_detour(ctx: *mut c_void) {
     }
     if crate::online::active() {
         crate::online::on_script_tick();
+    } else if crate::doing::active() {
+        crate::doing::on_script_tick();
     }
     if larp_gpu::qa_remote::enabled() {
         let now_qpc = larp_core::flight::qpc_now();
@@ -402,7 +404,6 @@ pub fn install(blake3_hex: &str, base: usize, deferred_mods: &crate::mods::Defer
 
 /// The address that runs `PLAYER_PED_ID` as it was (the detour's trampoline), or 0 when the detour
 /// is not installed. For the online client's own calls of the command.
-#[cfg_attr(not(feature = "online"), allow(dead_code))]
 pub(crate) fn original_player_ped_id() -> usize {
     if DETOUR_INSTALLED.load(Ordering::Acquire) { ORIG_PLAYER_PED_ID.load(Ordering::Acquire) } else { 0 }
 }

@@ -31,6 +31,32 @@ use seventh_proto::look::FIGURES;
 /// A 128-bit entity handle, as the script commands pass it.
 pub type Entity = [u64; 2];
 
+/// A door of the game's own world that is loaded.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MapDoor {
+    /// The game's name for it, the same for every player.
+    pub id: u64,
+    pub at: [f32; 3],
+    pub flags: u32,
+}
+
+impl MapDoor {
+    pub(crate) const LOCKED: u32 = 1;
+    /// It does not move: locked alone, one walks through it.
+    pub(crate) const STILL: u32 = 0x20_0000;
+    /// It is offered to be picked, or broken open.
+    pub(crate) const FORCED: u32 = 0x1FC2;
+
+    pub fn is_locked(&self) -> bool {
+        crate::house::is_locked(self.flags)
+    }
+
+    /// Whether it is as someone turned its key.
+    pub fn is_as(&self, locked: bool) -> bool {
+        self.is_locked() == locked && (self.flags & Self::STILL != 0) == locked
+    }
+}
+
 /// One script command: its id, name and how many argument cells it takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Id {
@@ -130,6 +156,14 @@ pub mod id {
         id(0x9268_240B_6075_56B2, "SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", 3);
     /// `(e, b, b)`
     pub const SET_ENTITY_AS_MISSION_ENTITY: Id = id(0xF7D1_A791_23E6_3D77, "SET_ENTITY_AS_MISSION_ENTITY", 4);
+    /// `()` -> bool: the player put a point on the map; and where, its height not known.
+    pub const IS_WAYPOINT_ACTIVE: Id = id(0x3954_A11B_DFD4_E440, "IS_WAYPOINT_ACTIVE", 0);
+    pub const SET_NEW_WAYPOINT_AT_COORD: Id = id(0x43D5_F41A_ED04_7FF0, "_SET_NEW_WAYPOINT_AT_COORD", 4);
+    pub const GET_WAYPOINT_COORDS: Id = id(0x3C08_78C4_D64C_F2F8, "_GET_WAYPOINT_COORDS", 0);
+    /// `(v)`
+    pub const REQUEST_COLLISION_AT_COORD: Id = id(0x9D5F_CC36_F5C8_DF0E, "REQUEST_COLLISION_AT_COORD", 2);
+    /// `(vehicle, b, i, b)`
+    pub const SET_VEHICLE_ON_GROUND_PROPERLY: Id = id(0xFE1F_80AD_8D9C_CCDA, "SET_VEHICLE_ON_GROUND_PROPERLY", 5);
     pub const SET_ENTITY_VISIBLE: Id = id(0x37B2_7ED0_E86B_4B03, "SET_ENTITY_VISIBLE", 3);
     /// `(e, i alpha, b)`
     pub const SET_ENTITY_ALPHA: Id = id(0xE261_8458_F208_96D4, "SET_ENTITY_ALPHA", 4);
@@ -212,9 +246,10 @@ pub mod id {
     pub const GET_PED_AMMO_TYPE: Id = id(0xCD94_608B_8015_2C74, "GET_PED_AMMO_TYPE_FROM_WEAPON", 3);
     /// `(v from, ptr height, ptr normal)`
     pub const GET_GROUND_Z: Id = id(0x9CE6_1954_D5D6_3565, "GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD", 4);
-    /// `(ptr: a typed object)` -> handle, 0 when refused ([`crate::circle`])
-    pub const CREATE_MARKER: Id = id(0x3EE3_A8ED_B00C_611A, "_CREATE_MARKER", 1);
-    pub const REMOVE_MARKER: Id = id(0xAD5D_E3C4_D6CD_6A2C, "_REMOVE_MARKER", 1);
+    /// `(v from, v to, i what hides, e not this one, i options)` -> a handle, 0 or less: none
+    pub const SIGHT_TEST: Id = id(0x5CE1_AA79_C886_F927, "START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE", 8);
+    /// `(i handle, four ptr of 16 bytes each: hit, end, normal, entity, b)` -> 2 once it is there
+    pub const SIGHT_RESULT: Id = id(0xAEF7_04E2_1217_5383, "GET_SHAPE_TEST_RESULT", 6);
     /// `(ped, h ammo)` -> i
     pub const GET_PED_AMMO: Id = id(0xAA86_B93E_C62D_DFCE, "GET_PED_AMMO_BY_TYPE", 3);
     /// `(ped, h ammo, i, h reason)`: only ever raises it.
@@ -269,6 +304,12 @@ pub mod id {
     pub const IS_PED_SHOOTING: Id = id(0x32F8_0E5E_CB9E_97D7, "IS_PED_SHOOTING", 2);
     /// `(ped, i -1: any, i 0)` -> b
     pub const IS_PED_PERFORMING_MELEE_ACTION: Id = id(0x0667_F028_2335_E6E2, "IS_PED_PERFORMING_MELEE_ACTION", 4);
+    /// `(ped, ped whom, i, i, i, i)`
+    pub const TASK_COMBAT_PED: Id = id(0xF845_3B7B_0E99_1B7B, "TASK_COMBAT_PED", 8);
+    /// `(ped, ped whom or nobody)` -> b
+    pub const IS_PED_IN_COMBAT: Id = id(0x9959_D871_B7A6_0E03, "IS_PED_IN_COMBAT", 4);
+    /// `(ped, i)`
+    pub const SET_PED_ACCURACY: Id = id(0xE2B6_2149_8510_47A3, "SET_PED_ACCURACY", 3);
     /// `(ped, h group)`
     pub const SET_PED_RELATIONSHIP_GROUP_HASH: Id = id(0x7D62_226D_37F5_8B53, "SET_PED_RELATIONSHIP_GROUP_HASH", 3);
     pub const SET_ENTITY_CAN_BE_DAMAGED: Id = id(0x46F1_79E0_F2F9_2ADD, "SET_ENTITY_CAN_BE_DAMAGED", 3);
@@ -303,6 +344,25 @@ pub mod id {
     pub const TASK_KNOCKED_OUT_SET_DURATION: Id = id(0x1E90_8484_004A_DF5C, "_TASK_KNOCKED_OUT_SET_DURATION", 3);
     /// `(ped, b, b)`: lets them end.
     pub const CLEAR_PED_TASKS: Id = id(0xE950_0D32_1E10_C3ED, "CLEAR_PED_TASKS", 4);
+    // What a body does at furniture ([`Game::scenario`] and those after it).
+    /// `(ped, i hash, v, f heading in degrees, i ms, i seated, i put there, i, f, i)`
+    pub const TASK_START_SCENARIO_AT_POSITION: Id = id(0xCB50_C32E_B2E0_9E03, "TASK_START_SCENARIO_AT_POSITION", 12);
+    /// `(ped, i hash, i ms, b with its beginning, i, f, i)`
+    pub const TASK_START_SCENARIO_IN_PLACE_HASH: Id = id(0xEDD6_EAB0_ADB4_ABC9, "TASK_START_SCENARIO_IN_PLACE_HASH", 8);
+    /// `(ped, i hash)`
+    pub const IS_PED_USING_SCENARIO_HASH: Id = id(0xA837_DD93_CB29_53EE, "IS_PED_USING_SCENARIO_HASH", 3);
+    /// `(i dict)`
+    pub const REQUEST_ANIM_DICT: Id = id(0xCDE0_6B4B_579D_5D52, "REQUEST_ANIM_DICT", 1);
+    pub const HAS_ANIM_DICT_LOADED: Id = id(0xFF64_BF35_D800_9017, "HAS_ANIM_DICT_LOADED", 1);
+    /// `(e, &512 bytes)`
+    pub const PLAY_ENTITY_SCRIPTED_ANIM: Id = id(0xB818_030E_885E_113A, "PLAY_ENTITY_SCRIPTED_ANIM", 3);
+    /// `(ped, i tag, v offset)` -> v; for a tag it does not have, the ped's own place
+    pub const GET_PED_BONE_COORDS: Id = id(0xBF17_94B1_E83F_8039, "GET_PED_BONE_COORDS", 5);
+    pub const IS_PED_MALE: Id = id(0x8B77_45B9_9260_A055, "IS_PED_MALE", 2);
+    pub const CLEAR_PED_BLOOD_DAMAGE: Id = id(0x5A5B_A7E8_701D_D98A, "CLEAR_PED_BLOOD_DAMAGE", 2);
+    pub const CLEAR_PED_WETNESS: Id = id(0x255B_C181_638D_F889, "CLEAR_PED_WETNESS", 2);
+    /// `(ped, f)`
+    pub const SET_PED_WETNESS_AMOUNT: Id = id(0x8F17_5D34_0630_0A44, "_SET_PED_WETNESS_AMOUNT", 3);
     /// `(e, i -1: the whole of it)` -> v, m/s
     pub const GET_ENTITY_VELOCITY: Id = id(0x2730_6B56_B7FA_2D4E, "GET_ENTITY_VELOCITY", 3);
     /// `(e, i order)` -> v, radians
@@ -324,6 +384,16 @@ pub mod id {
     pub const SET_ENTITY_AS_NO_LONGER_NEEDED: Id = id(0xE9D4_698B_B68E_2D07, "SET_ENTITY_AS_NO_LONGER_NEEDED", 1);
     /// `(vehicle, b on, b at once, b)`
     pub const SET_VEHICLE_ENGINE_ON: Id = id(0x3465_D187_49B3_05EB, "SET_VEHICLE_ENGINE_ON", 5);
+    /// `(vehicle)` -> i: 0 none, 1 unlocked
+    pub const GET_VEHICLE_DOOR_LOCK_STATUS: Id = id(0xB0DB_962C_3798_02EB, "GET_VEHICLE_DOOR_LOCK_STATUS", 2);
+    /// `(vehicle, i)`
+    pub const SET_VEHICLE_DOORS_LOCKED: Id = id(0xF8A2_AA26_6908_7595, "SET_VEHICLE_DOORS_LOCKED", 3);
+    /// `(vehicle)` -> b: either of the two below is set. The three are named by FasterMP.
+    pub const VEHICLE_IS_KEY_LOCKED: Id = id(0x4ED3_FB8C_7EAA_94AF, "VEHICLE_IS_KEY_LOCKED", 2);
+    /// `(vehicle, b)`: it asks for a key until it has run.
+    pub const SET_VEHICLE_NEEDS_KEYS: Id = id(0xE0EF_4FFB_6A7C_23C7, "SET_VEHICLE_NEEDS_KEYS", 3);
+    /// `(vehicle, b)`: it asks for one whatever it did.
+    pub const SET_VEHICLE_NEVER_UNLOCKS: Id = id(0xEF71_85CF_3B34_C7C6, "SET_VEHICLE_NEVER_UNLOCKS", 3);
     pub const IS_VEHICLE_ON_ALL_WHEELS: Id = id(0xD69A_B11F_F2A2_EE6A, "IS_VEHICLE_ON_ALL_WHEELS", 2);
     /// `(vehicle, i seat)` -> e; -1 is the driver's
     pub const GET_PED_IN_VEHICLE_SEAT: Id = id(0x8F49_AC99_44BF_22DD, "GET_PED_IN_VEHICLE_SEAT", 3);
@@ -439,6 +509,10 @@ pub mod id {
     pub const SET_VEHICLE_CAN_BREAK: Id = id(0x4B9B_99EE_3A12_62A6, "SET_VEHICLE_CAN_BREAK", 3);
     pub const SET_VEHICLE_WHEELS_CAN_BREAK: Id = id(0xFD8A_0488_7C6E_C83B, "SET_VEHICLE_WHEELS_CAN_BREAK", 3);
     pub const SET_VEHICLE_CAN_BE_VISIBLY_DAMAGED: Id = id(0x17EE_ABE3_B407_ECE5, "SET_VEHICLE_CAN_BE_VISIBLY_DAMAGED", 3);
+    /// A door of the world: which layer of flags, those meant, those of them on, those let go.
+    pub const REQUEST_SET_DOOR_FLAGS: Id = id(0x3952_69F1_9E3F_424E, "REQUEST_SET_DOOR_FLAGS", 5);
+    /// The door, at once or not, 0.
+    pub const CLOSE_DOOR: Id = id(0xA1F2_7C0D_57E6_73AA, "CLOSE_DOOR", 3);
     pub const SET_VEHICLE_STRONG: Id = id(0x3607_7FC2_54CE_AAEA, "SET_VEHICLE_STRONG", 3);
     pub const SET_DISABLE_VEHICLE_ENGINE_FIRES: Id = id(0xD4F9_46A1_2EB9_11A0, "SET_DISABLE_VEHICLE_ENGINE_FIRES", 3);
     pub const SET_DISABLE_VEHICLE_PETROL_TANK_DAMAGE: Id = id(0x5DFF_E3EB_A86A_0418, "SET_DISABLE_VEHICLE_PETROL_TANK_DAMAGE", 3);
@@ -463,9 +537,43 @@ pub struct Ways {
 
 /// The action that takes the game's phone out.
 const PHONE_ACTION: u32 = 0x4CF8_71D0;
+/// What a body held still must not do, on foot and at the wheel. The first three walk: pressed on a
+/// body without collision, they stopped the game for others (FasterMP's issue 562).
+const STILL: [u32; 15] = [
+    crate::clothes::joaat("input_", "move_ud"),
+    crate::clothes::joaat("input_", "move_lr"),
+    crate::clothes::joaat("input_", "move_up_only"),
+    crate::clothes::joaat("input_", "sprint"),
+    crate::clothes::joaat("input_", "jump"),
+    crate::clothes::joaat("input_", "enter"),
+    crate::clothes::joaat("input_", "attack"),
+    crate::clothes::joaat("input_", "aim"),
+    crate::clothes::joaat("input_", "melee_attack"),
+    crate::clothes::joaat("input_", "melee_grapple"),
+    crate::clothes::joaat("input_", "veh_accelerate"),
+    crate::clothes::joaat("input_", "veh_brake"),
+    crate::clothes::joaat("input_", "veh_move_lr"),
+    crate::clothes::joaat("input_", "veh_handbrake"),
+    crate::clothes::joaat("input_", "veh_exit"),
+];
 
 /// Every command, for the check at install.
-pub const ALL: [Id; 222] = [
+pub const ALL: [Id; 248] = [
+    id::SET_NEW_WAYPOINT_AT_COORD,
+    id::REQUEST_SET_DOOR_FLAGS,
+    id::CLOSE_DOOR,
+    id::TASK_COMBAT_PED,
+    id::IS_PED_IN_COMBAT,
+    id::SET_PED_ACCURACY,
+    id::GET_VEHICLE_DOOR_LOCK_STATUS,
+    id::SET_VEHICLE_DOORS_LOCKED,
+    id::VEHICLE_IS_KEY_LOCKED,
+    id::SET_VEHICLE_NEEDS_KEYS,
+    id::SET_VEHICLE_NEVER_UNLOCKS,
+    id::IS_WAYPOINT_ACTIVE,
+    id::GET_WAYPOINT_COORDS,
+    id::REQUEST_COLLISION_AT_COORD,
+    id::SET_VEHICLE_ON_GROUND_PROPERLY,
     id::TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD,
     id::CREATE_OBJECT,
     id::DELETE_OBJECT,
@@ -685,9 +793,20 @@ pub const ALL: [Id; 222] = [
     id::TASK_KNOCKED_OUT,
     id::TASK_KNOCKED_OUT_SET_DURATION,
     id::CLEAR_PED_TASKS,
+    id::TASK_START_SCENARIO_AT_POSITION,
+    id::TASK_START_SCENARIO_IN_PLACE_HASH,
+    id::IS_PED_USING_SCENARIO_HASH,
+    id::REQUEST_ANIM_DICT,
+    id::HAS_ANIM_DICT_LOADED,
+    id::PLAY_ENTITY_SCRIPTED_ANIM,
+    id::GET_PED_BONE_COORDS,
+    id::IS_PED_MALE,
+    id::CLEAR_PED_BLOOD_DAMAGE,
+    id::CLEAR_PED_WETNESS,
+    id::SET_PED_WETNESS_AMOUNT,
     id::GET_GROUND_Z,
-    id::CREATE_MARKER,
-    id::REMOVE_MARKER,
+    id::SIGHT_TEST,
+    id::SIGHT_RESULT,
 ];
 
 /// The names of the commands `has` does not know.
@@ -820,6 +939,14 @@ pub trait Game {
     /// The game may take it away as any other.
     fn let_go(&mut self, e: Entity);
     fn engine_on(&mut self, vehicle: Entity);
+    /// The engine is off and would run; `None`: it cannot be read.
+    fn engine_waits(&mut self, vehicle: Entity) -> Option<bool>;
+    /// The lock of its doors, in the game's own words, and another put on it.
+    fn door_lock(&mut self, vehicle: Entity) -> Option<i32>;
+    fn set_door_lock(&mut self, vehicle: Entity, lock: i32);
+    /// The game asks for its key and does not start it, and asks no more ([`crate::theft`]).
+    fn needs_key(&mut self, vehicle: Entity) -> Option<bool>;
+    fn free_key(&mut self, vehicle: Entity);
     /// The state it is in; `open`: the doors open at the last look, `me`: the player, who drives it.
     fn condition(&mut self, vehicle: Entity, open: u8, me: Option<Entity>) -> Option<Condition>;
     /// Something done to a copy.
@@ -905,7 +1032,7 @@ pub trait Game {
     fn belongings(&mut self) -> Option<Bag> {
         None
     }
-    /// Asks for `n` of a counted thing in it; the game does it some frames later.
+    /// Asks for `n` of a counted thing in it, 0 for none; the game does it some frames later.
     fn set_stack(&mut self, _item: u32, _slot: u32, _n: u32) -> bool {
         false
     }
@@ -914,9 +1041,10 @@ pub trait Game {
     fn repair(&mut self, vehicle: Entity);
     /// The height of the ground under a place, if any is loaded.
     fn ground(&mut self, from: [f32; 3]) -> Option<f32>;
-    /// The game's own mark on the ground, a ring this wide; `None`: refused.
-    fn mark(&mut self, at: [f32; 3], radius: f32) -> Option<i32>;
-    fn unmark(&mut self, mark: i32);
+    /// Whether nothing stands between two places; `None`: it cannot be told.
+    fn sees(&mut self, _from: [f32; 3], _to: [f32; 3]) -> Option<bool> {
+        None
+    }
     /// On the frame of a shot.
     fn shooting(&mut self, ped: Entity) -> bool;
     /// A weapon that fires bullets: neither thrown nor swung, no launcher.
@@ -935,6 +1063,14 @@ pub trait Game {
     fn set_health(&mut self, _e: Entity, _health: i32, _by: Option<Entity>) {}
     /// A passive ped the player may fight, and who takes harm from the player alone.
     fn make_fair(&mut self, _ped: Entity) {}
+    /// A person of ours whom the player fights and who fights the player, and nothing else;
+    /// `accuracy`: in hundredths.
+    fn make_guard(&mut self, _ped: Entity, _accuracy: i32) {}
+    /// The ped fights another by the game's own means, and whether it is at it.
+    fn attack(&mut self, _ped: Entity, _whom: Entity) {}
+    fn fighting(&mut self, _ped: Entity) -> bool {
+        false
+    }
     /// What armour the ped wears still takes.
     fn armour(&mut self, _ped: Entity) -> f32 {
         0.0
@@ -1011,6 +1147,20 @@ pub trait Game {
     fn hide_body(&mut self, ped: Entity, hide: bool);
     /// Nothing hurts it and its health is full; or it can be hurt again.
     fn spare(&mut self, _ped: Entity, _on: bool) {}
+    /// Seen or not, and nothing else.
+    fn show(&mut self, _ped: Entity, _on: bool) {}
+    /// For this frame the player's body neither walks, jumps, strikes nor drives.
+    fn keep_still(&mut self) {}
+    /// The point the player put on the map; its height is not known.
+    fn waypoint(&mut self) -> Option<[f32; 2]> {
+        None
+    }
+    /// Puts it there, as a click on the map does.
+    fn set_waypoint(&mut self, _at: [f32; 2]) {}
+    /// The ground there is wanted.
+    fn want_ground(&mut self, _at: [f32; 3]) {}
+    /// Back on its wheels where it is.
+    fn upright(&mut self, _vehicle: Entity) {}
     /// Invincible, no ragdoll, no reactions, a mission entity, visible.
     fn make_passive(&mut self, ped: Entity);
     fn delete_ped(&mut self, ped: Entity);
@@ -1083,6 +1233,12 @@ pub trait Game {
     fn model_size(&mut self, _model: u64) -> Option<([f32; 3], [f32; 3])> {
         None
     }
+    /// The doors of the world within this many metres; `None`: they cannot be told.
+    fn map_doors(&mut self, _here: [f32; 3], _reach: f32) -> Option<Vec<MapDoor>> {
+        None
+    }
+    /// One of them locked, or opened; `None`: as the game has it.
+    fn set_map_door(&mut self, _door: u64, _locked: Option<bool>) {}
     /// Starts the creation of an object: a ticket for [`Game::poll_ped`].
     fn start_object(&mut self, _model: u64, _pos: [f32; 3]) -> Option<u32> {
         None
@@ -1108,6 +1264,37 @@ pub trait Game {
     /// As in a room of the game's without windows: no sun, no moon, no wind, and a clear sky that
     /// stays; or all of it as the game has it again.
     fn indoors(&mut self, _on: bool) {}
+
+    // What a body does at furniture.
+    /// Starts one of the game's scenarios, until another task: at a place and a heading (radians),
+    /// on a seat when `seated`; or where the ped is.
+    fn scenario(&mut self, _ped: Entity, _hash: u32, _at: Option<([f32; 3], f32)>, _seated: bool) {}
+    fn in_scenario(&mut self, _ped: Entity, _hash: u32) -> bool {
+        false
+    }
+    /// Plays a clip of the game's again and again; false until its dictionary is there.
+    fn play_clip(&mut self, _ped: Entity, _dict: &str, _clip: &str) -> bool {
+        false
+    }
+    /// Ends what it does, the way it ends by itself.
+    fn end_scenario(&mut self, _ped: Entity) {}
+    /// Its middle there, whatever it does going on.
+    fn hold_at(&mut self, ped: Entity, pos: [f32; 3]) {
+        self.set_coords_no_offset(ped, pos);
+    }
+    /// Whether things stop it.
+    fn solid(&mut self, _ped: Entity, _on: bool) {}
+    /// Where a bone is, by its tag; `None`: the ped does not have it.
+    fn bone(&mut self, _ped: Entity, _tag: u16) -> Option<[f32; 3]> {
+        None
+    }
+    fn is_male(&mut self, _ped: Entity) -> bool {
+        true
+    }
+    /// Wet through, or dry.
+    fn wet(&mut self, _ped: Entity, _on: bool) {}
+    /// Takes blood and earth off its skin and its clothes.
+    fn wash(&mut self, _ped: Entity) {}
 }
 
 /// What a ped is made in.
@@ -1155,6 +1342,23 @@ pub struct GameNatives {
     /// Commands that are not bound, logged once each.
     warned: HashMap<u64, ()>,
     camera: Option<Camera>,
+    /// The last clips asked for: the game may read them after the call.
+    clips: std::collections::VecDeque<Box<Clip>>,
+}
+
+/// What `PLAY_ENTITY_SCRIPTED_ANIM` reads, as FasterMP found it (`mods/sixm/src/anim.rs`).
+#[repr(C, align(16))]
+struct Clip([u32; 128]);
+
+impl Clip {
+    fn new(dict: u32, clip: u32) -> Box<Clip> {
+        let one = 1.0f32.to_bits();
+        let mut c = Box::new(Clip([0; 128]));
+        (c.0[2], c.0[3]) = (dict, clip);
+        // Its speed, then two shares of the body; how long: always; again at its end.
+        (c.0[5], c.0[6], c.0[7], c.0[10], c.0[14]) = (one, one, one, u32::MAX, 0x4001);
+        c
+    }
 }
 
 impl GameNatives {
@@ -1174,7 +1378,7 @@ impl GameNatives {
         camera: Option<Camera>,
     ) -> Self {
         let pedals = Pedals::at(title.base());
-        GameNatives { n, pedals, whole: HashSet::new(), title, clothes, wallet, pockets, tailor, shapes, manners, solo, crowd, faces: Faces::default(), bodies, warned: HashMap::new(), camera }
+        GameNatives { n, pedals, whole: HashSet::new(), title, clothes, wallet, pockets, tailor, shapes, manners, solo, crowd, faces: Faces::default(), bodies, warned: HashMap::new(), camera, clips: Default::default() }
     }
 
     pub fn faults_spent(&self) -> bool {
@@ -1415,6 +1619,33 @@ impl Game for GameNatives {
 
     fn engine_on(&mut self, vehicle: Entity) {
         let _ = self.call(&id::SET_VEHICLE_ENGINE_ON, &e2(vehicle, &[1, 1, 0]));
+    }
+
+    fn engine_waits(&mut self, v: Entity) -> Option<bool> {
+        let runs = self.bool(&id::GET_IS_VEHICLE_ENGINE_RUNNING, &v)?;
+        let health = self.call(&id::GET_VEHICLE_ENGINE_HEALTH, &v).map(|r| f32::from_bits(r[0] as u32))?;
+        Some(!runs && health > 0.0)
+    }
+
+    fn door_lock(&mut self, v: Entity) -> Option<i32> {
+        self.call(&id::GET_VEHICLE_DOOR_LOCK_STATUS, &v).map(|r| r[0] as i32)
+    }
+
+    fn set_door_lock(&mut self, v: Entity, lock: i32) {
+        // It may be gone since it was unlocked.
+        if self.entity_exists(v) {
+            let _ = self.call(&id::SET_VEHICLE_DOORS_LOCKED, &e2(v, &[lock as u32 as u64]));
+        }
+    }
+
+    fn needs_key(&mut self, v: Entity) -> Option<bool> {
+        self.bool(&id::VEHICLE_IS_KEY_LOCKED, &v)
+    }
+
+    fn free_key(&mut self, v: Entity) {
+        for bit in [&id::SET_VEHICLE_NEEDS_KEYS, &id::SET_VEHICLE_NEVER_UNLOCKS] {
+            let _ = self.call(bit, &e2(v, &[0]));
+        }
     }
 
     fn condition(&mut self, v: Entity, open: u8, me: Option<Entity>) -> Option<Condition> {
@@ -1836,29 +2067,24 @@ impl Game for GameNatives {
         found.filter(|f| *f && z.is_finite() && z.abs() >= 0.1).map(|_| z)
     }
 
-    fn mark(&mut self, at: [f32; 3], radius: f32) -> Option<i32> {
-        // Kind "model" and its cylinder with a ring on the ground.
-        const MODEL_KIND: u64 = 0x5BEA_AD65_474B_79D6;
-        const CYLINDER: u32 = 0x94FD_AE17;
+    fn sees(&mut self, from: [f32; 3], to: [f32; 3]) -> Option<bool> {
+        // The map, vehicles, people, objects and glass; what one walks through hides nothing.
+        const HIDES: u64 = 1 | 2 | 4 | 8 | 16;
+        const PASSES: u64 = 4;
         #[repr(C, align(16))]
-        struct Object([u32; 32]);
-        let table = [0u64, 0, MODEL_KIND];
-        let mut o = Object([0; 32]);
-        // The game reads its vectors aligned, the object starting 8 bytes past a 16-byte boundary.
-        let mut put = |offset: usize, words: &[u32]| o.0[2 + offset / 4..][..words.len()].copy_from_slice(words);
-        let to = table.as_ptr() as u64;
-        put(0x00, &[to as u32, (to >> 32) as u32]);
-        put(0x08, &[CYLINDER]);
-        put(0x18, &at.map(f32::to_bits));
-        put(0x28, &[crate::clothes::joaat("", "color_blue")]);
-        put(0x48, &[radius, radius, 1.0, 1.0].map(f32::to_bits));
-        put(0x58, &[1f32.to_bits()]);
-        let object = o.0[2..].as_mut_ptr() as u64;
-        self.call(&id::CREATE_MARKER, &[object]).map(|r| r[0] as i32).filter(|&m| m != 0)
-    }
-
-    fn unmark(&mut self, mark: i32) {
-        let _ = self.call(&id::REMOVE_MARKER, &[mark as u32 as u64]);
+        struct Cells([[u64; 2]; 4]);
+        let (a, b) = (vector_cells(from), vector_cells(to));
+        let probe = self.call(&id::SIGHT_TEST, &[a[0], a[1], b[0], b[1], HIDES, 0, 0, PASSES])?[0] as i32;
+        if probe <= 0 {
+            return None;
+        }
+        let mut out = Cells([[0; 2]; 4]);
+        let at = out.0.as_mut_ptr();
+        let cells: [u64; 4] = std::array::from_fn(|i| at.wrapping_add(i) as u64);
+        let state = self.call(&id::SIGHT_RESULT, &[probe as u64, cells[0], cells[1], cells[2], cells[3], 0])?[0] as i32;
+        // SAFETY: written by the command just called, through the address it was given.
+        let hit = unsafe { std::ptr::read_volatile(at) }[0] & 0xFF;
+        (state == 2).then_some(hit == 0)
     }
 
     fn repair(&mut self, vehicle: Entity) {
@@ -1898,6 +2124,25 @@ impl Game for GameNatives {
         let _ = self.call(&id::SET_ENTITY_ONLY_DAMAGED_BY_PLAYER, &e2(ped, &[1]));
         let _ = self.call(&id::SET_ENTITY_CAN_BE_DAMAGED, &e2(ped, &[1]));
         let _ = self.call(&id::SET_ENTITY_INVINCIBLE, &e2(ped, &[0]));
+    }
+
+    fn make_guard(&mut self, ped: Entity, accuracy: i32) {
+        let _ = self.call(&id::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, &e2(ped, &[1]));
+        self.make_fair(ped);
+        // Not the copies' group: the player takes nothing from that one while another's shots are
+        // shown (`shield`).
+        let _ = self.call(&id::SET_PED_RELATIONSHIP_GROUP_HASH, &e2(ped, &[crate::atlas::joaat("SECURITY_GUARD") as u64]));
+        let _ = self.call(&id::SET_PED_ACCURACY, &e2(ped, &[accuracy.clamp(0, 100) as u64]));
+    }
+
+    fn attack(&mut self, ped: Entity, whom: Entity) {
+        // As VI:MP calls it on its copies, where it is seen to work.
+        let _ = self.call(&id::TASK_COMBAT_PED, &e2(ped, &[whom[0], whom[1], 0, 0, 0, 0]));
+    }
+
+    fn fighting(&mut self, ped: Entity) -> bool {
+        // Against anyone.
+        self.bool(&id::IS_PED_IN_COMBAT, &e2(ped, &[0, 0])).unwrap_or(false)
     }
 
     fn armour(&mut self, ped: Entity) -> f32 {
@@ -2168,6 +2413,42 @@ impl Game for GameNatives {
         let _ = self.call(&id::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, &e2(ped, &[on]));
     }
 
+    fn show(&mut self, ped: Entity, on: bool) {
+        let _ = self.call(&id::SET_ENTITY_VISIBLE, &e2(ped, &[on as u64]));
+    }
+
+    fn keep_still(&mut self) {
+        for action in STILL {
+            let _ = self.call(&id::DISABLE_CONTROL_ACTION, &[0, action as u64, 0]);
+        }
+    }
+
+    fn waypoint(&mut self) -> Option<[f32; 2]> {
+        self.bool(&id::IS_WAYPOINT_ACTIVE, &[]).filter(|on| *on)?;
+        let at = vector_from(&self.call(&id::GET_WAYPOINT_COORDS, &[])?);
+        (at[0].is_finite() && at[1].is_finite()).then_some([at[0], at[1]])
+    }
+
+    fn set_waypoint(&mut self, at: [f32; 2]) {
+        // The command tells the scripts at once when one is running, on that one's own stack, and
+        // the game can stop there. As from the map, with none running, they are told in their turn
+        // (found by FasterMP, GPL-3.0: `sixm-host`, `OUTSIDE_A_RUN`).
+        let Some(_none) = self.title.no_script() else {
+            tracing::warn!("online: the point was not put on the map: the running script is not known");
+            return;
+        };
+        let _ = self.call(&id::SET_NEW_WAYPOINT_AT_COORD, &[f32_cell(at[0]), f32_cell(at[1]), f32_cell(0.0), 0]);
+    }
+
+    fn want_ground(&mut self, at: [f32; 3]) {
+        let _ = self.call(&id::REQUEST_COLLISION_AT_COORD, &vector_cells(at));
+    }
+
+    fn upright(&mut self, vehicle: Entity) {
+        // As FasterMP calls it.
+        let _ = self.call(&id::SET_VEHICLE_ON_GROUND_PROPERLY, &e2(vehicle, &[0, 0, 0]));
+    }
+
     fn spare(&mut self, ped: Entity, on: bool) {
         let _ = self.call(&id::SET_ENTITY_CAN_BE_DAMAGED, &e2(ped, &[!on as u64]));
         if let (true, Some((health, most))) = (on, self.health_of(ped))
@@ -2370,6 +2651,93 @@ impl Game for GameNatives {
         let _ = self.call(&id::SET_MODEL_AS_NO_LONGER_NEEDED, &[model]);
     }
 
+    fn scenario(&mut self, ped: Entity, hash: u32, at: Option<([f32; 3], f32)>, seated: bool) {
+        // Both as FasterMP calls them (`race_organizers.rs`, `scenario.rs`): -1 is until told
+        // otherwise, -1.0 whatever the game has. This one takes degrees.
+        let (until, any) = (-1i32 as u32 as u64, f32_cell(-1.0));
+        let _ = match at {
+            Some((at, heading)) => {
+                let v = vector_cells(at);
+                let args = [hash as u64, v[0], v[1], f32_cell(heading.to_degrees()), until, seated as u64, 0, 0, any, 0];
+                self.call(&id::TASK_START_SCENARIO_AT_POSITION, &e2(ped, &args))
+            }
+            None => self.call(&id::TASK_START_SCENARIO_IN_PLACE_HASH, &e2(ped, &[hash as u64, until, 1, 0, any, 0])),
+        };
+    }
+
+    fn in_scenario(&mut self, ped: Entity, hash: u32) -> bool {
+        self.bool(&id::IS_PED_USING_SCENARIO_HASH, &e2(ped, &[hash as u64])).unwrap_or(false)
+    }
+
+    fn play_clip(&mut self, ped: Entity, dict: &str, clip: &str) -> bool {
+        let (dict, clip) = (crate::clothes::joaat("", dict), crate::clothes::joaat("", clip));
+        let _ = self.call(&id::REQUEST_ANIM_DICT, &[dict as u64]);
+        if !self.bool(&id::HAS_ANIM_DICT_LOADED, &[dict as u64]).unwrap_or(false) {
+            return false;
+        }
+        let what = Clip::new(dict, clip);
+        let done = self.call(&id::PLAY_ENTITY_SCRIPTED_ANIM, &e2(ped, &[what.0.as_ptr() as u64])).is_some();
+        self.clips.push_back(what);
+        if self.clips.len() > 4 {
+            self.clips.pop_front();
+        }
+        done
+    }
+
+    fn end_scenario(&mut self, ped: Entity) {
+        let _ = self.call(&id::CLEAR_PED_TASKS, &e2(ped, &[1, 0]));
+    }
+
+    fn hold_at(&mut self, ped: Entity, pos: [f32; 3]) {
+        // As FasterMP keeps its people's tasks: the first flag.
+        let v = vector_cells(pos);
+        let _ = self.call(&id::SET_ENTITY_COORDS_NO_OFFSET, &e2(ped, &[v[0], v[1], 1, 0, 0, f32_cell(0.0)]));
+    }
+
+    fn solid(&mut self, ped: Entity, on: bool) {
+        let _ = self.call(&id::SET_ENTITY_COLLISION, &e2(ped, &[on as u64, on as u64, 0]));
+    }
+
+    fn bone(&mut self, ped: Entity, tag: u16) -> Option<[f32; 3]> {
+        let own = self.coords(ped)?;
+        let at = vector_from(&self.call(&id::GET_PED_BONE_COORDS, &e2(ped, &[tag as u64, 0, 0]))?);
+        // An unknown tag gives the ped's own place.
+        (at.iter().all(|c| c.is_finite()) && (0..3).any(|k| (at[k] - own[k]).abs() > 1e-4)).then_some(at)
+    }
+
+    fn is_male(&mut self, ped: Entity) -> bool {
+        self.bool(&id::IS_PED_MALE, &ped).unwrap_or(true)
+    }
+
+    fn wet(&mut self, ped: Entity, on: bool) {
+        let _ = match on {
+            true => self.call(&id::SET_PED_WETNESS_AMOUNT, &e2(ped, &[f32_cell(1.0)])),
+            false => self.call(&id::CLEAR_PED_WETNESS, &ped),
+        };
+    }
+
+    fn wash(&mut self, ped: Entity) {
+        let _ = self.call(&id::CLEAR_PED_BLOOD_DAMAGE, &ped);
+    }
+
+    fn map_doors(&mut self, here: [f32; 3], reach: f32) -> Option<Vec<MapDoor>> {
+        crate::house::doors_near(here, reach)
+    }
+
+    fn set_map_door(&mut self, door: u64, locked: Option<bool>) {
+        let own = MapDoor::LOCKED | MapDoor::STILL;
+        // The scripts' layer of flags alone: what the game has under it is never written over.
+        let [meant, on, let_go] = match locked {
+            Some(true) => [own | MapDoor::FORCED, own, 0],
+            Some(false) => [own, 0, MapDoor::FORCED],
+            None => [0, 0, own | MapDoor::FORCED],
+        };
+        if locked == Some(true) {
+            let _ = self.call(&id::CLOSE_DOOR, &[door, 1, 0]);
+        }
+        let _ = self.call(&id::REQUEST_SET_DOOR_FLAGS, &[door, 0, meant.into(), on.into(), let_go.into()]);
+    }
+
     fn model_size(&mut self, model: u64) -> Option<([f32; 3], [f32; 3])> {
         if !self.model_valid(model) {
             return None;
@@ -2475,8 +2843,10 @@ mod tests {
         assert_eq!(id::GET_IS_LOADING_SCREEN_ACTIVE.hash, larp_weather::game::id::GET_IS_LOADING_SCREEN_ACTIVE);
         assert_eq!(id::IS_SCREEN_FADED_OUT.hash, larp_weather::game::id::IS_SCREEN_FADED_OUT);
         assert_eq!(id::GET_GAME_TIMER.hash, larp_weather::game::id::GET_GAME_TIMER);
-        assert_eq!(ALL.len(), 222);
+        assert_eq!(ALL.len(), 248);
         assert_eq!(PHONE_ACTION, crate::clothes::joaat("input_", "phone"));
+        // As FasterMP has seen them work: jump, enter, attack, aim, strike, grapple.
+        assert_eq!(STILL[4..10], [0xD9D0_E1C0, 0xCEFD_9220, 0x07CE_1E61, 0xF84F_A74F, 0xB2F3_77E8, 0x2277_FAE9]);
     }
 
     #[test]

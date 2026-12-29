@@ -42,7 +42,7 @@ impl Arms {
     }
 
     /// One frame. `own`: the player's ped, only ever looked at.
-    pub fn step(&mut self, g: &mut impl Game, now: u64, net: &Shared, own: Entity, peds: &RemotePeds) -> Option<Outgoing> {
+    pub fn step(&mut self, g: &mut impl Game, now: u64, net: &Shared, own: Entity, peds: &RemotePeds, passers: &RemotePeds) -> Option<Outgoing> {
         if net.session != self.session {
             *self = Arms { session: net.session, ..Arms::default() };
         }
@@ -52,7 +52,7 @@ impl Arms {
         self.next = now + LOOK_EVERY_MS;
         self.hands.retain(|id, _| net.remotes.contains_key(id));
         for (id, r) in &net.remotes {
-            let Some(ped) = peds.get(*id).and_then(|p| p.ped).filter(|&p| p != own && !r.dead) else { continue };
+            let Some(ped) = peds.get(*id).or_else(|| passers.get(*id)).and_then(|p| p.ped).filter(|&p| p != own && !r.dead) else { continue };
             let wants = net.weapons.get(id).map(|w| w.0);
             self.hands.entry(*id).or_default().bring(g, now, *id, ped, wants);
         }
@@ -167,16 +167,16 @@ mod tests {
         let me = g.player.unwrap();
         let mut a = Arms::default();
         net.weapons.insert(3, (RIFLE, true));
-        (0..100).for_each(|i| _ = a.step(&mut g, 1_000 + i * 16, &net, me, &peds));
+        (0..100).for_each(|i| _ = a.step(&mut g, 1_000 + i * 16, &net, me, &peds, &RemotePeds::default()));
         assert_eq!(g.log, [format!("give {copy:?} {RIFLE:x}"), format!("hold {copy:?} {RIFLE:x}")]);
         g.log.clear();
         net.weapons.insert(3, (PISTOL, false));
-        (0..100).for_each(|i| _ = a.step(&mut g, 5_000 + i * 16, &net, me, &peds));
+        (0..100).for_each(|i| _ = a.step(&mut g, 5_000 + i * 16, &net, me, &peds, &RemotePeds::default()));
         let held = format!("hold {copy:?} {PISTOL:x}");
         assert_eq!(g.log, [format!("give {copy:?} {PISTOL:x}"), held.clone(), format!("take {copy:?} {RIFLE:x}"), held]);
         g.log.clear();
         net.weapons.clear();
-        (0..100).for_each(|i| _ = a.step(&mut g, 9_000 + i * 16, &net, me, &peds));
+        (0..100).for_each(|i| _ = a.step(&mut g, 9_000 + i * 16, &net, me, &peds, &RemotePeds::default()));
         assert_eq!(g.log, [format!("take {copy:?} {PISTOL:x}")]);
         assert!(!g.log.iter().any(|l| l.contains(&format!("{me:?}"))), "never the player");
     }
@@ -188,12 +188,12 @@ mod tests {
         g.nothing_comes = true;
         let mut a = Arms::default();
         net.weapons.insert(3, (RIFLE, true));
-        (0..1_000).for_each(|i| _ = a.step(&mut g, i * 16, &net, me, &peds));
+        (0..1_000).for_each(|i| _ = a.step(&mut g, i * 16, &net, me, &peds, &RemotePeds::default()));
         assert_eq!(g.log.iter().filter(|l| l.starts_with("give")).count(), 3);
         g.log.clear();
         // What is no weapon at all is never asked for.
         net.weapons.insert(3, (0, false));
-        (0..1_000).for_each(|i| _ = a.step(&mut g, 20_000 + i * 16, &net, me, &peds));
+        (0..1_000).for_each(|i| _ = a.step(&mut g, 20_000 + i * 16, &net, me, &peds, &RemotePeds::default()));
         assert!(g.log.is_empty(), "{:?}", g.log);
     }
 
@@ -206,7 +206,7 @@ mod tests {
         for i in 0..100u64 {
             g.in_hand = (20..60).contains(&i).then_some(PISTOL);
             g.aiming = (40..80).contains(&i);
-            if let Some(Outgoing::Node { node, data }) = a.step(&mut g, i * 100, &net, me, &peds) {
+            if let Some(Outgoing::Node { node, data }) = a.step(&mut g, i * 100, &net, me, &peds, &RemotePeds::default()) {
                 assert_eq!(node, NODE_WEAPON);
                 told.push(read_weapon(&data).unwrap());
             }

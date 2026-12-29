@@ -8,6 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::hollow::{self, Hollow};
 use crate::uses::Use;
 
 pub const MOST_WALLS: usize = 160;
@@ -18,6 +19,10 @@ pub const MOST_LIGHTS: usize = 32;
 /// The ground floor among them. The limits above are for all of them together.
 pub const MOST_STOREYS: usize = 4;
 pub const MOST_STAIRS: usize = 8;
+/// Cut in ceilings and in floors.
+pub const MOST_HOLLOWS: usize = 24;
+/// They all open the same storage: this many are for a large base.
+pub const MOST_STASHES: usize = 20;
 /// From a ceiling to the floor above it.
 pub const SLAB: i32 = 25;
 /// How wide a flight of stairs is.
@@ -32,7 +37,9 @@ pub const THICK: std::ops::RangeInclusive<i32> = 8..=50;
 /// The shortest wall.
 pub const SHORTEST: f32 = 20.0;
 /// How many finishes (colours, wood, tiles) there are, for walls, floors and ceilings alike.
-pub const FINISHES: u8 = 32;
+///
+/// There were 32 up to 0.9.8.2: such a game does not show a plan that has one of the others.
+pub const FINISHES: u8 = 72;
 /// The largest plan, as JSON.
 pub const MOST_BYTES: usize = 96 << 10;
 
@@ -52,6 +59,15 @@ pub struct Plan {
     /// From the ground floor to the one above.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stairs: Vec<Stair>,
+    /// Where the storage of the home is opened.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stashes: Vec<Stash>,
+    /// Where the ceiling is higher or lower.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ceilings: Vec<Hollow>,
+    /// Where there is no floor: what is left of it is a mezzanine. None in the ground's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub voids: Vec<Hollow>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub above: Vec<Storey>,
 }
@@ -67,6 +83,19 @@ pub struct Storey {
     pub lights: Vec<Light>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stairs: Vec<Stair>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stashes: Vec<Stash>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ceilings: Vec<Hollow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub voids: Vec<Hollow>,
+}
+
+/// A point of the floor where one opens the home's storage. What is in it is the home's, not the
+/// point's: taking one away loses nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stash {
+    pub at: [i32; 2],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,9 +132,10 @@ pub struct Wall {
     pub right: u8,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Hole {
+    #[default]
     Door,
     Window,
     /// Nothing in it.
@@ -113,7 +143,7 @@ pub enum Hole {
 }
 
 /// A hole in a wall and what fills it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Opening {
     /// Which of the plan's walls.
     pub wall: usize,
@@ -125,7 +155,20 @@ pub struct Opening {
     /// From the floor to its bottom.
     pub sill: i32,
     pub high: i32,
+    /// The finish of a door itself; [`crate::finish::LEAF`] without.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaf: Option<u8>,
+    /// That of what goes around; [`crate::finish::FRAME`] without.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<u8>,
+    /// How a door between two rooms stands open, one of [`SWINGS`]; without, there is only its
+    /// frame. 1 more: hinged at its other end. 2 more: in the other room.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swing: Option<u8>,
 }
+
+/// The ways a door can open.
+pub const SWINGS: u8 = 4;
 
 /// The finishes of the closed room around a point, and what it is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,6 +256,9 @@ impl Storey {
             entry,
             facing,
             stairs: s.stairs,
+            stashes: s.stashes,
+            ceilings: s.ceilings,
+            voids: s.voids,
             above: Vec::new(),
         }
     }
@@ -220,7 +266,7 @@ impl Storey {
 
 impl From<Plan> for Storey {
     fn from(p: Plan) -> Storey {
-        Storey { height: p.height, walls: p.walls, openings: p.openings, rooms: p.rooms, items: p.items, lights: p.lights, stairs: p.stairs }
+        Storey { height: p.height, walls: p.walls, openings: p.openings, rooms: p.rooms, items: p.items, lights: p.lights, stairs: p.stairs, stashes: p.stashes, ceilings: p.ceilings, voids: p.voids }
     }
 }
 
@@ -232,13 +278,16 @@ impl Default for Plan {
         Plan {
             height: 280,
             walls: (0..4).map(wall).collect(),
-            openings: vec![Opening { wall: 0, kind: Hole::Door, style: 0, at: 400, wide: 100, sill: 0, high: 210 }],
+            openings: vec![Opening { wall: 0, kind: Hole::Door, style: 0, at: 400, wide: 100, sill: 0, high: 210, ..Opening::default() }],
             rooms: vec![Room { at: [0, 0], floor: 18, ceiling: 0, is: Use::Other }],
             items: Vec::new(),
             lights: vec![Light { at: [0, 0, 250], colour: [255, 236, 210], power: 50, reach: 900 }],
             entry: [0, -280],
             facing: 0,
             stairs: Vec::new(),
+            stashes: Vec::new(),
+            ceilings: Vec::new(),
+            voids: Vec::new(),
             above: Vec::new(),
         }
     }
@@ -280,6 +329,30 @@ impl Plan {
         }
     }
 
+    /// What is cut in its floor, or in its ceiling.
+    pub fn hollows(&self, void: bool) -> &Vec<Hollow> {
+        if void { &self.voids } else { &self.ceilings }
+    }
+
+    pub fn hollows_mut(&mut self, void: bool) -> &mut Vec<Hollow> {
+        if void { &mut self.voids } else { &mut self.ceilings }
+    }
+
+    /// The ceiling over a point of its floor.
+    pub fn ceiling_at(&self, q: [f64; 2]) -> i32 {
+        self.height + self.ceilings.iter().find(|h| hollow::holds(&h.outline(), q)).map_or(0, |h| h.up)
+    }
+
+    /// The highest its ceiling goes.
+    pub fn top(&self) -> i32 {
+        self.height + self.ceilings.iter().map(|h| h.up.clamp(0, *hollow::RISES.end())).max().unwrap_or(0)
+    }
+
+    /// How many storage points there are, on all the storeys.
+    pub fn points(&self) -> usize {
+        self.stashes.len() + self.above.iter().map(|s| s.stashes.len()).sum::<usize>()
+    }
+
     /// The holes in a storey's floor, one for each stairs that comes up to it.
     pub fn wells(&self, storey: usize) -> Vec<[[f64; 2]; 4]> {
         let (height, stairs) = match storey {
@@ -317,12 +390,22 @@ impl Plan {
             (all(self.items.len(), |s| s.items.len()), MOST_ITEMS, "meubles"),
             (all(self.lights.len(), |s| s.lights.len()), MOST_LIGHTS, "lumières"),
             (all(self.stairs.len(), |s| s.stairs.len()), MOST_STAIRS, "escaliers"),
+            (all(self.ceilings.len() + self.voids.len(), |s| s.ceilings.len() + s.voids.len()), MOST_HOLLOWS, "découpes"),
+            (self.points(), MOST_STASHES, "points de stockage"),
         ] {
             if n > most {
                 return Err(format!("trop de {what} : {most} au plus"));
             }
         }
         self.check_floor()?;
+        if !self.voids.is_empty() {
+            return Err("il n'y a pas de vide sous le rez-de-chaussée".into());
+        }
+        // Under another floor there is only its slab to go up into.
+        let mut under = std::iter::once(&self.ceilings).chain(self.above.iter().map(|s| &s.ceilings)).take(self.above.len());
+        if under.any(|c| c.iter().any(|h| h.up > SLAB - 5)) {
+            return Err(format!("sous un étage, un plafond monte de {} cm au plus", SLAB - 5));
+        }
         let mut below = &self.stairs;
         for s in &self.above {
             if below.is_empty() {
@@ -341,7 +424,7 @@ impl Plan {
             return err("il faut au moins trois murs");
         }
         let inside = |v: &[i32]| v.iter().all(|c| (-REACH..=REACH).contains(c));
-        let above = |z: i32| (0..=self.height).contains(&z);
+        let above = |z: i32| (0..=self.top()).contains(&z);
         let turn = |d: i32| (-360..=360).contains(&d);
         if !HEIGHTS.contains(&self.height) {
             return err("hauteur de plafond impossible");
@@ -368,6 +451,12 @@ impl Plan {
             if (o.at as f32) < half || o.at as f32 + half > w.length() + 0.5 {
                 return err("une ouverture ne tient pas dans son mur");
             }
+            if [o.leaf, o.frame].iter().flatten().any(|f| *f >= FINISHES) {
+                return err("revêtement inconnu");
+            }
+            if o.swing.is_some_and(|s| s >= SWINGS) {
+                return err("une porte s'ouvre d'une façon inconnue");
+            }
             let meets = |p: &Opening| p.wall == o.wall && (p.at - o.at).abs() * 2 < p.wide + o.wide;
             if self.openings[..i].iter().any(meets) {
                 return err("deux ouvertures se chevauchent");
@@ -384,6 +473,18 @@ impl Plan {
         let lit = |l: &Light| inside(&l.at[..2]) && above(l.at[2]) && (1..=100).contains(&l.power) && (50..=3_000).contains(&l.reach);
         if !self.lights.iter().all(lit) {
             return err("une lumière est hors du logement");
+        }
+        if !self.stashes.iter().all(|s| inside(&s.at)) {
+            return err("un point de stockage est hors du logement");
+        }
+        for h in self.ceilings.iter().chain(&self.voids) {
+            h.check()?;
+            if h.finish.is_some_and(|f| f >= FINISHES) {
+                return err("revêtement inconnu");
+            }
+        }
+        if self.ceilings.iter().any(|h| !hollow::RISES.contains(&h.up) || self.height + h.up < hollow::HEADROOM) {
+            return err("ce plafond est trop haut ou trop bas");
         }
         for s in &self.stairs {
             // In whole numbers first: nothing below can overflow.
@@ -417,8 +518,25 @@ mod tests {
     #[test]
     fn a_plan_of_one_floor_is_written_as_before_and_an_old_one_is_read() {
         let old = String::from_utf8(Plan::default().write()).unwrap();
-        assert!(!old.contains("above") && !old.contains("stairs"));
+        assert!(!old.contains("above") && !old.contains("stairs") && !old.contains("stashes"));
         assert_eq!(Plan::read(old.as_bytes()), Ok(Plan::default()));
+    }
+
+    #[test]
+    fn storage_points_are_a_list_more_that_an_older_game_leaves_out() {
+        let mut p = Plan { stairs: vec![stair()], above: vec![Storey::from(Plan::default())], ..Plan::default() };
+        let before = String::from_utf8(p.write()).unwrap();
+        (p.stashes, p.above[0].stashes) = (vec![Stash { at: [100, -50] }], vec![Stash { at: [0, 200] }]);
+        assert_eq!(Plan::read(&p.write()), Ok(p.clone()));
+        assert_eq!(p.storey(1).unwrap().stashes, [Stash { at: [0, 200] }]);
+        let now = String::from_utf8(p.write()).unwrap();
+        assert_eq!(now.replace(r#","stashes":[{"at":[100,-50]}]"#, "").replace(r#","stashes":[{"at":[0,200]}]"#, ""), before);
+        // As they did not know this list, nobody knows the next one: it is not a fault.
+        assert_eq!(Plan::read(before.replacen('{', r#"{"later":[{"at":[1,2]}],"#, 1).as_bytes()).unwrap().stairs, p.stairs);
+        p.stashes = vec![Stash { at: [0; 2] }; MOST_STASHES];
+        assert!(p.check().unwrap_err().contains("stockage"), "the limit is for all the storeys");
+        p.stashes = vec![Stash { at: [0, REACH + 1] }];
+        assert!(p.check().is_err());
     }
 
     #[test]

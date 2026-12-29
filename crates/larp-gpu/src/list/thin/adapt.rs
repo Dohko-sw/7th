@@ -38,6 +38,24 @@
 //! was shorter in nine of the ten benchmark scenes. A trial compares two
 //! neighbouring ways; the wide one is tried once the narrow one has beaten
 //! the title's threads, and must beat the narrow one by the same margin.
+//!
+//! What a trial learns is kept ([`Seen`]). Over six sessions on that
+//! i9-10900K the narrow way was better in all 20 usable trials (median score
+//! 0.90) and the wide one in 10 of 13 (0.95), yet a third to nearly half of
+//! the time in play went to trials, each half spent in the worse way, and a
+//! trial that could compare nothing fell back to the title's threads. So: a
+//! trial waits for the world to be drawn and ends as soon as it is clear; one
+//! that finds nothing changes nothing; a way that won stays until it is no
+//! longer better; and each trial that agrees with the last doubles the time
+//! to the next, up to [`HOLD_MOST`].
+//!
+//! Where there is room for the wide way, the narrow one also stands from the
+//! start ([`PRIOR`]). Six runs of the seven-scene benchmark on that i9-10900K
+//! (2026-12-29): threads of ours were better in every scene, by 10 to 26%, yet
+//! the first trial, run while the world still streams in, found too little to
+//! leave the title's threads in four of the six, and they were kept for one to
+//! two minutes; one run flew all seven scenes with them, 13% slower. A clear
+//! loss still puts the title's threads back at the first trial.
 
 use std::time::{Duration, Instant};
 
@@ -50,6 +68,11 @@ const SETTLE: Duration = Duration::from_millis(200);
 pub(super) const PAIRS: usize = 6;
 /// How long the better way is kept before the next trial.
 pub(super) const HOLD: Duration = Duration::from_secs(60);
+/// The longest a way that keeps winning is kept between two trials (half of
+/// it for the title's threads: another place may have cores to spare).
+pub(super) const HOLD_MOST: Duration = Duration::from_secs(240);
+/// How many of the last pairs of one comparison are remembered.
+const REMEMBERED: usize = 2 * PAIRS;
 /// After a trial that could compare too few pairs (menus, a loading screen),
 /// how long until the next: not [`HOLD`], which kept the title's threads for
 /// the first ~33 s in the world after every start (JokieDev on #3863, -12%).
@@ -60,6 +83,10 @@ const LIKE_DRAWS: f64 = 0.20;
 /// Below this many draws a frame (menus, loading screens) a window says
 /// nothing about the world and is not counted.
 const FEW_DRAWS: f64 = 500.0;
+/// What the narrow way is taken to score against the title's threads before
+/// any trial, on a processor with room for [`Way::Wide`] (the median of the
+/// trials on the i9-10900K): worth one trial's pairs.
+const PRIOR: f64 = 0.90;
 /// The share by which deferring must score better in a pair to count as a
 /// win.
 const MARGIN: f64 = 0.03;
@@ -145,23 +172,72 @@ pub(super) struct Decision {
     pub(super) hold: Duration,
 }
 
-/// Decides from pairs of (more threads of ours, fewer) windows.
-pub(super) fn verdict(pairs: &[(Window, Window)]) -> Verdict {
-    let mut ratios: Vec<f64> = pairs
+/// The ratios of the last pairs of one comparison, over its trials.
+#[derive(Debug, Default)]
+struct Seen(Vec<f64>);
+
+impl Seen {
+    fn add(&mut self, ratios: &[f64]) {
+        self.0.extend_from_slice(ratios);
+        let old = self.0.len().saturating_sub(REMEMBERED);
+        self.0.drain(..old);
+    }
+}
+
+fn median(ratios: &[f64]) -> f64 {
+    let mut r = ratios.to_vec();
+    r.sort_by(f64::total_cmp);
+    match r.len() {
+        0 => 1.0,
+        n if n % 2 == 1 => r[n / 2],
+        n => (r[n / 2 - 1] + r[n / 2]) / 2.0,
+    }
+}
+
+/// The score of more threads of ours over that of fewer, of each pair of
+/// (more, fewer) windows that can be compared.
+fn ratios(pairs: &[(Window, Window)]) -> Vec<f64> {
+    pairs
         .iter()
         .filter_map(|(on, off)| {
             let (a, b) = (on.score()?, off.score()?);
             let (da, db) = (on.draws(), off.draws());
             ((da - db).abs() <= LIKE_DRAWS * da.max(db)).then_some(a / b)
         })
-        .collect();
-    let wins = ratios.iter().filter(|&&r| r < 1.0 - MARGIN).count();
-    ratios.sort_by(f64::total_cmp);
+        .collect()
+}
+
+/// Whether a trial need not go on: half its pairs are in and every one says
+/// the same by more than [`MARGIN`].
+fn clear(ratios: &[f64]) -> bool {
+    ratios.len() * 2 >= PAIRS
+        && (ratios.iter().all(|&r| r < 1.0 - MARGIN) || ratios.iter().all(|&r| r > 1.0 + MARGIN))
+}
+
+/// Decides from a trial's `ratios`, what earlier trials of the same two ways
+/// `seen` (this one's included), and whether the way of more threads `stands`
+/// (it is the one kept so far).
+///
+/// A way that does not stand must win by [`MARGIN`] in most pairs, or by half
+/// of it over all remembered pairs. One that stands leaves when it clearly
+/// loses, or when neither this trial nor the remembered ones show a gain. A
+/// trial of few usable pairs (under half) changes nothing.
+fn verdict(ratios: &[f64], seen: &Seen, stands: bool) -> Verdict {
     let n = ratios.len();
-    let ratio = if n == 0 { 1.0 } else if n % 2 == 1 { ratios[n / 2] } else { (ratios[n / 2 - 1] + ratios[n / 2]) / 2.0 };
-    // Most pairs, and at least half the trial's (a trial of few usable
-    // pairs keeps the title's threads).
-    let defer = n * 2 >= PAIRS && wins * 2 > n && ratio < 1.0 - MARGIN;
+    let wins = ratios.iter().filter(|&&r| r < 1.0 - MARGIN).count();
+    let losses = ratios.iter().filter(|&&r| r > 1.0 + MARGIN).count();
+    let (ratio, over_all) = (median(ratios), median(&seen.0));
+    let defer = if n * 2 < PAIRS {
+        stands
+    } else if stands {
+        let loses = losses * 2 > n && ratio > 1.0 + MARGIN;
+        let no_gain = ratio > 1.0 - MARGIN / 3.0 && over_all > 1.0 - MARGIN / 3.0;
+        !(loses || no_gain)
+    } else {
+        let now = wins * 2 > n && ratio < 1.0 - MARGIN;
+        let over_time = seen.0.len() > PAIRS && ratio < 1.0 && over_all < 1.0 - MARGIN / 2.0;
+        now || over_time
+    };
     Verdict { defer, pairs: n, wins, ratio }
 }
 
@@ -170,7 +246,7 @@ enum Phase {
     /// Trying: the window under way, with the way of more threads of ours or
     /// not, and the windows so far (that way's waits for its pair).
     Trying { since: Instant, more: bool, window: Window, waiting: Option<Window>, pairs: Vec<(Window, Window)> },
-    /// Keeping a way until `until`.
+    /// Keeping a way until `until`, and then until the world is drawn.
     Keeping { until: Instant },
 }
 
@@ -195,6 +271,13 @@ pub(super) struct Adapt {
     /// Whether [`Way::Wide`] has been compared since the narrow way last
     /// lost: until then its first trial does not wait for [`HOLD`].
     widened: bool,
+    /// What the trials of each comparison found: the narrow way against the
+    /// title's, and the wide one against the narrow.
+    seen: [Seen; 2],
+    /// Trials in a row that kept the way before them.
+    agreed: u32,
+    /// Draws a frame, smoothed over some ten frames.
+    load: f64,
     phase: Phase,
     last: Option<Instant>,
     last_ms: Option<f64>,
@@ -202,17 +285,29 @@ pub(super) struct Adapt {
 }
 
 impl Adapt {
-    /// Starts trying at `now`, a few threads of ours first; `top` is
-    /// [`Way::Narrow`] or [`Way::Wide`].
+    /// Starts trying once the world is drawn, a few threads of ours first;
+    /// `top` is [`Way::Narrow`] or [`Way::Wide`]. Until then the title's
+    /// threads translate, or the narrow way's where there is room for the wide
+    /// one ([`PRIOR`]).
     pub(super) fn new(now: Instant, top: Way) -> Self {
+        let mut seen: [Seen; 2] = Default::default();
+        let first = if top == Way::Wide {
+            seen[0].add(&[PRIOR; PAIRS]);
+            Way::Narrow
+        } else {
+            Way::Title
+        };
         Adapt {
-            way: Way::Narrow,
-            kept: Way::Title,
+            way: first,
+            kept: first,
             top,
             less: Way::Title,
             more: Way::Narrow,
             widened: false,
-            phase: Phase::trying(now),
+            seen,
+            agreed: 0,
+            load: 0.0,
+            phase: Phase::Keeping { until: now },
             last: None,
             last_ms: None,
             drawn: None,
@@ -224,12 +319,20 @@ impl Adapt {
         self.way
     }
 
-    /// Takes the trial's verdict: the way to keep, the pair to compare next
+    /// Takes what a trial found: the way to keep, the pair to compare next
     /// and when.
-    fn decide(&mut self, now: Instant, verdict: Verdict) -> Decision {
+    fn decide(&mut self, now: Instant, ratios: &[f64]) -> Decision {
         let (less, more) = (self.less, self.more);
+        let usable = ratios.len() * 2 >= PAIRS;
+        let seen = &mut self.seen[usize::from(more == Way::Wide)];
+        if usable {
+            seen.add(ratios);
+        }
+        let verdict = verdict(ratios, seen, self.kept >= more);
         let kept = if verdict.defer { more } else { less };
-        let usable = verdict.pairs * 2 >= PAIRS;
+        if usable {
+            self.agreed = if kept == self.kept { self.agreed + 1 } else { 0 };
+        }
         if more == Way::Wide && usable {
             self.widened = true;
         }
@@ -246,7 +349,12 @@ impl Adapt {
             Way::Narrow => more == Way::Wide,
         };
         (self.less, self.more) = if up { (Way::Narrow, Way::Wide) } else { (Way::Title, Way::Narrow) };
-        let hold = if !usable || (up && !self.widened) { RETRY } else { HOLD };
+        let hold = if !usable || (up && !self.widened) {
+            RETRY
+        } else {
+            let most = if kept == Way::Title { HOLD_MOST / 2 } else { HOLD_MOST };
+            (HOLD * (1 << self.agreed.min(8))).min(most)
+        };
         self.way = kept;
         self.kept = kept;
         self.phase = Phase::Keeping { until: now + hold };
@@ -281,9 +389,12 @@ impl Adapt {
         self.last = Some(now);
         self.last_ms = ms;
         self.drawn = Some(drawn);
+        if let Some(draws) = draws {
+            self.load += (draws - self.load) / 10.0;
+        }
         match &mut self.phase {
             Phase::Keeping { until } => {
-                if now >= *until {
+                if now >= *until && self.load >= FEW_DRAWS {
                     self.way = self.more;
                     self.phase = Phase::trying(now);
                 }
@@ -308,11 +419,14 @@ impl Adapt {
                 *more = !*more;
                 *since = now;
                 self.way = if *more { self.more } else { self.less };
-                if pairs.len() < PAIRS {
+                if !*more {
                     return None;
                 }
-                let v = verdict(pairs);
-                Some(self.decide(now, v))
+                let found = ratios(pairs);
+                if pairs.len() < PAIRS && !clear(&found) {
+                    return None;
+                }
+                Some(self.decide(now, &found))
             }
         }
     }
@@ -370,8 +484,9 @@ mod tests {
         let ms = |w| match w { Title => 27.0, Narrow => 24.0, Wide => 25.0 };
         let v = ways(&mut a, &mut at, &mut drawn, 32.0, ms);
         assert_eq!(v, [(Title, Narrow, Narrow), (Narrow, Wide, Narrow)]);
-        // Then held, and checked against the title's threads next.
-        let v = ways(&mut a, &mut at, &mut drawn, 72.0, ms);
+        // Then held (four times as long, as neither trial changed anything),
+        // and checked against the title's threads next.
+        let v = ways(&mut a, &mut at, &mut drawn, 4.0 * HOLD.as_secs_f64() + 7.0, ms);
         assert_eq!(v, [(Title, Narrow, Narrow)]);
         assert_eq!(a.way(), Narrow);
     }
@@ -388,6 +503,35 @@ mod tests {
     }
 
     #[test]
+    fn with_room_to_spare_ours_translate_before_and_after_an_unclear_first_trial() {
+        // 2026-12-29, 11:18: the world still streaming in, two of four pairs
+        // won at 0.974, and the title's threads were kept for two minutes.
+        use Way::*;
+        let at = Instant::now();
+        let mut a = Adapt::new(at, Wide);
+        assert_eq!(a.way(), Narrow);
+        assert_eq!(a.decide(at, &[0.94, 1.01, 0.95, 1.02]).kept, Narrow);
+        // Nor does one trial that finds no gain at all undo it; two do.
+        let mut a = Adapt::new(at, Wide);
+        let even = [1.0; PAIRS];
+        assert_eq!(a.decide(at, &even).kept, Narrow);
+        (a.less, a.more) = (Title, Narrow);
+        assert_eq!(a.decide(at, &even).kept, Title);
+        // Without that room the title's threads still go first.
+        assert_eq!(Adapt::new(at, Narrow).way(), Title);
+    }
+
+    #[test]
+    fn a_clear_loss_puts_the_titles_threads_back_at_the_first_trial() {
+        // The 5900X + RTX 4090 of the reports has room for the wide way too.
+        use Way::*;
+        let (mut at, mut drawn) = (Instant::now(), 0);
+        let mut a = Adapt::new(at, Wide);
+        let v = ways(&mut a, &mut at, &mut drawn, 9.0, |w| if w == Title { 21.0 } else { 24.0 });
+        assert_eq!(v, [(Title, Narrow, Title)]);
+    }
+
+    #[test]
     fn frames_capped_in_the_background_decide_nothing() {
         // 2026-12-28: trials under the 30 fps background cap found every way
         // alike and kept the title's threads for a minute after each.
@@ -399,7 +543,7 @@ mod tests {
         for _ in 0..3000 {
             at += Duration::from_micros(33_333);
             a.capped(at);
-            assert_eq!(a.way(), Title, "nothing was found yet");
+            assert_eq!(a.way(), Narrow, "nothing was found yet: what it started with");
         }
         // Back in front: tried again at once, not after HOLD.
         let v = ways(&mut a, &mut at, &mut drawn, 34.0, ms);
@@ -429,7 +573,7 @@ mod tests {
         let v = run(&mut a, &mut at, &mut drawn, 14.0, |defer, _| (if defer { 25.0 } else { 33.0 }, 6000));
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(v[0].defer, "{v:?}");
-        assert_eq!(v[0].pairs, PAIRS);
+        assert!(v[0].pairs * 2 >= PAIRS);
         assert!(a.way() != Way::Title);
     }
 
@@ -477,47 +621,105 @@ mod tests {
     }
 
     #[test]
-    fn menus_and_loading_screens_decide_nothing() {
+    fn menus_and_loading_screens_start_no_trial() {
         let (mut at, mut drawn) = (Instant::now(), 0);
         let mut a = Adapt::new(at, Way::Narrow);
-        let v = run(&mut a, &mut at, &mut drawn, 14.0, |defer, _| (if defer { 10.0 } else { 16.0 }, 120));
-        assert_eq!(v[0].pairs, 0, "{v:?}");
-        assert!(!v[0].defer);
+        let v = run(&mut a, &mut at, &mut drawn, 60.0, |defer, _| (if defer { 10.0 } else { 16.0 }, 120));
+        assert!(v.is_empty(), "{v:?}");
+        assert_eq!(a.way(), Way::Title);
+        // JokieDev on #3863: the menus' trial held the title's threads for
+        // about 33 s into the world. Now a clear win takes three pairs.
+        let v = run(&mut a, &mut at, &mut drawn, 7.0, |defer, _| (if defer { 25.0 } else { 33.0 }, 6000));
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].defer && a.way() == Way::Narrow, "{v:?}");
     }
 
     #[test]
-    fn a_trial_in_the_menus_is_retried_soon_not_held() {
-        // JokieDev on #3863: the menus' trial (no usable pairs) held the
-        // title's threads for HOLD, about 33 s into the world.
+    fn a_trial_that_compares_nothing_keeps_the_way_that_won() {
+        // 2026-12-29, 07:09:04: two usable pairs, both won, and the title's
+        // threads were put back.
         let (mut at, mut drawn) = (Instant::now(), 0);
         let mut a = Adapt::new(at, Way::Narrow);
-        let menus = run(&mut a, &mut at, &mut drawn, 14.0, |defer, _| (if defer { 10.0 } else { 16.0 }, 120));
-        assert_eq!(menus[0].pairs, 0, "{menus:?}");
-        // In the world, well inside HOLD: a real trial has decided already.
-        let world = run(&mut a, &mut at, &mut drawn, 20.0, |defer, _| (if defer { 25.0 } else { 33.0 }, 6000));
-        assert_eq!(world.len(), 1, "{world:?}");
-        assert!(world[0].defer && world[0].pairs == PAIRS, "{world:?}");
-        assert!(a.way() != Way::Title);
+        run(&mut a, &mut at, &mut drawn, 8.0, |defer, _| (if defer { 25.0 } else { 33.0 }, 6000));
+        assert_eq!(a.way(), Way::Narrow);
+        // The camera goes from a busy street to the sky and back each second.
+        let start = at;
+        let mut v = Vec::new();
+        while v.is_empty() && at < start + Duration::from_secs(300) {
+            let sky = (at - start).as_secs() % 2 == 0;
+            at += Duration::from_millis(25);
+            drawn += if sky { 1500 } else { 9000 };
+            v.extend(a.frame(at, drawn));
+        }
+        assert_eq!((v[0].kept, v[0].hold), (Way::Narrow, RETRY), "{v:?}");
+        assert!(v[0].verdict.pairs * 2 < PAIRS);
+    }
+
+    #[test]
+    fn a_way_that_won_stays_through_a_trial_with_a_small_gain() {
+        // 2026-12-29, 07:22:30: 0.979 is a gain, yet it cost a minute with
+        // the title's threads.
+        let won = Seen(vec![0.90; PAIRS]);
+        let v = verdict(&[0.96, 0.979, 0.99], &won, true);
+        assert!(v.defer, "{v:?}");
+        // It does not win on its own against a way that stands.
+        assert!(!verdict(&[0.96, 0.979, 0.99], &Seen(vec![0.96, 0.979, 0.99]), false).defer);
+        // A clear loss counts at once, whatever came before.
+        assert!(!verdict(&[1.08, 1.05, 1.10, 0.99], &won, true).defer);
+    }
+
+    #[test]
+    fn a_small_gain_seen_over_several_trials_wins() {
+        // The wide way over the narrow one on the i9-10900K: 0.95 at the
+        // median, seldom by the margin in most pairs of one trial.
+        let trial = [0.955, 0.98, 1.01, 0.96, 0.985, 0.965];
+        assert!(!verdict(&trial, &Seen(trial.to_vec()), false).defer);
+        assert!(verdict(&trial, &Seen([trial, trial].concat()), false).defer);
+        // Twice nothing stays nothing.
+        let even = [0.99, 1.01, 1.0, 0.98, 1.02, 0.995];
+        assert!(!verdict(&even, &Seen([even, even].concat()), false).defer);
+    }
+
+    #[test]
+    fn trials_that_agree_grow_rare() {
+        let (mut at, mut drawn) = (Instant::now(), 0);
+        let mut a = Adapt::new(at, Way::Wide);
+        let start = at;
+        let (mut worse, mut frames) = (0, 0);
+        while at < start + Duration::from_secs(900) {
+            let ms = match a.way() { Way::Title => 27.6, Way::Narrow => 25.0, Way::Wide => 23.6 };
+            worse += u32::from(a.way() != Way::Wide);
+            frames += 1;
+            at += Duration::from_secs_f64(ms / 1000.0);
+            drawn += 6000;
+            a.frame(at, drawn);
+        }
+        // It was a third to nearly half of the time in play.
+        assert!(worse * 20 < frames, "{worse} of {frames}");
+        assert_eq!(a.way(), Way::Wide);
     }
 
     #[test]
     fn windows_of_unlike_load_are_not_compared() {
         let on = Window { frames: 40, ms: 40.0 * 25.0, steps: 0.0, steps_n: 39, draws: 40.0 * 4000.0, worst: 25.0 };
         let off = Window { frames: 30, ms: 30.0 * 33.0, steps: 0.0, steps_n: 29, draws: 30.0 * 9000.0, worst: 33.0 };
-        let v = verdict(&[(on, off); PAIRS]);
-        assert_eq!(v.pairs, 0);
-        assert!(!v.defer);
+        let found = ratios(&[(on, off); PAIRS]);
+        assert!(found.is_empty());
+        assert!(!verdict(&found, &Seen::default(), false).defer);
     }
 
     #[test]
     fn the_way_is_kept_for_the_hold_then_tried_again() {
         let (mut at, mut drawn) = (Instant::now(), 0);
         let mut a = Adapt::new(at, Way::Narrow);
-        let v = run(&mut a, &mut at, &mut drawn, 14.0, |defer, _| (if defer { 25.0 } else { 33.0 }, 6000));
+        let mut v = Vec::new();
+        while v.is_empty() {
+            v = run(&mut a, &mut at, &mut drawn, 1.0, |defer, _| (if defer { 25.0 } else { 33.0 }, 6000));
+        }
         assert_eq!(v.len(), 1);
         // Kept: no trial (no switching) until the hold ends.
         let mut switched = false;
-        let end = at + HOLD - Duration::from_secs(1);
+        let end = at + HOLD - Duration::from_secs(2);
         while at < end {
             at += Duration::from_millis(25);
             drawn += 6000;

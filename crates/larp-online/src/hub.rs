@@ -41,8 +41,6 @@ pub enum Page {
     /// One received.
     Reply(i64),
     Activities,
-    /// An administrator's.
-    Homes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,8 +64,8 @@ pub enum Row {
     Leave,
     Back,
     Answer(i64, bool),
-    /// Opens a window of the homes' page.
-    Homes(crate::homes::Wish),
+    /// The rooms of the heist, on the phone.
+    Heist,
     Soon(&'static str),
     Nothing(&'static str),
 }
@@ -82,7 +80,6 @@ pub struct Known {
     pub walks: Vec<u32>,
     pub moods: Vec<u32>,
     pub done: Option<Answer>,
-    pub admin: bool,
 }
 
 /// The players the server tells of, the closest first.
@@ -107,7 +104,6 @@ impl Known {
             walks,
             moods,
             done: sh.done.clone(),
-            admin: crate::homes::is_admin(),
         }
     }
 
@@ -146,6 +142,63 @@ pub struct Note {
     at: u64,
 }
 
+impl Note {
+    pub(crate) fn new(text: impl Into<String>, good: bool, now: u64) -> Note {
+        Note { text: text.into(), good, at: now }
+    }
+
+    pub(crate) fn fresh(&self, now: u64) -> bool {
+        now.saturating_sub(self.at) < NOTE_MS
+    }
+}
+
+/// The keys held, and the one that repeats: of this panel and the administrators' ([`crate::admin`]).
+#[derive(Debug, Default)]
+pub(crate) struct Presses {
+    held: Vec<u8>,
+    press: Option<(u8, u64)>,
+}
+
+impl Presses {
+    /// Those just pressed.
+    pub(crate) fn fresh(&mut self, down: &[u8]) -> Vec<u8> {
+        let before = std::mem::replace(&mut self.held, down.to_vec());
+        down.iter().copied().filter(|k| !before.contains(k)).collect()
+    }
+
+    /// `key` repeats from a moment later on.
+    pub(crate) fn hold(&mut self, key: u8, now: u64) {
+        self.press = Some((key, now + REPEAT_AFTER_MS));
+    }
+
+    pub(crate) fn drop(&mut self) {
+        self.press = None;
+    }
+
+    /// The one held long enough, again.
+    pub(crate) fn again(&mut self, down: &[u8], open: bool, now: u64) -> Option<u8> {
+        let (key, at) = self.press?;
+        if !down.contains(&key) || !open {
+            self.press = None;
+            return None;
+        }
+        if now < at {
+            return None;
+        }
+        self.press = Some((key, now + REPEAT_EVERY_MS));
+        Some(key)
+    }
+}
+
+/// The line chosen after Up or Down among `n`: round at a press, not while it repeats.
+pub(crate) fn moved(focus: usize, n: usize, key: u8, first: bool) -> usize {
+    match key {
+        vk::UP if first || focus > 0 => (focus + n - 1) % n.max(1),
+        vk::DOWN if first || focus + 1 < n => (focus + 1) % n.max(1),
+        _ => focus,
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Hub {
     pub open: bool,
@@ -155,8 +208,7 @@ pub struct Hub {
     pub focus: usize,
     pub typing: Option<(Field, String)>,
     pub known: Known,
-    held: Vec<u8>,
-    press: Option<(u8, u64)>,
+    presses: Presses,
     waiting: Option<Waiting>,
     count: u32,
     note: Option<Note>,
@@ -204,6 +256,9 @@ fn refusal(why: &str) -> &'static str {
         "group: too many invitations" => "Ce joueur a trop d'invitations en attente.",
         "group: invitation gone" => "Cette invitation n'existe plus.",
         "group: not a member" => "Ce joueur n'est plus dans le groupe.",
+        "group: no right" => "Ton rôle dans le groupe ne le permet pas.",
+        "group: rank" => "Ce membre a un rang égal ou supérieur au tien.",
+        "group: chest not empty" => "Vide d'abord le coffre de la base : ce qu'il contient serait perdu.",
         "not in the world" => "Attends d'être dans le monde.",
         _ if why.starts_with("name: ") => "Le nom doit faire entre 2 et 32 caractères.",
         _ => "Le serveur n'a pas pu le faire. Réessaie.",
@@ -223,7 +278,6 @@ impl Hub {
             Page::Invites => "Mes invitations".into(),
             Page::Reply(g) => self.invite(g).map_or(String::new(), |i| i.name.clone()),
             Page::Activities => "Courses et activités".into(),
-            Page::Homes => "Logements".into(),
         }
     }
 
@@ -234,11 +288,7 @@ impl Hub {
     pub fn rows(&self) -> Vec<Row> {
         let k = &self.known;
         match self.page {
-            Page::Root => {
-                let all = [Page::Walk, Page::Mood, Page::Group, Page::Invites, Page::Activities, Page::Homes];
-                all.into_iter().filter(|p| *p != Page::Homes || k.admin).map(Row::Open).collect()
-            }
-            Page::Homes => vec![Row::Homes(crate::homes::Wish::Shells), Row::Homes(crate::homes::Wish::Admins)],
+            Page::Root => [Page::Walk, Page::Mood, Page::Group, Page::Invites, Page::Activities].map(Row::Open).to_vec(),
             Page::Walk => std::iter::once(0).chain(k.walks.iter().copied()).map(Row::Walk).collect(),
             Page::Mood => std::iter::once(0).chain(k.moods.iter().copied()).map(Row::Mood).collect(),
             Page::Group => match k.group() {
@@ -269,7 +319,7 @@ impl Hub {
             Page::Invites if k.party.invites.is_empty() => vec![Row::Nothing("Aucune invitation")],
             Page::Invites => k.party.invites.iter().map(|i| Row::Open(Page::Reply(i.group))).collect(),
             Page::Reply(g) => vec![Row::Answer(g, true), Row::Answer(g, false)],
-            Page::Activities => vec![Row::Soon("Courses"), Row::Soon("Activités en groupe")],
+            Page::Activities => vec![Row::Heist, Row::Soon("Courses")],
         }
     }
 
@@ -283,10 +333,7 @@ impl Hub {
             Row::Open(Page::Mood) => ("Humeur".into(), crate::manner::mood_name(manner.mood, &k.moods)),
             Row::Open(Page::Group) => ("Groupe".into(), k.group().map_or("Aucun".into(), |g| g.name.clone())),
             Row::Open(Page::Invites) => ("Mes invitations".into(), k.party.invites.len().to_string()),
-            Row::Open(Page::Activities) => ("Courses et activités".into(), "Bientôt".into()),
-            Row::Open(Page::Homes) => ("Logements".into(), "Admin".into()),
-            Row::Homes(crate::homes::Wish::Shells) => ("Créer et placer".into(), String::new()),
-            Row::Homes(crate::homes::Wish::Admins) => ("Administrateurs".into(), String::new()),
+            Row::Open(Page::Activities) => ("Courses et activités".into(), "Braquage".into()),
             Row::Open(Page::Invite) => {
                 let g = k.group();
                 ("Inviter un joueur".into(), format!("{} / {MOST_MEMBERS}", g.map_or(0, |g| g.members.len())))
@@ -327,6 +374,7 @@ impl Hub {
             Row::Back => ("Non, rester".into(), String::new()),
             Row::Answer(_, true) => ("Accepter".into(), String::new()),
             Row::Answer(_, false) => ("Refuser".into(), String::new()),
+            Row::Heist => ("Braquage".into(), "Sur ton téléphone".into()),
             Row::Soon(name) => (name.into(), "Bientôt".into()),
             Row::Nothing(text) => (text.into(), String::new()),
         };
@@ -342,16 +390,15 @@ impl Hub {
             Row::Open(Page::Mood) | Row::Mood(_) => "L'expression de son visage.".into(),
             Row::Open(Page::Group) if k.group().is_none() => "Crée un groupe pour jouer avec tes amis.".into(),
             Row::Open(Page::Group) => "Tes membres, les invitations et les réglages du groupe.".into(),
-            Row::Open(Page::Homes) => "Dessine des intérieurs et mets-les en vente dans la ville.".into(),
-            Row::Homes(crate::homes::Wish::Shells) => "Tes intérieurs : en dessiner un, le modifier, le placer devant une porte.".into(),
-            Row::Homes(crate::homes::Wish::Admins) => "Qui peut dessiner et placer des logements.".into(),
             Row::Open(Page::Invites) => "Les groupes qui veulent de toi.".into(),
-            Row::Open(Page::Activities) | Row::Soon(_) => "À faire seul ou avec ton groupe. Elles arrivent bientôt.".into(),
+            Row::Open(Page::Activities) => "À faire seul ou avec ton groupe.".into(),
+            Row::Heist => "Deux équipes, de 3 contre 3 à 6 contre 6. Ouvre l'appli Activités de ton téléphone.".into(),
+            Row::Soon(_) => "Pas encore disponible.".into(),
             Row::Open(Page::Invite) => match k.group().map(|g| g.invited.join(", ")).filter(|s| !s.is_empty()) {
                 Some(who) => format!("En attente : {who}."),
                 None => "Par son nom, même s'il n'est pas en ligne.".into(),
             },
-            Row::Open(Page::Leave) => "Le groupe continue sans toi. Sans membre, il disparaît.".into(),
+            Row::Open(Page::Leave) => "Le groupe continue sans toi. Si tu es le dernier, il disparaît et son argent va sur ton compte.".into(),
             Row::Write(Field::Create) => "Choisis son nom, puis invite des joueurs. À plusieurs, vous gagnez plus d'XP.".into(),
             Row::Write(Field::Rename) => "Tous les membres verront le nouveau nom.".into(),
             Row::Write(Field::Invite) => "Le nom exact de son personnage.".into(),
@@ -374,7 +421,7 @@ impl Hub {
     }
 
     pub fn note(&self, now: u64) -> Option<&Note> {
-        self.note.as_ref().filter(|n| now.saturating_sub(n.at) < NOTE_MS)
+        self.note.as_ref().filter(|n| n.fresh(now))
     }
 
     pub fn busy(&self) -> bool {
@@ -382,7 +429,7 @@ impl Hub {
     }
 
     fn say(&mut self, text: impl Into<String>, good: bool, now: u64) {
-        self.note = Some(Note { text: text.into(), good, at: now });
+        self.note = Some(Note::new(text, good, now));
     }
 
     fn go(&mut self, page: Page) {
@@ -400,7 +447,8 @@ impl Hub {
     }
 
     pub fn close(&mut self) {
-        (self.open, self.typing, self.press) = (false, None, None);
+        (self.open, self.typing) = (false, None);
+        self.presses.drop();
         self.path.clear();
         (self.page, self.focus, self.scroll) = (Page::Root, 0, 0.0);
     }
@@ -443,9 +491,9 @@ impl Hub {
                 let say = if yes { "Tu es dans le groupe." } else { "Invitation refusée." };
                 self.ask(Ask::Group(GroupAsk::Reply { group, yes }), say, now);
             }
-            Row::Homes(wish) => {
-                crate::homes::wish(wish);
-                self.open = false;
+            Row::Heist => {
+                self.close();
+                crate::phone::open();
             }
             Row::Soon(_) => self.say("Pas encore disponible.", false, now),
             _ => {}
@@ -501,8 +549,7 @@ impl Hub {
         }
         let n = self.rows().len();
         match key {
-            vk::UP if first || self.focus > 0 => self.focus = (self.focus + n - 1) % n.max(1),
-            vk::DOWN if first || self.focus + 1 < n => self.focus = (self.focus + 1) % n.max(1),
+            vk::UP | vk::DOWN => self.focus = moved(self.focus, n, key, first),
             vk::ENTER | vk::RIGHT if first => {
                 let opens = matches!(self.rows().get(self.focus), Some(Row::Open(_) | Row::Member(_)));
                 if key == vk::ENTER || opens {
@@ -519,7 +566,7 @@ impl Hub {
     /// in the world and nothing else has the screen. A question goes with its number.
     pub fn poll(&mut self, down: &[u8], open_keys: &[u8], may: bool, now: u64, known: Known) -> (Taken, Option<(u32, Ask)>) {
         self.known = known;
-        let before = std::mem::replace(&mut self.held, down.to_vec());
+        let fresh = self.presses.fresh(down);
         if let Some(&k) = open_keys.first() {
             self.key = k;
         }
@@ -530,7 +577,7 @@ impl Hub {
         }
         self.settle();
         let was_open = self.open;
-        for &key in down.iter().filter(|k| !before.contains(k)) {
+        for key in fresh {
             if open_keys.contains(&key) && self.typing.is_none() {
                 if self.open {
                     self.close();
@@ -538,17 +585,12 @@ impl Hub {
                     (self.open, self.opened_at, self.note) = (true, now, None);
                 }
             } else if self.open && KEYS.contains(&key) {
-                self.press = Some((key, now + REPEAT_AFTER_MS));
+                self.presses.hold(key, now);
                 self.press(key, true, now);
             }
         }
-        if let Some((key, at)) = self.press {
-            if !down.contains(&key) || !self.open {
-                self.press = None;
-            } else if now >= at {
-                self.press = Some((key, now + REPEAT_EVERY_MS));
-                self.press(key, false, now);
-            }
+        if let Some(key) = self.presses.again(down, self.open, now) {
+            self.press(key, false, now);
         }
         self.focus = self.focus.min(self.rows().len().saturating_sub(1));
         let ask = self.exchange(now);
@@ -636,7 +678,6 @@ pub(crate) mod tests {
             walks: vec![crate::clothes::joaat("", "casual"), 77],
             moods: crate::manner::moods().collect(),
             done: None,
-            admin: false,
         }
     }
 
@@ -685,14 +726,6 @@ pub(crate) mod tests {
             self.poll(&[]);
             what
         }
-    }
-
-    #[test]
-    fn homes_are_in_the_panel_of_an_administrator_only() {
-        let mut h = Hub { known: known(false, 0), ..Hub::default() };
-        assert!(!h.rows().contains(&Row::Open(Page::Homes)));
-        h.known.admin = true;
-        assert!(h.rows().contains(&Row::Open(Page::Homes)));
     }
 
     #[test]

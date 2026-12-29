@@ -1,21 +1,24 @@
 <script setup lang="ts">
 // Below the picture: the tools always at hand, and what one builds and furnishes with.
 import {
-  BrickWall, Camera, ChevronDown, ChevronUp, DoorOpen, Hammer, History, LayoutDashboard, Lightbulb, MapPin, MousePointer2, PaintBucket, PaintRoller, Pipette, Scissors,
+  BrickWall, Camera, ChevronDown, ChevronUp, DoorOpen, Hammer, History, LayoutDashboard, Lightbulb, MapPin, MousePointer2, Package, PaintBucket, PaintRoller, PanelTop, PersonStanding, Pipette, Scissors,
   Search, Sofa, Square, Star, X,
 } from 'lucide-vue-next'
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { say } from '@/host'
 import { CATEGORY, drawing } from '@/icons'
-import { FLIGHTS, type Category, type Face, type Flight, type Thing, type Tool, type View } from '@/messages'
+import { FLIGHTS, type Category, type Face, type Flight, type Hole, type Style, type Thing, type Tool, type View } from '@/messages'
 import Choice from '@/parts/Choice.vue'
 import Slide from '@/parts/Slide.vue'
 import Switch from '@/parts/Switch.vue'
-import { byKey, favour, favourites, furnish, metres, open, picture, pictures, recent, search, set, stock, studio, take } from '@/store'
-import { FLIGHT, LIGHTS, brush, hex, pot, potted, rgb, stairs, type Tab } from './brush'
+import { act, byKey, favour, favourites, furnish, metres, open, picture, pictures, recent, search, set, stock, studio, take } from '@/store'
+import { CUTS, FLIGHT, LIGHTS, brush, coat, cutting, hex, pot, potted, rgb, stairs, type Tab } from './brush'
 import FlightDrawing from './Flight.vue'
 import Opening from './Opening.vue'
 import Preview from './Preview.vue'
+import Ceiling from './Ceiling.vue'
+import CutDrawing from './CutDrawing.vue'
+import Mezzanine from './Mezzanine.vue'
 import Rooms from './Rooms.vue'
 import Steps from './Steps.vue'
 
@@ -28,17 +31,25 @@ const TOOLS = [
   { kind: 'room', label: 'Pièce', key: 'N', icon: Square },
   { kind: 'cut', label: 'Couper un mur', key: 'X', icon: Scissors },
   { kind: 'stair', label: 'Escalier', key: '', icon: Steps },
+  { kind: 'hollow', label: 'Mezzanine', key: '', icon: Mezzanine },
   { kind: 'paint', label: 'Pot de peinture', key: 'P', icon: PaintBucket },
   { kind: 'remove', label: 'Démolir', key: 'K', icon: Hammer },
   { kind: 'pick', label: 'Pipette', key: 'E', icon: Pipette },
   { kind: 'entry', label: 'Arrivée', key: '', icon: MapPin },
+  { kind: 'stash', label: 'Point de stockage', key: '', icon: Package },
 ] as const
 function hold(kind: (typeof TOOLS)[number]['kind']): void {
   if (kind === 'paint') {
     ;[brush.tab, shut.value] = ['finishes', false]
     return pot(brush.of)
   }
+  if (kind === 'hollow') return hollow()
   take(kind === 'stair' ? { kind, ...stairs } : kind === 'room' ? { kind, is: 'other' } : { kind })
+}
+/** The hole in hand becomes this. */
+function hollow(cut = cutting.cut): void {
+  cutting.cut = cut
+  take({ kind: 'hollow', void: true, cut })
 }
 /** The stairs in hand become these. */
 function climb(to: { flight?: Flight; wide?: number }): void {
@@ -49,6 +60,7 @@ const TABS: { id: Tab; label: string; icon: typeof Sofa }[] = [
   { id: 'furniture', label: 'Meubles', icon: Sofa },
   { id: 'openings', label: 'Portes et fenêtres', icon: DoorOpen },
   { id: 'finishes', label: 'Revêtements', icon: PaintRoller },
+  { id: 'ceiling', label: 'Plafond', icon: PanelTop },
   { id: 'rooms', label: 'Pièces', icon: LayoutDashboard },
   { id: 'lights', label: 'Lumières', icon: Lightbulb },
 ]
@@ -59,6 +71,8 @@ function show(tab: Tab): void {
   // The pot comes with its shelf, and is put down with it.
   if (tab === 'finishes') pot(brush.of)
   else if (props.view.tool.kind === 'paint') take({ kind: 'select' })
+  if (tab === 'ceiling') act({ do: 'under', on: true })
+  else if (props.view.under && tab !== 'finishes') act({ do: 'under', on: false })
 }
 // The shelf goes where the hand is (the eyedropper took something up). Only when it has something
 // else: the game says all of the view again at each change of it.
@@ -66,9 +80,21 @@ watch(
   () => JSON.stringify(props.view.tool),
   () => {
     const t: Tool = props.view.tool
-    if (t.kind === 'paint') potted(t.on, t.finish)
+    if (t.kind === 'paint') {
+      const kept = brush.tab === 'ceiling' && t.on === 'ceiling'
+      potted(t.on, t.finish)
+      if (kept) brush.tab = 'ceiling'
+    }
+    else if (t.kind === 'hollow') {
+      cutting.cut = t.cut
+      if (!t.void) brush.tab = 'ceiling'
+    }
     else if (t.kind === 'room' && t.is !== 'other') brush.tab = 'rooms'
-    else if (t.kind === 'opening') brush.tab = 'openings'
+    else if (t.kind === 'opening') {
+      ;[brush.tab, hole.value] = ['openings', t.hole]
+      if (t.leaf !== undefined) coat.leaf = t.leaf
+      if (t.frame !== undefined) coat.frame = t.frame
+    }
     else if (t.kind === 'light') brush.tab = 'lights'
     else if (t.kind === 'item') brush.tab = 'furniture'
     else if (t.kind === 'stair') [stairs.flight, stairs.wide] = [t.flight, t.wide]
@@ -78,6 +104,30 @@ watch(
   () => props.view.chosen?.kind,
   () => (brush.chosen = false),
 )
+
+/** The kind of openings shown, and which of their finishes is chosen beside them. */
+const hole = ref<Hole>('door')
+const side = ref<'leaf' | 'frame'>('leaf')
+const HOLES: { is: Hole; label: string }[] = [
+  { is: 'door', label: 'Portes' },
+  { is: 'window', label: 'Fenêtres' },
+  { is: 'arch', label: 'Passages' },
+]
+const SIDES: { is: 'leaf' | 'frame'; label: string }[] = [
+  { is: 'leaf', label: 'Porte' },
+  { is: 'frame', label: 'Cadre' },
+]
+const shapes = computed(() => stock.value.openings.filter((o) => o.hole === hole.value))
+const coats = computed(() => stock.value.finishes.map((f, id) => ({ ...f, id })).filter((f) => f.door))
+/** Which of the two is being chosen: a window only has a frame. */
+const now = computed(() => (hole.value === 'window' ? 'frame' : side.value))
+function dress(finish: number): void {
+  coat[now.value] = finish
+  // What is in hand changes too.
+  const { tool } = props.view
+  const same = tool.kind === 'opening' && stock.value.openings.find((o) => isOpening(o))
+  if (same) open(same, coat)
+}
 
 const text = ref('')
 const at = ref<Category | 'loved' | 'recent'>('living')
@@ -116,15 +166,19 @@ const FACES: { is: Face; label: string }[] = [
   { is: 'wall', label: 'Murs' },
   { is: 'floor', label: 'Sol' },
   { is: 'ceiling', label: 'Plafond' },
+  { is: 'leaf', label: 'Portes' },
+  { is: 'frame', label: 'Cadres' },
 ]
 const finishes = computed(() => {
-  const kind = brush.of === 'walls' ? 'wall' : brush.of
+  const kind = brush.of === 'walls' ? 'wall' : brush.of === 'leaf' || brush.of === 'frame' ? 'door' : brush.of
   return stock.value.finishes.map((f, id) => ({ ...f, id })).filter((f) => f[kind])
 })
 const painted = computed(() => {
   const { tool, chosen: c } = props.view
   if (!brush.chosen) return tool.kind === 'paint' ? tool.finish : null
   if (c?.kind === 'wall' || c?.kind === 'stair') return c.finish
+  if (c?.kind === 'hollow') return c.finish
+  if (c?.kind === 'opening') return brush.of === 'leaf' ? c.leaf : c.frame
   if (c?.kind !== 'room') return null
   return brush.of === 'floor' ? c.floor : brush.of === 'ceiling' ? c.ceiling : c.walls
 })
@@ -136,9 +190,11 @@ const HOW: Record<Face, string> = {
   wall: 'Clique sur un mur : il change seul.',
   walls: 'Clique dans une pièce : tous ses murs changent.',
   floor: 'Clique dans une pièce : son sol change.',
-  ceiling: "Clique dans une pièce. On ne voit pas le plafond d'ici : son nom s'affiche.",
+  ceiling: 'Clique dans une pièce : son plafond change. Une découpe a le sien.',
+  leaf: 'Clique sur une porte : elle change.',
+  frame: 'Clique sur une porte ou une fenêtre : son cadre change.',
 }
-const isOpening = (o: { hole: string; name: string; style: number; wide: number; sill: number }): boolean => {
+const isOpening = (o: Style): boolean => {
   const { tool: t } = props.view
   return t.kind === 'opening' && t.hole === o.hole && t.style === o.style && t.wide === o.wide && t.sill === o.sill
 }
@@ -155,17 +211,25 @@ watch(
   { immediate: true },
 )
 const shown = computed(() => large.value ?? things.value[0] ?? null)
+const mezzanine = computed(() => props.view.tool.kind === 'hollow' && props.view.tool.void)
 const missing = computed(() => studio.value.of - studio.value.done)
 </script>
 
 <template>
-  <p v-if="view.hints.length" class="hints" :class="{ low: shut, aside: view.tool.kind === 'stair' || view.tool.kind === 'cut' }">
+  <p v-if="view.hints.length" class="hints" :class="{ low: shut, aside: view.tool.kind === 'stair' || view.tool.kind === 'cut' || mezzanine }">
     <span v-for="h in view.hints" :key="h.key"><kbd>{{ h.key }}</kbd>{{ h.what }}</span>
   </p>
   <Transition name="pop">
     <section v-if="view.tool.kind === 'cut'" class="aid" :class="{ low: shut }" data-own>
       <h2>Couper un mur</h2>
       <p class="soft">Clique sur un mur : il devient deux murs, que tu déplaces l'un sans l'autre.</p>
+    </section>
+    <section v-else-if="mezzanine" class="aid" :class="{ low: shut }" data-own>
+      <h2>Mezzanine</h2>
+      <p class="soft">Trace le vide dans le sol de l'étage : ce qui reste devient un balcon, avec son garde-corps.</p>
+      <div class="flights" role="radiogroup">
+        <CutDrawing v-for="c in CUTS" :key="c.is" :cut="c.is" :label="c.label" :on="view.tool.kind === 'hollow' && view.tool.cut === c.is" @click="hollow(c.is)" />
+      </div>
     </section>
     <section v-else-if="view.tool.kind === 'stair'" class="aid" :class="{ low: shut }" data-own>
       <h2>Escalier</h2>
@@ -186,7 +250,7 @@ const missing = computed(() => studio.value.of - studio.value.done)
     <div class="board" data-own>
       <i class="rule" />
       <div class="tools">
-        <button v-for="t in TOOLS" :key="t.kind" :class="{ on: view.tool.kind === t.kind }" @click="hold(t.kind)">
+        <button v-for="t in TOOLS" :key="t.kind" :class="{ on: t.kind === 'hollow' ? mezzanine : view.tool.kind === t.kind }" @click="hold(t.kind)">
           <component :is="t.icon" size="1.5rem" /><span>{{ t.label }}</span><kbd v-if="t.key">{{ t.key }}</kbd>
         </button>
       </div>
@@ -216,6 +280,7 @@ const missing = computed(() => studio.value.of - studio.value.done)
                   <img v-if="pictures.get(t.key)" :src="pictures.get(t.key) ?? ''" alt="" />
                   <component :is="drawing(t)" v-else size="2.25rem" />
                 </span>
+                <PersonStanding v-if="t.good_for" class="used" size="1.125rem" />
                 <span class="called">{{ t.name.replace(/ (?=\d+$)/, '\u00a0') }}</span>
               </button>
               <button class="star" :class="{ loved: favourites.includes(t.key), light: pictures.get(t.key) }" title="Favori" @click="favour(t.key)"><Star size="1.125rem" /></button>
@@ -226,9 +291,24 @@ const missing = computed(() => studio.value.of - studio.value.done)
       </div>
 
       <div v-else-if="brush.tab === 'openings'" class="goods">
-        <p class="lead soft">Choisis un modèle, puis clique sur un mur : il se place tout seul dans son épaisseur.</p>
-        <div class="grid openings">
-          <Opening v-for="o in stock.openings" :key="o.name" :shape="o" :on="isOpening(o)" named @click="open(o)" />
+        <div class="lead">
+          <Choice :ways="HOLES" :now="hole" @set="(to) => (hole = to)" />
+          <p class="soft">Choisis un modèle, puis clique sur un mur.</p>
+        </div>
+        <div class="pieces">
+          <div class="grid openings" :class="{ wide: hole !== 'door' }">
+            <Opening v-for="o in shapes" :key="o.name" :shape="o" v-bind="coat" :on="isOpening(o)" named @click="open(o, coat)" />
+          </div>
+          <section v-if="hole !== 'arch'" class="coat">
+            <header>
+              <Choice v-if="hole === 'door'" :ways="SIDES" :now="side" @set="(to) => (side = to)" />
+              <h2 v-else>Cadre</h2>
+              <p class="soft one-line">{{ stock.finishes[coat[now]]?.name }}</p>
+            </header>
+            <ul>
+              <li v-for="f in coats" :key="f.id"><button :class="{ on: coat[now] === f.id }" :title="f.name" @click="dress(f.id)"><img :src="f.picture" :alt="f.name" /></button></li>
+            </ul>
+          </section>
         </div>
       </div>
 
@@ -238,7 +318,9 @@ const missing = computed(() => studio.value.of - studio.value.done)
             <Choice :ways="FACES" :now="brush.of === 'walls' ? 'wall' : brush.of" @set="(of) => pot(of)" />
             <Switch v-if="brush.of === 'wall' || brush.of === 'walls'" label="Toute la pièce" :on="brush.of === 'walls'" @set="(on) => pot(on ? 'walls' : 'wall')" />
           </template>
+          <h2 v-else-if="view.chosen?.kind === 'opening'">{{ brush.of === 'leaf' ? 'La porte choisie' : 'Le cadre choisi' }}</h2>
           <h2 v-else-if="view.chosen?.kind === 'stair'">L'escalier choisi</h2>
+          <h2 v-else-if="view.chosen?.kind === 'hollow'">{{ view.chosen.void ? 'Le garde-corps' : 'Cette découpe' }}</h2>
           <h2 v-else>{{ brush.of === 'floor' ? 'Le sol' : brush.of === 'ceiling' ? 'Le plafond' : brush.of === 'walls' ? 'Les murs' : 'Le côté' }} de ce qui est choisi</h2>
           <p class="soft">{{ brush.chosen ? 'Il change dès que tu choisis.' : HOW[brush.of] }}</p>
         </div>
@@ -248,6 +330,8 @@ const missing = computed(() => studio.value.of - studio.value.done)
           </li>
         </ul>
       </div>
+
+      <Ceiling v-else-if="brush.tab === 'ceiling'" :view="view" />
 
       <Rooms v-else-if="brush.tab === 'rooms'" :view="view" />
 
@@ -283,7 +367,7 @@ const missing = computed(() => studio.value.of - studio.value.done)
 nav {
   display: flex;
   width: max-content;
-  margin-left: 31.5rem;
+  margin-left: 37.5rem;
 }
 nav button {
   display: flex;
@@ -326,9 +410,9 @@ nav button.on {
 .tools {
   flex: none;
   display: grid;
-  grid-template: repeat(2, 1fr) / repeat(5, 1fr);
+  grid-template: repeat(2, 1fr) / repeat(6, minmax(0, 1fr));
   gap: 0.5rem;
-  width: 28.5rem;
+  width: 34.5rem;
 }
 .tools button {
   position: relative;
@@ -500,6 +584,16 @@ li.on .thing {
 li.on .thing svg {
   color: var(--paper);
 }
+/* On a photo, that is light, or on the shelf's blue. */
+.thing svg.used {
+  position: absolute;
+  top: 0.5rem;
+  left: 0.5rem;
+  stroke-width: 2;
+}
+.photo:not(.bare) + svg.used {
+  color: #2a4a80;
+}
 .star {
   position: absolute;
   top: 0.375rem;
@@ -531,8 +625,54 @@ li:hover .star,
   min-height: 2.75rem;
 }
 .openings {
-  grid-template-columns: repeat(12, 1fr);
-  grid-auto-rows: 13rem;
+  grid-template-columns: repeat(auto-fill, minmax(6rem, 1fr));
+  grid-auto-rows: 100%;
+}
+.openings.wide {
+  grid-template-columns: repeat(6, 1fr);
+}
+.coat {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+  width: 21rem;
+}
+.coat header {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 2.75rem;
+}
+.coat ul {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  align-content: start;
+  gap: 0.375rem;
+  overflow-y: auto;
+  padding-right: 0.375rem;
+}
+.coat li button {
+  display: block;
+  overflow: hidden;
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: 0.5rem;
+}
+.coat li img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.coat li button:hover {
+  outline: 0.125rem solid var(--soft);
+  outline-offset: -0.125rem;
+}
+.coat li button.on {
+  outline: 0.1875rem solid var(--sky);
+  outline-offset: -0.1875rem;
 }
 .finishes {
   grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr));

@@ -39,6 +39,9 @@ const FREE_CHANGE: usize = 0xBF_E920;
 const COMMIT: usize = 0xDA_ABA0;
 /// `(memory of the game's)`
 const FREE: usize = 0x4D9_C130;
+/// `(query, transaction id, entry's id, amount, reason)`: that much of an entry out, all of it with
+/// the entry. FasterMP's `bank.rs` and its `items.take`, seen there in the game.
+const REMOVE: usize = 0x114_A4C0;
 const NO_TRANSACTION: usize = 0xAB3_CD80;
 /// 16 bytes: an item that is not there yet.
 const NO_ITEM: usize = 0xABB_6900;
@@ -57,6 +60,8 @@ const WRITES: [Site; 10] = [
     Site { name: "FREE", rva: FREE, bytes: &[0xE9, 0x1B, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC] },
 ];
 
+const REMOVES: Site = Site { name: "REMOVE", rva: REMOVE, bytes: &[0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x58, 0x48, 0x89, 0xCF] };
+
 // In an inventory.
 const INVENTORY_ID: usize = 0x0C;
 const STORAGE: usize = 0x10;
@@ -67,6 +72,8 @@ const LIST: usize = 0x08;
 const COUNT: usize = 0x10;
 // In an entry.
 const QUANTITY: usize = 0x18;
+/// 16 bytes.
+const ITEM_ID: usize = 0x20;
 const INFO: usize = 0x38;
 const SLOT: usize = 0x40;
 const WORN: usize = 0x44;
@@ -198,6 +205,7 @@ pub struct Pockets {
     base: usize,
     reads: bool,
     writes: bool,
+    removes: bool,
 }
 
 impl Pockets {
@@ -210,14 +218,15 @@ impl Pockets {
             is
         };
         let reads = is(&READS);
-        Pockets { base, reads, writes: reads && WRITES.iter().all(is) }
+        let writes = reads && WRITES.iter().all(is);
+        Pockets { base, reads, writes, removes: writes && is(&REMOVES) }
     }
 
     fn call(&mut self, rva: usize, args: &[u64]) -> Option<u64> {
         let r = if args.len() > 6 { guarded_10(self.base, rva, args) } else { guarded(self.base, rva, args) };
         if r.is_none() {
             tracing::warn!("online: the inventory is left alone for good after that fault");
-            (self.reads, self.writes) = (false, false);
+            (self.reads, self.writes, self.removes) = (false, false, false);
         }
         r
     }
@@ -237,10 +246,13 @@ impl Pockets {
         self.inventory(|_, inventory| walk(inventory)).map(|w| w.bag)
     }
 
-    /// Asks the game to have `n` of a thing in the inventory; booked some frames later.
+    /// Asks the game to have `n` of a thing in the inventory, 0 for none; booked some frames later.
     pub fn set(&mut self, item: u32, slot: u32, n: u32) -> bool {
-        if !self.writes || item == 0 || item == CASH || n == 0 {
+        if !self.writes || item == 0 || item == CASH {
             return false;
+        }
+        if n == 0 {
+            return self.removes && self.inventory(|p, inventory| p.remove(inventory, item)).unwrap_or(false);
         }
         self.inventory(|p, inventory| {
             let w = walk(inventory)?;
@@ -264,6 +276,22 @@ impl Pockets {
         }
         self.call(ENQUEUE, &[inventory as u64, (&raw mut transaction) as u64, at as u64, 1, 0])?;
         Some(true)
+    }
+
+    /// All the stacks of an item out, each through a transaction of the game's own.
+    fn remove(&mut self, inventory: usize, item: u32) -> Option<bool> {
+        let w = walk(inventory)?;
+        let query = read::<u64>(inventory + QUERY).filter(|&q| q >= 0x1_0000)?;
+        let none = read::<u32>(self.base + NO_TRANSACTION)?;
+        let mut all = true;
+        for (&(_, _, n), &at) in w.bag.stacks.iter().zip(&w.at).filter(|(s, _)| s.0 == item) {
+            let id = read::<[u64; 2]>(at + ITEM_ID)?;
+            let mut booked = none;
+            self.call(REMOVE, &[query, (&raw mut booked) as u64, id.as_ptr() as u64, n as u64, REASON])?;
+            all &= booked != none;
+        }
+        tracing::info!("online: the inventory: {item:08x} is taken out: {}", if all { "booked" } else { "the game refused" });
+        Some(all)
     }
 
     /// A stack that is not there yet, through a transaction of the game's own.
@@ -385,6 +413,6 @@ mod tests {
     fn another_build_has_no_inventory() {
         let image = vec![0u8; NO_ITEM + 64];
         let mut p = Pockets::at(image.as_ptr() as usize);
-        assert!(!p.reads && !p.writes && p.read().is_none() && !p.set(5, 0, 2));
+        assert!(!p.reads && !p.writes && !p.removes && p.read().is_none() && !p.set(5, 0, 2) && !p.set(5, 0, 0));
     }
 }

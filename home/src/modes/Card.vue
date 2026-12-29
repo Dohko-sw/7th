@@ -5,16 +5,22 @@ import { ask, say } from '@/host'
 import type { Card } from '@/messages'
 import Keys from '@/parts/Keys.vue'
 import Sheet from '@/parts/Sheet.vue'
+import Switch from '@/parts/Switch.vue'
 import { attempt, money, photos, question } from '@/store'
 
 const props = defineProps<{ card: Card }>()
 const photo = computed(() => photos.get(props.card.id))
 const busy = ref(false)
-const state = computed(() =>
-  props.card.key
+const state = computed(() => {
+  if (props.card.group) return props.card.mine ? 'La base de ton groupe' : `Base du groupe « ${props.card.group} »`
+  if (props.card.base) return 'Base de groupe, à vendre'
+  if (props.card.unlocked && props.card.owner === 'other') return 'Porte ouverte à tous'
+  return props.card.key
     ? 'Tu as un double des clés'
-    : { free: 'À vendre', me: 'Ton logement', friend: 'Un membre de ton groupe est là', other: 'Déjà habité' }[props.card.owner],
-)
+    : { free: 'À vendre', me: 'Ton logement', friend: 'Un membre de ton groupe est là', other: 'Déjà habité' }[props.card.owner]
+})
+/** The player has the keys of a home that is somebody's. */
+const holds = computed(() => props.card.owner !== 'free' && (props.card.owner === 'me' || props.card.key || props.card.mine))
 async function go(what: () => Promise<null>): Promise<void> {
   busy.value = true
   await attempt(what)
@@ -47,7 +53,8 @@ function buy(card: boolean): void {
     <p v-if="card.about" class="about">{{ card.about }}</p>
 
     <template v-if="card.owner === 'free'">
-      <div class="buy">
+      <p v-if="card.base" class="soft">Ton groupe peut l'acheter avec son compte commun : téléphone, appli Groupe, « Base ».</p>
+      <div v-else class="buy">
         <button class="button main" :disabled="busy || card.bank < card.price" @click="buy(true)">
           <CreditCard size="1.375rem" /><span>Payer par carte<small>{{ money(card.bank) }} sur ton compte</small></span>
         </button>
@@ -55,16 +62,23 @@ function buy(card: boolean): void {
           <Banknote size="1.375rem" /><span>Payer en espèces<small>{{ money(card.cash) }} sur toi</small></span>
         </button>
       </div>
-      <p v-if="card.bank < card.price && card.cash < card.price" class="soft">Il te manque {{ money(card.price - Math.max(card.bank, card.cash)) }} pour l'acheter.</p>
+      <p v-if="!card.base && card.bank < card.price && card.cash < card.price" class="soft">Il te manque {{ money(card.price - Math.max(card.bank, card.cash)) }} pour l'acheter.</p>
       <button class="button" :disabled="busy" @click="go(() => ask('home.visit', { id: card.id }))"><Eye size="1.25rem" />Visiter</button>
     </template>
-    <button v-else-if="card.owner !== 'other'" class="button main" :disabled="busy" @click="go(() => ask('home.enter', { id: card.id }))">
+    <button v-else-if="card.owner !== 'other' || card.unlocked" class="button main" :disabled="busy" @click="go(() => ask('home.enter', { id: card.id }))">
       <KeyRound size="1.25rem" />Entrer
     </button>
     <template v-else>
       <button class="button main" :disabled="busy" @click="go(() => ask('home.ring', { id: card.id }))"><BellRing size="1.25rem" />Sonner</button>
       <p class="soft">S'il y a quelqu'un, il choisit de t'ouvrir ou non.</p>
     </template>
+    <div v-if="holds" class="line">
+      <div>
+        <h2>Porte fermée à clé</h2>
+        <p class="soft">{{ card.unlocked ? 'Tout le monde peut entrer.' : 'Seuls ceux qui ont les clés entrent.' }}</p>
+      </div>
+      <Switch label="" :on="!card.unlocked" @set="(on) => go(() => ask('home.lock', { id: card.id, on }))" />
+    </div>
     <Keys v-if="card.owner === 'me'" :card="card" />
     <button v-if="card.admin" class="button" @click="say('home.edit', { id: card.id })"><Pencil size="1.125rem" />Modifier le logement</button>
   </Sheet>

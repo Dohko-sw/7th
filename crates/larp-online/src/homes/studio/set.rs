@@ -63,29 +63,29 @@ const GREY: [f32; 3] = [118.0, 122.0, 128.0];
 const BRIGHT: f32 = 236.0;
 const POINTS: f32 = 0.03;
 /// With more of an object than this at the end of what the picture can hold, its shape is lost.
-const FULL_WHITE: f32 = 250.0;
-const LOST: f32 = 0.2;
+pub(super) const FULL_WHITE: f32 = 250.0;
+pub(super) const LOST: f32 = 0.2;
 /// Under this there is no light at all.
-const DARK: f32 = 14.0;
+pub(super) const DARK: f32 = 14.0;
 /// A photo with less than this share of it unlike its backdrop shows nothing.
 const EMPTY: f32 = 0.003;
 const UNLIKE: f32 = 10.0;
 
-fn dot(a: V, b: V) -> f32 {
+pub(super) fn dot(a: V, b: V) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-fn cross(a: V, b: V) -> V {
+pub(super) fn cross(a: V, b: V) -> V {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
-fn unit(a: V) -> V {
+pub(super) fn unit(a: V) -> V {
     let l = dot(a, a).sqrt();
     a.map(|v| v / l)
 }
 
 /// `x` of `a`, `y` of `b` and `z` of `c`.
-fn sum(a: V, x: f32, b: V, y: f32, c: V, z: f32) -> V {
+pub(super) fn sum(a: V, x: f32, b: V, y: f32, c: V, z: f32) -> V {
     std::array::from_fn(|i| a[i] * x + b[i] * y + c[i] * z)
 }
 
@@ -102,11 +102,11 @@ fn eye() -> [V; 3] {
 }
 
 /// The tangent of half of what the camera sees, up and down.
-fn half_view() -> f32 {
+pub(super) fn half_view() -> f32 {
     (FOV * 0.5).to_radians().tan()
 }
 
-fn corners((low, high): &Bounds) -> [V; 8] {
+pub(super) fn corners((low, high): &Bounds) -> [V; 8] {
     std::array::from_fn(|i| std::array::from_fn(|k| if i >> k & 1 == 0 { low[k] } else { high[k] }))
 }
 
@@ -291,15 +291,15 @@ pub(crate) fn around(deep: u16) -> Part {
 }
 
 /// The bare picture of the engine: its width and height, then three bytes a pixel.
-struct Bare<'a> {
-    rgb: &'a [u8],
-    w: usize,
-    h: usize,
+pub(super) struct Bare<'a> {
+    pub rgb: &'a [u8],
+    pub w: usize,
+    pub h: usize,
     frame: Frame,
 }
 
 impl<'a> Bare<'a> {
-    fn of(raw: &'a [u8], frame: Frame) -> Option<Bare<'a>> {
+    pub fn of(raw: &'a [u8], frame: Frame) -> Option<Bare<'a>> {
         let n = |at: usize| Some(u32::from_le_bytes(raw.get(at..at + 4)?.try_into().ok()?) as usize);
         let (w, h) = (n(0)?, n(4)?);
         let rgb = raw.get(8..)?;

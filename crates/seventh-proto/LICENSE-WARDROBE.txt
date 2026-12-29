@@ -2,7 +2,9 @@ src/wardrobe.tsv is made from the item names of Menyoo DX12 v3.1.8 (https://gith
 as published in x3Vice (https://github.com/Alexr03/x3Vice, config/names.json). src/people.tsv is made from the
 people list of Kerosene (https://github.com/ACDevkit/Kerosene), and the tattoos from its wardrobe catalogue. The names were translated by tools/online/wardrobe.py.
 src/weapons.tsv has the weapons' names of the same Menyoo DX12 catalog, by way of ReVIved.
-All four are under the MIT License:
+src/items.tsv and src/weapon_names.tsv are made from the lists of items and of weapons of Kerosene, translated by
+tools/online/names.py.
+All six are under the MIT License:
 
 Copyright (c) 2026 joeplenty
 Copyright (c) 2026 x3Vice contributors

@@ -15,6 +15,7 @@ mod online;
 mod pack;
 mod perf;
 mod play;
+mod presence;
 mod settings;
 mod settings_text;
 mod setup;

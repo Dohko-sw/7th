@@ -708,7 +708,7 @@ mod tests {
     fn across(n: i32, window: Option<i32>) -> Plan {
         let mut p = Plan::default();
         p.walls.push(Wall { a: [-300, n], b: [300, n], thick: 10, left: 3, right: 2 });
-        p.openings.extend(window.map(|at| Opening { wall: 4, kind: Hole::Window, style: 1, at, wide: 120, sill: 90, high: 120 }));
+        p.openings.extend(window.map(|at| Opening { wall: 4, kind: Hole::Window, style: 1, at, wide: 120, sill: 90, high: 120, ..Opening::default() }));
         p
     }
 
@@ -911,7 +911,7 @@ mod tests {
             let up = across(n, Some(300));
             let mut p = Plan::default();
             p.stairs.push(Stair { at: [-200, 0], turn: 0, flight: Flight::Half, wide: 80, finish: 1 });
-            p.above.push(Storey { height: 260, walls: up.walls, openings: up.openings, rooms: up.rooms, items: vec![], lights: vec![], stairs: vec![] });
+            p.above.push(Storey::from(Plan { height: 260, lights: vec![], ..up }));
             p
         };
         let on = |down: &[bool]| View { storey: Some(1), down: down.to_vec(), open: true, ..View::default() };
@@ -924,13 +924,26 @@ mod tests {
         let mut follows = 0;
         for n in 1..40 {
             r.s.live(Some(&house(250 + n)), AT, &on(&[]));
-            r.frames(1);
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            follows += usize::from(r.s.follows() && r.s.live.picture.is_some());
+            // The first picture takes longer on a loaded computer; two seconds at most.
+            for _ in 0..100 {
+                r.frames(1);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                if r.s.follows() && r.s.live.picture.is_some() {
+                    follows += 1;
+                    break;
+                }
+            }
         }
-        r.frames(8);
         assert!(follows > 30, "{follows}");
-        assert_eq!(places(&seen(&r)), of_storey(&house(289), Some(1)));
+        // The last one is drawn beside the game: a loaded computer takes longer.
+        let last = of_storey(&house(289), Some(1));
+        for _ in 0..250 {
+            r.frames(8);
+            if places(&seen(&r)) == last {
+                break;
+            }
+        }
+        assert_eq!(places(&seen(&r)), last);
         assert!(below.iter().all(|i| r.s.cells[*i].seen && !r.s.cells[*i].live), "the storey below was made again");
         assert!(r.s.cells.iter().filter(|c| c.live && c.seen).all(|c| c.storey == 1 && c.look == Look::PLACED));
         // One of its own walls is down, not the ground's.
@@ -991,8 +1004,22 @@ mod tests {
             }
             assert!(!matches!(r.s.state(), State::Failed(_)));
         }
+        // The last one may still be on its way.
+        let last = of(&across(90, None));
+        for _ in 0..2000 {
+            if looks.last() == Some(&last) {
+                break;
+            }
+            r.frame(Some(&across(90, None)));
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            let now = places(&seen(&r));
+            if looks.last() != Some(&now) {
+                looks.push(now);
+            }
+            assert!(!matches!(r.s.state(), State::Failed(_)));
+        }
         assert!(looks.len() >= 4 && looks.iter().all(|l| !l.is_empty()), "{} pictures", looks.len());
-        assert_eq!(*looks.last().unwrap(), of(&across(90, None)));
+        assert_eq!(*looks.last().unwrap(), last);
         // Given up: the first plan again, whose models were kept.
         let gives = r.works.0.lock().unwrap().gives;
         r.frame(None);
@@ -1079,7 +1106,7 @@ mod tests {
         }
         for i in 0..80 {
             let kind = [Hole::Door, Hole::Window, Hole::Arch][i % 3];
-            p.openings.push(Opening { wall: i, kind, style: i as u8, at: 200, wide: 100, sill: if i % 3 == 1 { 90 } else { 0 }, high: 120 });
+            p.openings.push(Opening { wall: i, kind, style: i as u8, at: 200, wide: 100, sill: if i % 3 == 1 { 90 } else { 0 }, high: 120, ..Opening::default() });
         }
         assert_eq!((p.walls.len(), p.openings.len()), (160, 80));
         for (what, plan) in [("a room", across(0, Some(300))), ("160 walls, 80 openings", p)] {

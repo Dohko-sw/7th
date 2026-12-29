@@ -13,6 +13,7 @@ use seventh_house::edit::{Mods, Overlay};
 use seventh_house::page::{Answer, FromPage, Mode, Push, Said};
 
 use crate::menu::vk;
+use crate::pad;
 use crate::phone::Setup;
 use crate::typist::Typist;
 
@@ -30,6 +31,7 @@ const RAISE_EVERY_MS: u64 = 90;
 
 static OPEN: AtomicBool = AtomicBool::new(false);
 static CLOSED: AtomicBool = AtomicBool::new(false);
+#[cfg(not(test))]
 static DESK: Mutex<Desk> = Mutex::new(Desk::new());
 static PAGE: Mutex<Option<Phone>> = Mutex::new(None);
 static SETUP: OnceLock<Setup> = OnceLock::new();
@@ -75,6 +77,8 @@ pub(crate) struct Hands {
 /// To open to who rings, and not to: O and N, for "ouvrir" and "non".
 pub(super) const KEY_OPEN: u8 = b'O';
 pub(super) const KEY_REFUSE: u8 = b'N';
+/// Another position, where one sits or lies.
+pub(super) const KEY_CHANGE: u8 = b'X';
 
 #[derive(Debug)]
 pub(crate) struct Desk {
@@ -112,6 +116,12 @@ pub(crate) struct Desk {
     pub bell: Option<String>,
     bell_held: [bool; 2],
     answered: Option<bool>,
+    /// Whether [`KEY_CHANGE`] does something now, and was pressed.
+    pub change: bool,
+    /// What it does.
+    pub other: &'static str,
+    change_held: bool,
+    pub changed: bool,
 }
 
 impl Desk {
@@ -146,6 +156,10 @@ impl Desk {
             key: 0,
             bell: None,
             bell_held: [true; 2],
+            change: false,
+            other: "",
+            change_held: true,
+            changed: false,
             answered: None,
         }
     }
@@ -234,7 +248,7 @@ impl Desk {
         let mods = Mods { shift: any(&[0x10, 0xA0, 0xA1]), ctrl: any(&[0x11, 0xA2, 0xA3]), alt: any(&[0x12, 0xA4, 0xA5]) };
         let before = self.before.replace(keys.to_vec()).unwrap_or_else(|| keys.to_vec());
         let new: Vec<u8> = keys.iter().copied().filter(|k| !before.contains(k)).collect();
-        let drawing = self.mode == Mode::Editor;
+        let drawing = self.mode.draws();
         self.hands.mods = mods;
         let last = self.hands.points.last().copied();
         let looks = pointer.is_some_and(|p| p.right || p.middle);
@@ -318,9 +332,13 @@ impl Desk {
         true
     }
 
-    /// The two keys that open to who rings, or do not.
+    /// The two keys that open to who rings, or do not; and the one that changes of position.
     pub fn at_bell(&mut self, keys: &[u8], may: bool) {
-        let held = [KEY_OPEN, KEY_REFUSE].map(|k| keys.contains(&k));
+        let any = |two: [u8; 2]| two.iter().any(|k| keys.contains(k));
+        let change = any([KEY_CHANGE, pad::OTHER]);
+        let pressed = !std::mem::replace(&mut self.change_held, change) && change;
+        self.changed |= pressed && self.change && may;
+        let held = [[KEY_OPEN, pad::YES], [KEY_REFUSE, pad::NO]].map(any);
         let was = std::mem::replace(&mut self.bell_held, held);
         if self.bell.is_none() || !may {
             return;
@@ -369,8 +387,16 @@ impl Desk {
     }
 }
 
+#[cfg(not(test))]
 pub(crate) fn desk() -> MutexGuard<'static, Desk> {
     DESK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Each test has its own.
+#[cfg(test)]
+pub(crate) fn desk() -> MutexGuard<'static, Desk> {
+    thread_local!(static DESK: &'static Mutex<Desk> = Box::leak(Box::new(Mutex::new(Desk::new()))));
+    DESK.with(|d| *d).lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn page() -> MutexGuard<'static, Option<Phone>> {
@@ -425,6 +451,12 @@ pub fn char(c: u32) -> bool {
 /// The key that uses things, outside the page: whether it is ours now.
 pub(crate) fn act(held: bool, key: u8, may: bool) -> bool {
     desk().act(held, key, may)
+}
+
+/// The buttons of a pad that answer to what is offered now.
+pub(crate) fn pad_offers() -> u32 {
+    let d = desk();
+    (if d.change { pad::RIGHT } else { 0 }) | if d.bell.is_some() { pad::UP | pad::DOWN } else { 0 }
 }
 
 /// The keys held outside the page, for who rings.

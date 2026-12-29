@@ -507,6 +507,11 @@ impl Desk {
     }
 }
 
+/// Whether the list is open.
+pub(crate) fn is_open() -> bool {
+    desk().as_ref().is_some_and(|d| d.open)
+}
+
 // ---- the world's side --------------------------------------------------------------------------
 
 /// The place the player is at.
@@ -664,7 +669,7 @@ impl Shops {
     /// Not in the world any more, or somewhere else in it.
     pub fn forget(&mut self) {
         let mut circles = std::mem::take(&mut self.circles);
-        circles.forget(false);
+        circles.forget();
         *self = Shops {
             spots: std::mem::take(&mut self.spots),
             machines: std::mem::take(&mut self.machines),
@@ -678,12 +683,6 @@ impl Shops {
         if let Some(d) = desk().as_mut() {
             d.offer(None, Look::default());
         }
-    }
-
-    /// The marks on the ground went with the world they were in.
-    pub fn world_gone(&mut self) {
-        self.forget();
-        self.circles.forget(true);
     }
 
     /// Once a frame in freeroam; `ours`: the player is in the character's body, with their money;
@@ -727,7 +726,7 @@ impl Shops {
         }
         let (Some(pos), false) = (g.coords(ped), g.is_dead(ped)) else {
             (self.here, self.sale) = (None, None);
-            self.circles.forget(false);
+            self.circles.forget();
             return d.offer(None, *body.look());
         };
         if now >= self.machines_at {
@@ -1229,7 +1228,7 @@ pub(crate) mod tests {
         r.s.sellers = Sellers::default();
         r.stand(1.0);
         r.pass(30_000);
-        assert_eq!((r.d.kind(), r.g.marks.len()), (None, 0), "none at the door, however long");
+        assert_eq!((r.d.kind(), r.s.circles.there()), (None, 0), "none at the door, however long");
         let model = 0xDA82_F898_AF0D_7473;
         r.g.street.push(crate::crowd::Near {
             handle: [9, 9],
@@ -1245,14 +1244,14 @@ pub(crate) mod tests {
             ride: None,
         });
         r.pass(5_000);
-        assert_eq!((r.d.kind(), r.g.marks.len()), (None, 1), "at the counter, not at the door");
+        assert_eq!((r.d.kind(), r.s.circles.there()), (None, 1), "at the counter, not at the door");
         r.stand(10.0);
         r.pass(500);
         assert_eq!(r.d.kind(), Some(Kind::Grocery));
         // The seller gone, the circle stays.
         r.g.street.clear();
         r.pass(20_000);
-        assert_eq!((r.d.kind(), r.g.marks.len()), (Some(Kind::Grocery), 1));
+        assert_eq!((r.d.kind(), r.s.circles.there()), (Some(Kind::Grocery), 1));
     }
 
     #[test]
@@ -1261,11 +1260,11 @@ pub(crate) mod tests {
         r.s.sellers = Sellers::default();
         r.stand(6.0);
         r.pass(1_000);
-        assert!(r.g.marks.is_empty());
+        assert!(r.s.circles.there() == 0);
         let me = r.g.coords[&r.g.player.unwrap()];
         assert_eq!(r.s.circles.bring(&r.s.points, me, INSIDE_M), Some(Kind::Clothes));
         r.pass(1_000);
-        assert_eq!((r.d.kind(), r.g.marks.len()), (Some(Kind::Clothes), 1));
+        assert_eq!((r.d.kind(), r.s.circles.there()), (Some(Kind::Clothes), 1));
     }
 
     #[test]
@@ -1275,7 +1274,7 @@ pub(crate) mod tests {
         r.g.scripts.push((9, WORLD_SHOPS));
         r.stand(5.0);
         r.pass(20_000);
-        assert_eq!((r.d.kind(), r.g.marks.len()), (None, 1), "in the shop, not in the circle");
+        assert_eq!((r.d.kind(), r.s.circles.there()), (None, 1), "in the shop, not in the circle");
         assert_eq!(r.tap(E), Taken::default(), "the key is the game's");
         r.stand(1.0);
         r.pass(250);
@@ -1293,7 +1292,7 @@ pub(crate) mod tests {
         assert_eq!(r.d.kind(), Some(Kind::Grocery));
         r.stand(90.0);
         r.pass(250);
-        assert!(r.s.here.is_none() && r.g.marks.is_empty());
+        assert!(r.s.here.is_none() && r.s.circles.there() == 0);
     }
 
     #[test]

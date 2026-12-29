@@ -1,6 +1,6 @@
 import { computed, reactive, ref, shallowReactive, shallowRef } from 'vue'
 import { onPush, say } from './host'
-import type { Admin, Card, Do, HomeForm, Mode, Set, ShellCard, Stock, Style, Thing, Tool, View } from './messages'
+import type { Admin, Arena, ArenaView, Base, Card, Do, Garage, HomeForm, Mode, Set, ShellCard, SiteDo, SiteView, Stash, Stock, Style, Thing, Tool, View } from './messages'
 
 export const mode = ref<Mode>('none')
 export const stock = shallowRef<Stock>({ categories: [], objects: [], openings: [], finishes: [], uses: [], looks: [] })
@@ -11,6 +11,14 @@ export const home = ref<HomeForm | null>(null)
 export const card = ref<Card | null>(null)
 export const admins = ref<Admin[]>([])
 export const me = ref('')
+export const bases = ref<Base[]>([])
+export const site = shallowRef<SiteView | null>(null)
+/** The maps of the activities; null: they did not come yet. And the one being drawn. */
+export const arenas = ref<Arena[] | null>(null)
+export const arena = ref<Arena | null>(null)
+export const drawn = shallowRef<ArenaView | null>(null)
+export const garage = ref<Garage | null>(null)
+export const stash = shallowRef<Stash | null>(null)
 /** By home; the form's own too. */
 export const photos = reactive(new Map<number, string>())
 /** While the game takes a photo nothing of the page is on it. */
@@ -62,6 +70,7 @@ export async function attempt<T>(what: () => Promise<T>): Promise<T | undefined>
 }
 
 export const act = (d: Do): void => say('do', d)
+export const lay = (d: SiteDo): void => say('site.do', d)
 export const take = (tool: Tool): void => act({ do: 'tool', tool })
 export const set = (s: Set, live = false): void => act({ do: 'set', set: s, live })
 
@@ -91,7 +100,7 @@ onPush((p) => {
       break
     case 'leaving':
       if (question.value) question.value = null
-      else if (mode.value === 'editor') leave()
+      else if (['editor', 'site', 'arena'].includes(mode.value)) leave()
       else say('ui.close', {})
       break
     case 'blur':
@@ -114,6 +123,27 @@ onPush((p) => {
     case 'admins':
       admins.value = p.admins
       me.value = p.me
+      break
+    case 'bases':
+      bases.value = p.bases
+      break
+    case 'site':
+      site.value = p.view
+      break
+    case 'arenas':
+      arenas.value = p.arenas
+      break
+    case 'arena':
+      arena.value = p.arena
+      break
+    case 'drawn':
+      drawn.value = p.view
+      break
+    case 'garage':
+      garage.value = p.garage
+      break
+    case 'stash':
+      stash.value = p.stash
       break
     case 'told':
       tell(p.text, p.good)
@@ -154,14 +184,14 @@ export function furnish(t: Thing): void {
   used.put([t.key, ...used.all.value.filter((k) => k !== t.key)].slice(0, 40))
   take({ kind: 'item', model: t.key })
 }
-export const open = (s: Style): void => {
+export const open = (s: Style, coat: { leaf: number; frame: number }): void => {
   const { hole, style, wide, high, sill } = s
-  take({ kind: 'opening', hole, style, wide, high, sill })
+  take({ kind: 'opening', hole, style, wide, high, sill, ...(hole === 'arch' ? {} : hole === 'door' ? coat : { frame: coat.frame }) })
 }
 
 export const byKey = computed(() => new Map(stock.value.objects.map((o) => [o.key, o])))
 
-const plain = (s: string): string => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/œ/g, 'oe')
+export const plain = (s: string): string => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/œ/g, 'oe')
 const words = computed(() => {
   const titles = new Map(stock.value.categories.map((c) => [c.id, c.title]))
   return stock.value.objects.map((o) => ` ${plain(o.name)} ${plain(titles.get(o.category) ?? '')}`)
@@ -197,5 +227,12 @@ export const offered = known('photos-offered')
 
 const MONEY = new Intl.NumberFormat('fr-FR')
 export const money = (n: number): string => `${MONEY.format(n)} $`
+/** By thousands, as it is read. */
+export function spaced(text: string): string {
+  return text.replace(/\D/g, '').replace(/^0+(?=\d)/, '').replace(/\B(?=(\d{3})+$)/g, ' ')
+}
+export const counted = (n: number, one: string, more: string): string => `${n} ${n > 1 ? more : one}`
+/** Whole ones, one at least. */
+export const minutes = (seconds: number): number => Math.max(1, Math.round(seconds / 60))
 export const metres = (cm: number): string => `${(cm / 100).toFixed(2).replace('.', ',')} m`
 export const surface = (m2: number): string => `${m2.toFixed(1).replace('.', ',')} m²`

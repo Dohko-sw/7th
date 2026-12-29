@@ -4,13 +4,13 @@ use super::body::Body;
 use super::geo::{self, P, p};
 use super::graph::{self, Held as Why};
 use super::pick::{Hit, Spot, Without};
-use super::place::{self, FULL_WALL, OUT};
+use super::place::{self, MANY_STASHES, FULL_WALL, OUT};
 use super::walls::wall;
 use super::closed::closed;
 use super::{Draft, Editor, Held, InHand, Looks, Mods, Pointer, Ray, STILL, Thing, change, overlay, stairs};
 use crate::catalogue::{self, Place};
 use crate::page::{Face, Set, Tool};
-use crate::plan::{Hole, Item, Light, Opening, Plan, Stair, Wall};
+use crate::plan::{SWINGS, Hole, Item, Light, MOST_STASHES, Opening, Plan, Stair, Stash, Wall};
 use crate::uses::{LOOKS, Use, about};
 
 /// Where a wall lamp or a picture goes when the pointer does not say.
@@ -42,10 +42,16 @@ pub enum Hold {
     MoveOpening { index: usize },
     MoveStair { index: usize, grab: P, z: f64 },
     TurnStair { index: usize },
+    MoveStash { index: usize, grab: P, z: f64 },
     MoveEntry { grab: P },
     TurnEntry,
     DrawWall { from: P },
     DrawRoom { from: P },
+    /// What is cut out, from corner to corner.
+    DrawHollow { from: P },
+    /// A corner of what is cut out; `new`: one that comes out of the side after that corner.
+    Knob { void: bool, index: usize, knob: usize, new: bool, at: [f32; 2] },
+    MoveHollow { void: bool, index: usize, from: P },
     /// What is in hand goes there when the button is let go; the pointer turns it until then,
     /// about its middle.
     Put { at: P, middle: P },
@@ -58,6 +64,9 @@ pub enum Hold {
 pub enum Grip {
     Pull(Vec<usize>),
     Corner([i32; 2]),
+    /// A corner of what is cut out, and the middle of the side after it.
+    Knob(usize),
+    Between(usize),
     MoveRoom(usize),
     Turn,
     Lift,
@@ -77,7 +86,7 @@ impl Handle {
     fn heart(&self) -> [f64; 3] {
         match self.grip {
             Grip::Lift => [self.at[0], self.at[1], self.at[2] + self.size * 0.5],
-            Grip::MoveRoom(_) | Grip::Turn | Grip::Corner(_) => self.at,
+            Grip::MoveRoom(_) | Grip::Turn | Grip::Corner(_) | Grip::Knob(_) | Grip::Between(_) => self.at,
             _ => [self.at[0] + self.way[0] * self.size * 0.5, self.at[1] + self.way[1] * self.size * 0.5, self.at[2]],
         }
     }
@@ -91,18 +100,24 @@ impl Editor {
     /// How large something is drawn to look the same from everywhere.
     pub(super) fn size_at(&self, q: P) -> f64 {
         let e = self.eye();
-        (geo::far(q, [e[0], e[1]]).hypot(e[2]) * 0.045).clamp(16.0, 240.0)
+        (geo::far(q, [e[0], e[1]]).hypot(e[2] - self.plane()) * 0.045).clamp(16.0, 240.0)
     }
 
     /// How near the pointer must be to a corner or a wall.
     pub(super) fn near(&self) -> f64 {
-        (self.size_at(self.last.ray.and_then(|r| r.level(0.0)).unwrap_or_default()) * 0.45).clamp(8.0, 40.0)
+        (self.size_at(self.last.ray.and_then(|r| r.level(self.plane())).unwrap_or_default()) * 0.45).clamp(8.0, 40.0)
     }
 
     /// The arrows and rings of what is selected.
     pub(super) fn handles(&self) -> Vec<Handle> {
         let mut all = Vec::new();
         if self.tool != Tool::Select || !matches!(self.hold, Hold::No) {
+            return all;
+        }
+        if let Some(Thing::Hollow { void, index }) = self.chosen {
+            return self.knobs(void, index);
+        }
+        if self.under && !matches!(self.chosen, Some(Thing::Item(_) | Thing::Light(_))) {
             return all;
         }
         let plan = &self.plan;
@@ -194,7 +209,8 @@ impl Editor {
         // Those beside an object leave it to be taken itself, however small it is.
         let near = |h: &Handle| match h.grip {
             Grip::Turn | Grip::Lift => 0.36,
-            Grip::Corner(_) => 0.3,
+            Grip::Corner(_) | Grip::Knob(_) => 0.3,
+            Grip::Between(_) => 0.22,
             _ => 0.55,
         };
         self.handles().into_iter().filter(|h| miss(h) < near(h)).min_by(|a, b| miss(a).total_cmp(&miss(b)))
@@ -205,7 +221,7 @@ impl Editor {
         // On the floor one is on, as on the ground.
         let now = Pointer { ray: now.ray.map(|r| r.over(self.base())), ..now };
         let was = std::mem::replace(&mut self.last, now);
-        let floor = now.ray.and_then(|r| r.level(0.0));
+        let floor = now.ray.and_then(|r| r.level(self.plane()));
         if now.wheel != 0 && now.ray.is_some() {
             self.camera.zoom(now.wheel, floor);
         }
@@ -266,6 +282,24 @@ impl Editor {
         self.scene().under(ray, without)
     }
 
+    /// What a click at the pointer is for.
+    fn meant(&self, ray: &Ray) -> Option<Hit> {
+        let items = self.scene().items(ray);
+        // One chosen by going through them can be dragged from there.
+        let kept = self.through.filter(|i| self.chosen == Some(Thing::Item(*i))).and_then(|i| items.iter().find(|h| h.0 == i));
+        kept.or(items.first()).map(|h| h.1).or_else(|| self.hit(ray, Without::default()))
+    }
+
+    /// The next object under the pointer after the one chosen.
+    fn next(&mut self, ray: &Ray, index: usize) {
+        let mut all: Vec<usize> = self.scene().items(ray).iter().map(|h| h.0).collect();
+        all.sort_unstable();
+        if let Some(at) = all.iter().position(|i| *i == index).filter(|_| all.len() > 1) {
+            let next = all[(at + 1) % all.len()];
+            (self.chosen, self.through) = (Some(Thing::Item(next)), Some(next));
+        }
+    }
+
     fn thing(hit: &Hit) -> Option<Thing> {
         Some(match hit.spot {
             Spot::Wall { wall, left, .. } => Thing::Wall { wall, left },
@@ -274,6 +308,8 @@ impl Editor {
             Spot::Light(i) => Thing::Light(i),
             Spot::Entry => Thing::Entry,
             Spot::Stair(i) => Thing::Stair(i),
+            Spot::Stash(i) => Thing::Stash(i),
+            Spot::Hollow { void, index } => Thing::Hollow { void, index },
             Spot::Floor { room } => Thing::Room(room?),
         })
     }
@@ -287,25 +323,26 @@ impl Editor {
             }
             Tool::Select | Tool::Pick => {
                 if self.tool == Tool::Pick || self.handle_at(ray).is_none() {
-                    self.hover = self.hit(ray, Without::default()).as_ref().and_then(Self::thing);
+                    self.hover = self.meant(ray).as_ref().and_then(Self::thing);
                 }
             }
             Tool::Remove => {
-                let hit = self.hit(ray, Without::default());
+                let hit = self.meant(ray);
                 // A room is not for one blow.
                 self.hover = hit.as_ref().and_then(Self::thing).filter(|t| !matches!(t, Thing::Room(_) | Thing::Entry));
             }
             Tool::Paint { on, .. } => self.hover = self.painted(ray, on, mods),
             Tool::Wall | Tool::Room { .. } => {
-                let Some(q) = ray.level(0.0) else { return };
+                let Some(q) = ray.level(self.plane()) else { return };
                 match self.chain.last() {
                     Some(from) => self.draw(*from, q, mods),
                     None => self.start = Some(place::point(&self.plan, q, self.step_of(mods), self.near()).0),
                 }
             }
-            Tool::Item { .. } | Tool::Light { .. } | Tool::Opening { .. } | Tool::Stair { .. } => self.ghost = self.offer(ray, None, mods),
+            Tool::Hollow { .. } => self.start = ray.level(self.plane()).map(|q| self.hollow_from(q, mods)),
+            Tool::Item { .. } | Tool::Light { .. } | Tool::Opening { .. } | Tool::Stair { .. } | Tool::Stash => self.ghost = self.offer(ray, None, mods),
             Tool::Entry => {
-                self.start = ray.level(0.0);
+                self.start = ray.level(self.plane());
                 let good = self.start.is_some_and(|q| self.scene().room(q).is_some());
                 self.refused = (!good).then(|| OUT.into());
             }
@@ -315,12 +352,19 @@ impl Editor {
     /// The wall or the room the brush is on.
     fn painted(&self, ray: &Ray, on: Face, mods: Mods) -> Option<Thing> {
         let on = if on == Face::Wall && mods.shift { Face::Walls } else { on };
-        let hit = self.hit(ray, Without { items: true, openings: true, stairs: on != Face::Floor, ..Without::default() })?;
+        if matches!(on, Face::Leaf | Face::Frame) {
+            let hit = self.hit(ray, Without { items: true, stairs: true, ..Without::default() })?;
+            let Spot::Opening(i) = hit.spot else { return None };
+            let kind = self.plan.openings.get(i)?.kind;
+            return (kind == Hole::Door || kind == Hole::Window && on == Face::Frame).then_some(Thing::Opening(i));
+        }
+        let hit = self.hit(ray, Without { items: true, openings: true, stairs: on != Face::Floor, hollows: on != Face::Ceiling, ..Without::default() })?;
         let room = |side: (usize, bool)| self.closed.iter().position(|c| c.sides.contains(&side)).map(Thing::Room);
         match (hit.spot, on) {
             (Spot::Wall { wall, left, .. }, Face::Wall) => Some(Thing::Wall { wall, left }),
             (Spot::Wall { wall, left, .. }, _) => room((wall, left)),
             (Spot::Stair(i), Face::Floor) => Some(Thing::Stair(i)),
+            (Spot::Hollow { void: false, index }, Face::Ceiling) => Some(Thing::Hollow { void: false, index }),
             (Spot::Floor { room }, Face::Walls | Face::Floor | Face::Ceiling) => room.map(Thing::Room),
             _ => None,
         }
@@ -336,15 +380,17 @@ impl Editor {
                 (Held::Item { index, item }, good)
             }
             Tool::Light { colour, power, reach } => {
-                let q = ray.level(0.0)?;
+                let q = ray.level(self.plane())?;
                 let grid = self.step_of(mods);
                 let q = geo::whole([geo::snap(q[0], grid), geo::snap(q[1], grid)]);
-                let z = (self.plan.height - 30 + self.lift).clamp(0, self.plan.height);
+                let top = self.plan.ceiling_at(p(q));
+                let z = (top - 30 + self.lift).clamp(0, top);
                 let good = self.scene().room(p(q)).map(|_| ()).ok_or(OUT);
                 (Held::Light { index, light: Light { at: [q[0], q[1], z], colour, power, reach } }, good)
             }
-            Tool::Opening { hole, style, wide, high, sill } => {
-                let o = Opening { wall: 0, kind: hole, style, at: 0, wide, sill, high };
+            Tool::Opening { hole, style, wide, high, sill, leaf, frame } => {
+                let swing = (hole == Hole::Door).then_some(self.swing).flatten();
+                let o = Opening { wall: 0, kind: hole, style, at: 0, wide, sill, high, leaf, frame, swing };
                 let (opening, good) = self.hang(o, index, ray, mods)?;
                 (Held::Opening { index, opening }, good)
             }
@@ -352,6 +398,11 @@ impl Editor {
                 let stair = Stair { at: [0; 2], turn: self.turn, flight, wide, finish: self.steps };
                 let (stair, good) = self.stair_at(stair, index, self.before(ray)?, mods);
                 (Held::Stair { index, stair }, good)
+            }
+            Tool::Stash => {
+                let (stash, good) = self.stash_at(self.before(ray)?, mods);
+                let good = if self.house.points() < MOST_STASHES { good } else { Err(MANY_STASHES) };
+                (Held::Stash { index, stash }, good)
             }
             _ => return None,
         };
@@ -380,8 +431,14 @@ impl Editor {
                 let out = geo::mul(place::inward(w, left), w.thick as f64 * 0.5 + 1.0);
                 Some(geo::add(p(w.a), geo::add(geo::mul(u, along), out)))
             }
-            _ => ray.level(0.0),
+            _ => ray.level(self.plane()),
         }
+    }
+
+    fn stash_at(&self, q: P, mods: Mods) -> (Stash, Result<(), graph::Why>) {
+        let grid = self.step_of(mods);
+        let at = geo::whole([geo::snap(q[0], grid), geo::snap(q[1], grid)]);
+        (Stash { at }, self.scene().room(p(at)).map(|_| ()).ok_or(OUT))
     }
 
     fn stair_at(&self, stair: Stair, index: Option<usize>, q: P, mods: Mods) -> (Stair, Result<(), graph::Why>) {
@@ -454,6 +511,40 @@ impl Editor {
         new
     }
 
+    /// The objects of the storey but the one in hand.
+    fn others(&self, index: Option<usize>) -> Vec<Body> {
+        let all = self.plan.items.iter().enumerate().filter(|(i, _)| Some(*i) != index);
+        all.map(|(_, item)| self.sizes.body(item)).collect()
+    }
+
+    /// Whether another object is in its box, so that a click can be for either.
+    pub(super) fn covered(&self, index: usize) -> bool {
+        let Some(b) = self.plan.items.get(index).map(|i| self.sizes.body(i)) else { return false };
+        let over = |o: &Body| b.bottom().max(o.bottom()) + 2.0 < b.top().min(o.top()) && geo::deep(&b.corners(), &o.corners()) > 5.0;
+        self.others(Some(index)).iter().any(over)
+    }
+
+    /// Beside another that hangs on the same side of a wall: how far along it, and how high its
+    /// middle is when that is near. `half`: of what is in hand, along the wall and high.
+    fn hung(&self, index: Option<usize>, side: (usize, bool), s: f64, middle: f64, half: [f64; 2]) -> Option<(f64, f64)> {
+        const NEAR: f64 = 15.0;
+        let w = &self.plan.walls[side.0];
+        let (a, b) = (p(w.a), p(w.b));
+        let u = geo::unit(geo::sub(b, a));
+        let hangs = |i: &Item| catalogue::find(i.model).is_some_and(|o| o.place == Place::Wall) && self.hangs_on(i) == Some(side);
+        let all = self.plan.items.iter().enumerate().filter(|(i, item)| Some(*i) != index && hangs(item));
+        let beside = all.filter_map(|(_, item)| {
+            let o = self.sizes.body(item);
+            let at = geo::along(a, b, o.middle()).0;
+            let full = half[0] + o.half_along(u);
+            let to = if s < at { at - full } else { at + full };
+            let its = (o.bottom() + o.top()) * 0.5;
+            let level = (middle - its).abs() < half[1] + (o.top() - o.bottom()) * 0.5;
+            (level && (to - s).abs() <= NEAR).then(|| (to, if (middle - its).abs() <= NEAR { its } else { middle }))
+        });
+        beside.min_by(|x, y| (x.0 - s).abs().total_cmp(&(y.0 - s).abs()))
+    }
+
     /// An object with its middle where the pointer is, put down as its kind is, its turn being the
     /// player's own. `q`: on the floor, for what stands.
     fn seat(&self, item: Item, index: Option<usize>, ray: &Ray, q: P, mods: Mods) -> (Item, Result<(), graph::Why>) {
@@ -470,6 +561,7 @@ impl Editor {
                 let on = self.hit(ray, Without { item: index, openings: true, marks: true, ..Without::default() });
                 let mut low = 0.0;
                 b.put(q);
+                b.z = self.lift as f64 - foot;
                 if let (Place::Small, Some(Hit { spot: Spot::Item { top: true, index: under }, at })) = (kind, on) {
                     low = scene.sizes.body(&self.plan.items[under]).top();
                     let fine = if mods.alt { 0 } else { 5 };
@@ -477,7 +569,7 @@ impl Editor {
                 } else if mods.alt {
                 } else if let Some(r) = change::room_near(&self.plan, &self.closed, q) {
                     let small = if kind == Place::Small { grid.min(10) } else { grid };
-                    b = place::stand(&self.plan, &self.closed[r], b, q, small, !self.by_hand && kind == Place::Floor);
+                    b = place::stand(&self.plan, &self.closed[r], b, q, small, !self.by_hand && kind == Place::Floor, &self.others(index));
                 }
                 if scene.room(b.middle()).is_none() {
                     good = Err(OUT);
@@ -488,7 +580,7 @@ impl Editor {
             }
             Place::Ceiling => {
                 b.put([geo::snap(q[0], grid), geo::snap(q[1], grid)]);
-                b.z = height - b.size.max[2] as f64 + self.lift.min(0) as f64;
+                b.z = f64::from(self.plan.ceiling_at(b.middle())) - b.size.max[2] as f64 + self.lift.min(0) as f64;
                 if scene.room(b.middle()).is_none() {
                     good = Err(OUT);
                 }
@@ -510,11 +602,13 @@ impl Editor {
                         b.turn = geo::round_turn(place::back_to(n).round() + b.turn);
                         let u = geo::unit(geo::sub(p(w.b), p(w.a)));
                         let half = b.half_along(u).min(w.length() as f64 * 0.5);
-                        let s = geo::snap(s, grid).clamp(half, w.length() as f64 - half);
-                        let out = w.thick as f64 * 0.5 + b.half_along(n);
-                        b.put(geo::add(p(w.a), geo::add(geo::mul(u, s), geo::mul(n, out))));
                         let (low, top) = (b.size.min[2] as f64, b.size.max[2] as f64);
                         let middle = geo::snap(high.unwrap_or(EYES), if mods.alt { 1 } else { 5 }) + self.lift as f64;
+                        let beside = if mods.alt { None } else { self.hung(index, (i, left), s, middle, [half, (top - low) * 0.5]) };
+                        let (s, middle) = beside.unwrap_or((geo::snap(s, grid), middle));
+                        let s = s.clamp(half, w.length() as f64 - half);
+                        let out = w.thick as f64 * 0.5 + b.half_along(n);
+                        b.put(geo::add(p(w.a), geo::add(geo::mul(u, s), geo::mul(n, out))));
                         b.z = (middle - (low + top) * 0.5).min(height - top).max(-low);
                         if !self.closed.iter().any(|c| c.sides.contains(&(i, left))) {
                             good = Err(OUT);
@@ -525,17 +619,17 @@ impl Editor {
         }
         let at = geo::whole(b.at);
         let z = b.z.round() as i32;
-        if good.is_ok() && !(0..=self.plan.height).contains(&z) {
+        if good.is_ok() && !(0..=self.plan.top()).contains(&z) {
             good = Err("trop haut ou trop bas");
         }
-        (Item { model: item.model, at: [at[0], at[1], z.clamp(0, self.plan.height)], turn: geo::round_turn(b.turn).round() as i32 }, good)
+        (Item { model: item.model, at: [at[0], at[1], z.clamp(0, self.plan.top())], turn: geo::round_turn(b.turn).round() as i32 }, good)
     }
 
     fn press(&mut self, ray: &Ray, now: Pointer) {
         let mods = now.mods;
         self.draft = None;
         let handle = self.handle_at(ray);
-        (self.hold, self.corner) = (Hold::Still, None);
+        (self.hold, self.corner, self.knob) = (Hold::Still, None, None);
         let grid = self.step_of(mods);
         match self.tool {
             Tool::Cut => match self.marked(ray, mods) {
@@ -547,12 +641,15 @@ impl Editor {
                     self.grip(&h, ray, now);
                     return;
                 }
-                let hit = self.hit(ray, Without::default());
+                let hit = self.meant(ray);
                 let what = hit.as_ref().and_then(Self::thing);
+                self.again = what.is_some() && what == self.chosen;
                 let again = match (what, self.chosen) {
                     (Some(Thing::Wall { wall: a, .. }), Some(Thing::Wall { wall: b, .. })) => a == b,
                     // A room goes by its own handle.
                     (Some(Thing::Wall { .. } | Thing::Room(_)), _) => false,
+                    // One can be as large as a room: the view turns there as well.
+                    (Some(Thing::Hollow { .. }), _) => self.again,
                     _ => true,
                 };
                 if let (Some(what), Some(hit), true) = (what, hit, again) {
@@ -563,7 +660,7 @@ impl Editor {
                 }
             }
             Tool::Wall | Tool::Room { .. } => {
-                let Some(q) = ray.level(0.0) else { return };
+                let Some(q) = ray.level(self.plane()) else { return };
                 if let Some(from) = self.chain.last().copied() {
                     self.hold = Hold::DrawWall { from };
                     self.draw(from, q, mods);
@@ -573,6 +670,12 @@ impl Editor {
                 self.start = Some(from);
                 let room = matches!(self.tool, Tool::Room { .. }) && !mods.shift;
                 self.hold = if room { Hold::DrawRoom { from } } else { Hold::DrawWall { from } };
+            }
+            Tool::Hollow { .. } => {
+                let Some(q) = ray.level(self.plane()) else { return };
+                let from = self.hollow_from(q, mods);
+                self.start = Some(from);
+                self.hold = Hold::DrawHollow { from };
             }
             Tool::Remove => {
                 self.hover(ray, mods);
@@ -587,14 +690,14 @@ impl Editor {
                 self.hold = Hold::Paint;
                 self.stroke(ray, mods);
             }
-            Tool::Item { .. } | Tool::Light { .. } | Tool::Opening { .. } | Tool::Stair { .. } => {
+            Tool::Item { .. } | Tool::Light { .. } | Tool::Opening { .. } | Tool::Stair { .. } | Tool::Stash => {
                 self.ghost = self.offer(ray, None, mods);
-                let at = ray.level(0.0).unwrap_or_default();
+                let at = ray.level(self.plane()).unwrap_or_default();
                 let middle = if let Some(InHand { what: Held::Item { item, .. }, .. }) = self.ghost { self.sizes.body(&item).middle() } else { at };
                 self.hold = Hold::Put { at, middle };
             }
             Tool::Entry => {
-                if let Some(q) = ray.level(0.0) {
+                if let Some(q) = ray.level(self.plane()) {
                     let at = [geo::snap(q[0], grid), geo::snap(q[1], grid)];
                     self.hold = Hold::Arrive { at };
                     self.arrive(at, self.plan.facing);
@@ -612,7 +715,7 @@ impl Editor {
 
     /// The eyedropper: in hand, the same as what is there.
     fn pick(&mut self, ray: &Ray) {
-        let Some(hit) = self.hit(ray, Without::default()) else { return };
+        let Some(hit) = self.meant(ray) else { return };
         let plan = &self.plan;
         match hit.spot {
             Spot::Item { index, .. } => {
@@ -631,13 +734,21 @@ impl Editor {
                 self.chosen = Some(Thing::Stair(i));
                 self.duplicate();
             }
+            Spot::Stash(_) => self.take(Tool::Stash),
+            Spot::Hollow { void: false, index } => {
+                let own = self.scene().room(plan.ceilings[index].inside()).and_then(|r| plan.rooms.get(r));
+                if let Some(finish) = plan.ceilings[index].finish.or(own.map(|r| r.ceiling)) {
+                    self.take(Tool::Paint { on: Face::Ceiling, finish });
+                }
+            }
             Spot::Wall { wall, left, .. } => {
                 let w = &plan.walls[wall];
                 self.take(Tool::Paint { on: Face::Wall, finish: if left { w.left } else { w.right } });
             }
             Spot::Floor { room: Some(r) } => {
-                if let Some(finish) = plan.rooms.get(r).map(|r| r.floor) {
-                    self.take(Tool::Paint { on: Face::Floor, finish });
+                let of = if self.under { Face::Ceiling } else { Face::Floor };
+                if let Some(finish) = plan.rooms.get(r).map(|r| if self.under { r.ceiling } else { r.floor }) {
+                    self.take(Tool::Paint { on: of, finish });
                 }
             }
             _ => {}
@@ -652,6 +763,11 @@ impl Editor {
             (Grip::Corner(corner), _) => {
                 self.corner = Some(*corner);
                 Hold::Corner { corner: *corner, to: *corner, z: h.at[2], at: now.at }
+            }
+            (Grip::Knob(knob) | Grip::Between(knob), Some(Thing::Hollow { void, index })) => {
+                let new = matches!(h.grip, Grip::Between(_));
+                self.knob = Some(*knob).filter(|_| !new);
+                Hold::Knob { void, index, knob: *knob, new, at: now.at }
             }
             (Grip::MoveRoom(room), _) => Hold::MoveRoom { room: *room, from: level(0.0).unwrap_or([h.at[0], h.at[1]]), by: [0; 2] },
             (Grip::Turn, Some(Thing::Item(index))) => Hold::TurnItem { index },
@@ -694,9 +810,19 @@ impl Editor {
         let (side, room) = match self.hover {
             Some(Thing::Wall { wall, left }) => (Some((wall, left)), None),
             Some(Thing::Room(r)) => (None, Some(r)),
+            Some(Thing::Hollow { void: false, index }) => {
+                new.ceilings[index].finish = Some(finish);
+                return self.would(Ok(new));
+            }
             Some(Thing::Stair(i)) => {
                 new.stairs[i].finish = finish;
                 return self.would(Ok(new));
+            }
+            Some(Thing::Opening(i)) => {
+                if change::dress(&mut new, i, on, finish).is_ok() {
+                    self.would(Ok(new));
+                }
+                return;
             }
             _ => return,
         };
@@ -708,7 +834,7 @@ impl Editor {
     fn drag(&mut self, ray: &Ray, now: Pointer) {
         let mods = now.mods;
         let grid = self.step_of(mods);
-        let floor = ray.level(0.0);
+        let floor = ray.level(self.plane());
         match self.hold.clone() {
             Hold::No | Hold::Still | Hold::Look { .. } => {}
             Hold::Maybe { what, at, hit: [x, y, z] } => {
@@ -733,8 +859,10 @@ impl Editor {
                         self.turn = self.plan.stairs[index].turn;
                         Hold::MoveStair { index, grab: geo::sub(p(self.plan.stairs[index].at), hit), z }
                     }
+                    Thing::Stash(index) => Hold::MoveStash { index, grab: geo::sub(p(self.plan.stashes[index].at), hit), z },
                     Thing::Entry => Hold::MoveEntry { grab: geo::sub(p(self.plan.entry), hit) },
                     Thing::Wall { wall, .. } => Hold::Pull { run: vec![wall], by: 0.0, from: floor.unwrap_or(hit), z: 0.0 },
+                    Thing::Hollow { void, index } => Hold::MoveHollow { void, index, from: hit },
                     Thing::Room(_) => Hold::Still,
                 };
                 self.drag(ray, now);
@@ -749,6 +877,28 @@ impl Editor {
                 let still = corner == to && (now.at[0] - at[0]).hypot(now.at[1] - at[1]) < STILL;
                 if let (false, Some(q)) = (still, ray.level(z)) {
                     self.swing(corner, q, mods);
+                }
+            }
+            Hold::DrawHollow { from } => {
+                let Some(q) = floor else { return };
+                let still = geo::far(q, from) < 5.0;
+                (self.start, self.tried) = (Some(from), None);
+                if still {
+                    (self.draft, self.refused) = (None, None);
+                    return;
+                }
+                let made = self.cut_out(from, q, mods);
+                self.would(made);
+            }
+            Hold::Knob { void, index, knob, new, at } => {
+                let still = self.tried.is_none() && (now.at[0] - at[0]).hypot(now.at[1] - at[1]) < STILL;
+                if let (false, Some(q)) = (still, floor) {
+                    self.pull_knob(void, index, knob, new, q, mods);
+                }
+            }
+            Hold::MoveHollow { void, index, from } => {
+                if let Some(q) = floor {
+                    self.move_hollow(void, index, geo::sub(q, from), mods);
                 }
             }
             Hold::MoveRoom { room, from, .. } => {
@@ -788,7 +938,7 @@ impl Editor {
                 let Some(z) = ray.height(flat(&was.at)) else { return };
                 let foot = self.sizes.body(&was).size.min[2] as f64;
                 let low = geo::snap(z + off + foot, if mods.alt { 1 } else { 5 }).max(0.0);
-                let z = ((low - foot).round() as i32).clamp(0, self.plan.height);
+                let z = ((low - foot).round() as i32).clamp(0, self.plan.top());
                 let item = Item { at: [was.at[0], was.at[1], z], ..was };
                 self.measure = Some(overlay::metres(low));
                 self.ghost = Some(InHand { what: Held::Item { index: Some(index), item }, good: true });
@@ -800,12 +950,12 @@ impl Editor {
                 let mut light = self.plan.lights[index];
                 if let Hold::LiftLight { off, .. } = self.hold {
                     let Some(z) = ray.height(flat(&light.at)) else { return };
-                    light.at[2] = (geo::snap(z + off, if mods.alt { 1 } else { 5 }) as i32).clamp(0, self.plan.height);
+                    light.at[2] = (geo::snap(z + off, if mods.alt { 1 } else { 5 }) as i32).clamp(0, self.plan.ceiling_at(flat(&light.at)));
                     self.measure = Some(overlay::metres(light.at[2] as f64));
                 } else {
                     let Some(q) = ray.level(light.at[2] as f64).or(floor) else { return };
                     let q = geo::whole([geo::snap(q[0], grid), geo::snap(q[1], grid)]);
-                    light.at = [q[0], q[1], light.at[2]];
+                    light.at = [q[0], q[1], light.at[2].min(self.plan.ceiling_at(p(q)))];
                 }
                 let good = self.scene().room(flat(&light.at)).is_some();
                 self.ghost = Some(InHand { what: Held::Light { index: Some(index), light }, good });
@@ -842,6 +992,14 @@ impl Editor {
                     Ok(n) => self.would(Ok(n)),
                     Err(why) => (self.draft, self.refused) = (None, Some(why)),
                 }
+            }
+            Hold::MoveStash { index, grab, z } => {
+                let Some(q) = ray.level(z) else { return };
+                let (stash, good) = self.stash_at(geo::add(q, grab), mods);
+                self.ghost = Some(InHand { what: Held::Stash { index: Some(index), stash }, good: good.is_ok() });
+                let mut new = self.plan.clone();
+                new.stashes[index] = stash;
+                self.would(good.map(|()| new));
             }
             Hold::MoveEntry { grab } => {
                 if let Some(q) = floor {
@@ -989,10 +1147,16 @@ impl Editor {
                 self.start = None;
                 return self.put(now.mods);
             }
+            Hold::Maybe { what: Thing::Item(index), .. } => {
+                if let (true, Some(ray)) = (self.again, now.ray) {
+                    self.next(&ray, index);
+                }
+                return;
+            }
             Hold::DrawWall { from } => return self.drawn(from),
             Hold::DrawRoom { from } if self.draft.is_none() && self.start.is_none_or(|s| geo::far(s, from) < 1.0) => {
                 self.start = None;
-                return self.is_for(now.ray.and_then(|r| r.level(0.0)).unwrap_or(from));
+                return self.is_for(now.ray.and_then(|r| r.level(self.plane())).unwrap_or(from));
             }
             Hold::Look { what } => {
                 if !self.looks.is_some_and(|l| l.went) {
@@ -1006,6 +1170,7 @@ impl Editor {
             _ => {}
         }
         (self.ghost, self.start) = (None, None);
+        let tried = self.tried.take();
         let Some(Draft { floor: new, .. }) = self.draft.take() else { return };
         if let Hold::TurnItem { index } = hold {
             self.pivot = Some((new.items[index], self.pivot(index)));
@@ -1045,6 +1210,14 @@ impl Editor {
             // Another one can follow at once.
             Hold::DrawRoom { .. } | Hold::Arrive { .. } => self.chosen = None,
             Hold::Corner { to, .. } if self.chosen.is_some() => self.corner = Some(to),
+            Hold::Knob { knob, new, .. } if tried.is_some() => self.knob = Some(if new { knob + 1 } else { knob }),
+            Hold::DrawHollow { .. } => {
+                let Tool::Hollow { void, .. } = self.tool else { return };
+                if !now.mods.shift {
+                    self.take(Tool::Select);
+                    self.chosen = Some(Thing::Hollow { void, index: self.plan.hollows(void).len() - 1 });
+                }
+            }
             _ => {}
         }
     }
@@ -1093,6 +1266,10 @@ impl Editor {
             Held::Stair { stair, .. } => {
                 new.stairs.push(stair);
                 Thing::Stair(new.stairs.len() - 1)
+            }
+            Held::Stash { stash, .. } => {
+                new.stashes.push(stash);
+                Thing::Stash(new.stashes.len() - 1)
             }
         };
         match self.allowed(&new) {
@@ -1145,6 +1322,17 @@ impl Editor {
                     Err(why) => self.refused = Some(why),
                 }
             }
+            (Hold::No, Tool::Opening { .. }, _) => {
+                self.swing = Some(self.swing.map_or(0, |s| (s + 1) % SWINGS));
+                if let Some(ray) = self.last.ray {
+                    self.hover(&ray, self.last.mods);
+                }
+            }
+            (Hold::No, _, Some(Thing::Opening(i))) if self.plan.openings[i].kind == Hole::Door => {
+                let mut new = self.plan.clone();
+                new.openings[i].swing = Some(new.openings[i].swing.map_or(0, |s| (s + 1) % SWINGS));
+                self.keep(new);
+            }
             (Hold::No, _, Some(Thing::Entry)) => {
                 let facing = turned(self.plan.facing);
                 self.keep(Plan { facing, ..self.plan.clone() });
@@ -1159,7 +1347,7 @@ impl Editor {
     }
 
     pub(super) fn raise(&mut self, by: i32) {
-        let bound = |z: i32| z.saturating_add(by).clamp(0, self.plan.height);
+        let bound = |z: i32| z.saturating_add(by).clamp(0, self.plan.top());
         match (&self.hold, self.tool, self.chosen) {
             (Hold::MoveItem { .. }, ..) | (_, Tool::Item { .. } | Tool::Light { .. }, _) => self.lift = (self.lift + by).clamp(-600, 600),
             (Hold::No, _, Some(Thing::Item(i))) => {

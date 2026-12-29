@@ -94,6 +94,7 @@ pub struct App {
     pub game_title: String,
     pub presets: Vec<presets::Preset>,
     pub launch: Option<play::Launch>,
+    presence: crate::presence::Presence,
     pub outcome: Option<play::Outcome>,
     /// The last cache preparation run (`logs/cache-prepare.json`).
     pub prepared: Option<play::Prepared>,
@@ -172,6 +173,7 @@ impl App {
             engine_rx: None,
             presets,
             launch: None,
+            presence: crate::presence::Presence::start(),
             outcome: None,
             prepared,
             assets,
@@ -846,6 +848,7 @@ impl eframe::App for App {
         let ctx = &ctx;
         self.pump();
         self.poll_game(ctx);
+        self.presence.set(&self.doc, self.launch.as_ref().map(|l| l.preload));
         #[cfg(debug_assertions)]
         crate::shot::step(self, ctx);
         if self.hw_rx.is_some() || self.engine_rx.is_some() {

@@ -2,7 +2,7 @@
 
 ## 7th: what this build is
 
-7th (0.9.8.2) is a fork of **Larp More Better 0.9.0 "Moonshot"** (upstream commit
+7th (0.9.9) is a fork of **Larp More Better 0.9.0 "Moonshot"** (upstream commit
 `033aa7c`, GPL-3.0-or-later), itself the chain of releases below. Every
 upstream credit stands; this section says only what 7th changed on top and
 what was gained, with the measurement behind each figure when there is one.
@@ -15,9 +15,10 @@ engine research with its numbers is `docs/rd-v1.md`.
 | CPU waits | The title's own fence wait is a busy loop; upstream's detour (spin, then `WaitOnAddress`) is now on by default. The frame-generation pacer waits on a wake event instead of polling every 250 us. The frame limiter spins only what its timer's measured lateness needs (150 us to 1.2 ms) instead of 1.2 ms before every deadline. The rumble and SDL input threads wake 2 to 25 times less often. | Fewer cores burnt in waits at the same frame rate; the gain is in CPU busy time, not in a measured fps delta: the benchmark below exists to measure the next steps. |
 | Translation threads (R&D lot 4) | `LARP_DEFER_LISTS` defaults to `auto`: command-list translation leaves the title's threads for translation threads of our own when a one-second-per-side trial says so; `LARP_EVEN_FRAMES` then evens out the time between frames. Upstream shipped the mechanism off. | No gain shown in `auto`, the shipped mode: 35.8 and 36.1 fps against 36.2 with it off (RTX 5070 Ti, i9-10900K, one or two runs each, the same build varies from 36 to 39 fps). Forced on with 4 threads it reads 40.5 fps, with less even frames. |
 | Ray Reconstruction on the hosted layout | G-buffer guides handed to Ray Reconstruction on the hosted layout, so the reference runs with RR are valid; native PC bindless stays off by default on the hosted layout (0.9.0's path drew nothing there). | RR usable on the hosted layout; a first-launch black screen on 0.9.0 fixed. |
-| Native benchmark | A camera flight over ten zones (192 s) started from the launcher; one record per present, real frames joined into scenes scored the VItals way (FPS, 1 % low, p99, hitches with causes, microstutters), and per frame the CPU phase split from the flight ring (game, submit window, present wait, pipeline waits, streaming), GPU busy, draws, VRAM, RAM, pipelines waiting. `run.json`, `frames.csv`, `rapport.txt` in `benchmarks\<stamp>\`. | Numbers instead of a stopwatch: the reference 1.0 (DLSS quality + RR, FG off, 1080p, RTX 5070 Ti, i9-10900K) reads 34.2 fps, CPU 28.4 ms per frame against GPU 20.2 ms, 96 % of the CPU inside the submit window; that is what the 1.0 work aims at (60 fps native). |
+| Native benchmark | A camera flight over seven scenes (109 s) started from the launcher; one record per present, real frames joined into scenes scored the VItals way (FPS, 1 % low, p99, hitches with causes, microstutters), and per frame the CPU phase split from the flight ring (game, submit window, present wait, pipeline waits, streaming), GPU busy, draws, VRAM, RAM, pipelines waiting. `run.json`, `frames.csv`, `rapport.txt` in `benchmarks\<stamp>\`. | Numbers instead of a stopwatch: the reference 1.0 (DLSS quality + RR, FG off, 1080p, RTX 5070 Ti, i9-10900K) reads 34.2 fps, CPU 28.4 ms per frame against GPU 20.2 ms, 96 % of the CPU inside the submit window; that is what the 1.0 work aims at (60 fps native). |
 | In-game interface | The F10 panel redone in French in the VItals style (opaque panel on the left edge, tabs, toggles, steppers), a live strip and a results screen for the benchmark, a key-binding panel that takes every key and mouse button with the two mouse sensitivities, new bindable controls, a full-screen pipeline compilation screen. | Everything the fork adds is reachable in the game, in French, without the launcher. |
 | Launcher | A new store-style launcher (`7th-launcher.exe`): home with play and preset, grouped settings with French titles and help, Mods tab (VISE installed from its releases on request), Benchmark tab (runs, comparison of two runs), pipeline cache preparation, a first-launch configuration (game folder, saves, shaders), one window at a time, round icon on both executables. | One place for the whole install; nothing is sent anywhere without the user's click. |
+| Deferred lists (engine D) | The engine prepares the pictures on threads of its own from the start of the session; before, a trial could leave it in the slow mode for a minute or two. | 38.7 fps against 36.3 for the 7th engine before it, frame generation off (RTX 5070 Ti, i9-10900K; four runs of the old one, four of an engine with the same change at 38.6, one of this one). Not compared with upstream 0.9.0. |
 | Online mode | One open world for several players, its files installed by the launcher on request. The people behind the counters are told by their models, from Kerosene's list of people (MIT, by way of FasterMP). | Optional; the story mode is the same without it. |
 
 The online mode's arrival in freeroam, its map and its ped creation follow
@@ -49,7 +50,8 @@ methods worked out by others, adapted here under GPL-3.0-or-later:
 - threejs-sims-house-builder (MIT, Copyright (c) Bassem Chagra): the interior editor's way of
   working, its arrows on the walls and its catalogue below the picture.
 - [Kerosene](https://github.com/ACDevkit/Kerosene) (MIT, ACDevkit): the names of the game's objects
-  the interiors are furnished with (`crates/seventh-house/data/catalogue.txt`).
+  the interiors are furnished with (`crates/seventh-house/data/catalogue.txt`), and of
+  its vehicles (`crates/seventh-house/src/vehicles.txt`).
 - [Lucide](https://lucide.dev) (ISC): the line drawings of the homes' page (`home/`), whose font is
   Inter (OFL-1.1).
 - FasterMP also for the calls that give a weapon, rounds and health and repair a
@@ -88,6 +90,8 @@ methods worked out by others, adapted here under GPL-3.0-or-later:
   Pascal Group Inc.) for how walls, openings and items hang together, and
   threejs-sims-house-builder (MIT, Bassem Chagra) for the build mode; no code taken in the
   shapes. The names of the game's objects: Kerosene (MIT, ACDevkit).
+- FasterMP also for how an ambient animation or a clip is started on a body (`homes/act.rs`);
+  the list of these animations: Kerosene (MIT, ACDevkit).
 - SixMP's research notes (Kane & Kai, CC BY 4.0), through FasterMP: the
   personalities of the game's own two that a player's body needs (`body.rs`).
 - [VI:MP](https://github.com/VI-MP/VI-MP) and FasterMP's sixm (GPL-3.0), which measured

@@ -1,15 +1,15 @@
 import { reactive } from 'vue'
-import type { Face, Flight, Rgb } from '@/messages'
+import type { Cut, Face, Flight, Rgb } from '@/messages'
 import { take } from '@/store'
 
-export type Tab = 'furniture' | 'openings' | 'finishes' | 'rooms' | 'lights'
+export type Tab = 'furniture' | 'openings' | 'finishes' | 'ceiling' | 'rooms' | 'lights'
 /** What the shelf shows, and what a finish chosen there is for. `chosen`: what is selected, not the
  * brush. */
 export const brush = reactive({ tab: 'furniture' as Tab, of: 'wall' as Face, chosen: false })
 
 /** The finish last taken for each surface: going from one to the other gives it back. */
-const last = reactive({ wall: 2, floor: 18, ceiling: 1 })
-const surface = (of: Face): 'wall' | 'floor' | 'ceiling' => (of === 'walls' ? 'wall' : of)
+const last = reactive({ wall: 2, floor: 18, ceiling: 1, leaf: 16, frame: 1 })
+const surface = (of: Face): Exclude<Face, 'walls'> => (of === 'walls' ? 'wall' : of)
 /** The pot in hand, for that surface; with this finish, or its last one. */
 export function pot(of: Face, finish = last[surface(of)]): void {
   last[surface(of)] = finish
@@ -22,8 +22,19 @@ export function potted(of: Face, finish: number): void {
   ;[brush.tab, brush.of, brush.chosen] = ['finishes', of, false]
 }
 
+/** What the next doors and windows are made of. */
+export const coat = reactive({ leaf: 16, frame: 1 })
 /** The stairs taken in hand next: those of last time. */
 export const stairs = reactive({ flight: 'straight' as Flight, wide: 100 })
+/** What is cut out next, and how much higher the ceiling is there. */
+export const cutting = reactive({ cut: 'square' as Cut, up: 20 })
+export const CUTS: { is: Cut; label: string }[] = [
+  { is: 'square', label: 'Rectangle' },
+  { is: 'corners', label: 'Coins coupés' },
+  { is: 'soft', label: 'Coins arrondis' },
+  { is: 'round', label: 'Rond' },
+  { is: 'bent', label: 'En angle' },
+]
 export const FLIGHT: { is: Flight; label: string }[] = [
   { is: 'straight', label: 'Droit' },
   { is: 'quarter', label: 'Quart tournant' },

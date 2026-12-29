@@ -727,6 +727,8 @@ struct Bindings {
     online_menu: Vec<u8>,
     /// Its phone, the same.
     online_phone: Vec<u8>,
+    /// The administrators' panel, the same.
+    online_admin: Vec<u8>,
     /// Keys or side mouse buttons that press LS + RS simultaneously (Focus / Special).
     focus_vks: Vec<u8>,
     left_trigger_vk: u8,
@@ -1177,6 +1179,7 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
         map_vks: key_for(&["map"], b'M'),
         online_menu: key_for(&["online_menu"], 0x74),
         online_phone: key_for(&["online_phone"], 0x71),
+        online_admin: key_for(&["online_admin"], 0x75),
         focus_vks: key_for(&["focus"], 0x14),
         left_trigger_vk: single_key(&["lt", "aim_key"], b'Z'),
         right_trigger_vk: single_key(&["rt", "shoot_key"], b'X'),
@@ -2280,6 +2283,9 @@ pub(super) struct OnlineBinds {
     pub(super) map: Vec<u8>,
     pub(super) menu: Vec<u8>,
     pub(super) phone: Vec<u8>,
+    pub(super) admin: Vec<u8>,
+    /// The keys of walking: ahead, back, left, right.
+    pub(super) moves: [u8; 4],
     /// The pad's Right: uses things.
     pub(super) act: Vec<u8>,
     /// The pad's Down: health and money.
@@ -2294,10 +2300,36 @@ pub(super) fn online_binds() -> OnlineBinds {
         map: cfg.map_vks.clone(),
         menu: cfg.online_menu.clone(),
         phone: cfg.online_phone.clone(),
+        admin: cfg.online_admin.clone(),
+        moves: [cfg.move_up, cfg.move_down, cfg.move_left, cfg.move_right],
         act: cfg.buttons.iter().filter(|b| b.1 == RIGHT).map(|b| b.0).collect(),
         hud: cfg.buttons.iter().filter(|b| b.1 == DOWN).map(|b| b.0).collect(),
         back: back_key(&cfg.buttons),
     }
+}
+
+/// The online client flies the player's body: the mouse looks, its buttons and its wheel do nothing
+/// in the game.
+static ONLINE_FLIES: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn set_online_flies(on: bool) {
+    ONLINE_FLIES.store(on, Ordering::Relaxed);
+}
+
+/// The wheel's turn since the last poll while the online client flies, away from the player
+/// positive: it changes the speed there.
+pub(super) fn online_flight_wheel() -> i8 {
+    if !ONLINE_FLIES.load(Ordering::Relaxed) {
+        return 0;
+    }
+    WHEEL_ACCUM.store(0, Ordering::Relaxed);
+    let turned = WHEEL_KEYS.swap(0, Ordering::Relaxed);
+    i8::from(turned & MB_WHEEL_UP != 0) - i8::from(turned & MB_WHEEL_DOWN != 0)
+}
+
+/// Whether the key bound to `vk` is among `held`.
+pub(super) fn holds(held: &[u8], bound: u8) -> bool {
+    held.iter().any(|&vk| vk_matches(bound, vk))
 }
 
 fn back_key(buttons: &[(u8, u32)]) -> Option<u8> {
@@ -4226,7 +4258,8 @@ fn window_message_with_def_proc(
                 && !crate::settings::is_open()
                 && !REBIND_CAPTURING.load(Ordering::Relaxed)
             {
-                if super::online_on() && (bound(&cfg.online_menu) || bound(&cfg.online_phone)) {
+                let panels = super::online_on() && (bound(&cfg.online_menu) || bound(&cfg.online_phone));
+                if panels || super::online_admin() && bound(&cfg.online_admin) {
                     // The online client reads it from the poll.
                 } else if bound(&cfg.force_on_foot) {
                     let next = !FORCE_ON_FOOT_MODE.fetch_xor(true, Ordering::SeqCst);
@@ -4858,7 +4891,7 @@ pub(super) fn mnk_pad(keys: &[KeyState], seat: SeatContext) -> PadState {
 
     // A wheel notch is a one-poll press of its pseudo-key, taken here.
     let wheel_keys = WHEEL_KEYS.swap(0, Ordering::Relaxed);
-    let mb = if captured {
+    let mb = if captured && !ONLINE_FLIES.load(Ordering::Relaxed) {
         MOUSE_BUTTONS.load(Ordering::Relaxed) | wheel_keys
     } else {
         0
@@ -5439,6 +5472,7 @@ mod tests {
                 .chain(cfg.force_on_foot.iter().copied())
                 .chain(cfg.online_menu.iter().copied())
                 .chain(cfg.online_phone.iter().copied())
+                .chain(cfg.online_admin.iter().copied())
                 .chain(cfg.cursor_toggle.iter().copied())
                 .chain(cfg.auto_center_cycle.iter().copied())
                 .chain(cfg.sens_down.iter().copied())
@@ -5940,6 +5974,7 @@ mod tests {
             map_vks: vec![b'M'],
             online_menu: vec![0x74],
             online_phone: vec![0x71],
+            online_admin: vec![0x75],
             buttons: vec![
                 (0x1B, MENU),
                 (b'V', VIEW),

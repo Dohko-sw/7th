@@ -111,6 +111,9 @@ ol {
   border-radius: 5px;
   background: #ffffffd9;
 }
+.bar.ink::after {
+  background: #100e14;
+}
 
 /* Home. */
 .home {
@@ -148,6 +151,7 @@ ol {
   width: 100%;
   display: grid;
   grid-template-columns: repeat(4, 1fr);
+  row-gap: 18px;
 }
 .icon {
   position: relative;
@@ -194,10 +198,16 @@ ol {
   background: linear-gradient(160deg, #69a7ff, #2467d6);
 }
 .tile-bank {
-  background: linear-gradient(160deg, #29405f, #0c1626);
+  background: linear-gradient(160deg, #8a5cff, #3a12b4);
 }
 .tile-group {
   background: linear-gradient(160deg, #1d4f9e, #0a2652);
+}
+.tile-activities {
+  background: linear-gradient(160deg, #3d8bff, #0b2f78);
+}
+.tile-cars {
+  background: linear-gradient(160deg, #8fb0d6, #2c4666);
 }
 
 /* The applications. */
@@ -228,6 +238,9 @@ ol {
 .stage .sky-navbar__right {
   max-width: none;
   padding: 0 3px;
+}
+.stage .sky-navbar__collapsed-heading {
+  padding: 0 88px;
 }
 .stage .sky-list {
   margin-top: 0;
@@ -319,6 +332,107 @@ ol {
   font-weight: 700;
   letter-spacing: -1px;
   font-variant-numeric: tabular-nums;
+}
+.wide {
+  display: block;
+  width: 100%;
+  text-align: left;
+}
+.gauge {
+  height: 8px;
+  margin: 12px 0 10px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: #ffffff26;
+}
+.gauge i {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+  background: #fff;
+  transition: width 400ms;
+}
+.place {
+  margin: 10px 16px 16px;
+  overflow: hidden;
+  border-radius: 24px;
+  background: #131b29;
+}
+.photo {
+  display: grid;
+  place-items: center;
+  height: 180px;
+  color: #8fb6f2;
+  background: linear-gradient(160deg, #1b3a66, #0d1829);
+}
+.photo img {
+  width: 100%;
+  height: 180px;
+  object-fit: cover;
+}
+.place > div {
+  display: grid;
+  gap: 8px;
+  padding: 14px 18px 18px;
+}
+.place h3 {
+  font-size: 20px;
+}
+.place small,
+.pick small {
+  font-size: 14px;
+  line-height: 1.35;
+  color: #9fb0cb;
+}
+.place p {
+  font-size: 15px;
+  line-height: 1.4;
+}
+.place .go {
+  margin-top: 6px;
+  font-size: 15px;
+}
+.pick {
+  display: grid;
+  gap: 8px;
+}
+.pick button {
+  position: relative;
+  display: grid;
+  gap: 2px;
+  padding: 11px 46px 11px 16px;
+  border-radius: 16px;
+  background: #ffffff10;
+  text-align: left;
+  font-size: 16px;
+}
+.pick button.on {
+  box-shadow: inset 0 0 0 2px #3d8bff;
+}
+.pick button svg {
+  position: absolute;
+  right: 15px;
+  top: calc(50% - 11px);
+  width: 22px;
+  color: #3d8bff;
+}
+.small {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 13px;
+  border-radius: 18px;
+  background: #3d8bff2e;
+  color: #7db2ff;
+  font-size: 14px;
+  font-weight: 600;
+}
+.small:disabled {
+  opacity: 0.4;
+}
+.stay {
+  padding-top: 14px;
 }
 .person {
   display: grid;

@@ -1,0 +1,302 @@
+/* The activities: the bank's shapes, blue on black. */
+.bank.act {
+  --ink: #fff;
+  --soft: #aebcd6;
+  --violet: #3d8bff;
+  background: linear-gradient(180deg, #1450b8 0, #0d3a8a 16%, #08204f 34%, #060d1c 54%, #05070c 72%);
+}
+.bank.act.layer {
+  display: flex;
+  flex-direction: column;
+}
+.act.layer .scroll {
+  position: static;
+  flex: 1;
+  min-height: 0;
+  padding: 4px 16px 18px;
+  mask-image: linear-gradient(transparent, #000 6px calc(100% - 18px), transparent);
+}
+.act.layer header {
+  flex: none;
+  margin: 52px 16px 6px;
+}
+.act .white,
+.act .empty {
+  border: 1px solid #ffffff1a;
+  background: #ffffff14;
+  box-shadow: none;
+}
+.act .halves button {
+  min-width: 0;
+}
+.act .halves .on {
+  color: #0a1220;
+}
+.act .black {
+  background: #2870e4;
+}
+.act .black.pale {
+  background: #ffffff1f;
+  color: #fff;
+}
+.act .black.sure {
+  background: #c22a44;
+}
+.act .total strong {
+  text-wrap: balance;
+}
+.act.layer .total {
+  padding: 12px 0;
+}
+.act.layer .total strong {
+  font-size: 28px;
+}
+.act .total span {
+  white-space: normal;
+}
+
+/* The three ways to play. */
+.act .ways {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  align-items: start;
+  gap: 8px;
+  padding-bottom: 10px;
+}
+.act .ways button {
+  display: grid;
+  justify-items: center;
+  gap: 3px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+.act .ways i {
+  width: 62px;
+  height: 62px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 6px;
+  border: 1px solid #ffffff4d;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #ffffff40, #ffffff1f);
+}
+.act .ways .main i {
+  border-color: transparent;
+  background: #fff;
+  color: #1450b8;
+}
+.act .ways small {
+  font-weight: 500;
+  color: inherit;
+}
+.act .ways svg {
+  width: 26px;
+  height: 26px;
+}
+.act .ways button:disabled {
+  opacity: 1;
+  color: #ffffffa6;
+}
+.act .ways button:disabled i {
+  opacity: 0.45;
+}
+.act .about {
+  display: grid;
+  gap: 11px;
+  padding: 15px;
+  font-size: 15px;
+}
+.act .about > div {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.act .about p {
+  font-size: 14px;
+  line-height: 1.45;
+  color: #dbe4f4;
+}
+
+/* The room one is in. */
+.act .mine {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 12px 14px 16px;
+  border-radius: 20px;
+  background: #fff;
+  color: #0a1220;
+}
+.act .mine small {
+  color: #4c5b75;
+}
+.act .mine b {
+  margin: 1px 0 2px;
+  font-size: 18px;
+}
+.act .mine strong {
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+}
+.act .mine svg {
+  width: 20px;
+  height: 20px;
+  color: #2870e4;
+}
+
+.act .room .time {
+  color: #7db2ff;
+  font-variant-numeric: tabular-nums;
+}
+.act .side {
+  flex: none;
+  display: grid;
+  justify-items: end;
+  gap: 9px;
+}
+.act .side > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.act .side svg {
+  width: 16px;
+  height: 16px;
+  color: var(--soft);
+}
+.act .side button {
+  height: 36px;
+  padding: 0 15px;
+  border-radius: 18px;
+  background: #2870e4;
+  font-size: 14px;
+  font-weight: 600;
+}
+.act .pick {
+  border-radius: 18px;
+}
+.act .pick.on {
+  border-color: #3d8bff;
+  background: #3d8bff33;
+  box-shadow: inset 0 0 0 1px #3d8bff;
+}
+.act .pick:not(.on) .face {
+  background: #ffffff1f;
+}
+
+/* Who is there. */
+.act .seats {
+  padding: 4px 13px;
+  font-size: 15px;
+}
+.act .seats > div {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 8px 0;
+}
+.act .seats > div + div {
+  border-top: 1px solid #ffffff14;
+}
+.act .seats .avatar {
+  width: 36px;
+  height: 36px;
+}
+.act .seats b {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.act .seats b span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.act .seats b svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: #ffd166;
+}
+.act .seats em {
+  padding: 1px 7px;
+  border-radius: 9px;
+  background: #3d8bff3d;
+  font-size: 12px;
+  font-style: normal;
+  color: #a9ccff;
+}
+.act .ready,
+.act .late {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--soft);
+}
+.act .ready {
+  color: #5fdc9a;
+}
+.act .ready svg {
+  width: 16px;
+  height: 16px;
+}
+.act .seats .left {
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 12px 0;
+  font-size: 14px;
+  color: var(--soft);
+}
+.act .left i {
+  width: 20px;
+  height: 20px;
+  border: 2px dashed #ffffff59;
+  border-radius: 50%;
+}
+
+/* What one does there, always in view. */
+.act .foot {
+  display: grid;
+  gap: 9px;
+  padding: 10px 16px 38px;
+}
+.act .foot > div {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 9px;
+}
+.act .foot p:not(.wrong) {
+  font-size: 13px;
+  text-align: center;
+  color: var(--soft);
+}
+.act .trial {
+  padding: 6px;
+  font-size: 14px;
+  color: #7db2ff;
+}
+
+.bank.act .tabs {
+  background: #161f30;
+  box-shadow: 0 8px 26px #000a;
+}
+.act .tabs button {
+  width: 120px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #c7d3e8;
+}
+.bank.act .tabs .on {
+  background: #2870e4;
+  color: #fff;
+}

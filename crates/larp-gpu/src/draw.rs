@@ -148,7 +148,7 @@ enum Root {
 }
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct VertexView {
     address: u64,
     size: u32,
@@ -156,7 +156,7 @@ pub(crate) struct VertexView {
 }
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct IndexView {
     address: u64,
     size: u32,
@@ -1114,7 +1114,8 @@ fn fast_bind_enabled() -> bool {
 }
 
 /// What a recording of the vertex buffers or the index buffer on a host list
-/// rests on, beside the title's own set calls (which empty the note): the
+/// rests on, beside changes to the views the pipeline reads (which empty the
+/// note, [`State::write_vertex_views`]): the
 /// list and its refreshes ([`HostList::refresh_key`]: another host list has
 /// nothing set, and after the list's refreshes were emptied each copy is
 /// asked again), the count of changes and the frame the host copies were
@@ -4202,11 +4203,15 @@ impl WatchIndex {
     fn collect_meeting(&self, joined_changes: &[(u64, u64)], out: &mut Vec<u32>) {
         if !self.small.is_empty() {
             let max_len = self.max_small;
+            let mut previous_end = 0;
             for &(c_start, c_end) in joined_changes {
                 if c_end == 0 {
                     continue;
                 }
-                let lo = c_start.saturating_sub(max_len);
+                // Any earlier start that still overlaps this change also
+                // overlapped the previous one. Joined changes are disjoint.
+                let lo = c_start.saturating_sub(max_len).max(previous_end);
+                previous_end = c_end;
                 for (&(_w_start, w_end), at) in self.small.range((lo, 0)..(c_end, 0)) {
                     if w_end > c_start {
                         at.extend_to(out);
@@ -4216,11 +4221,15 @@ impl WatchIndex {
         }
         if !self.med.is_empty() {
             let max_len = self.max_med;
+            let mut previous_end = 0;
             for &(c_start, c_end) in joined_changes {
                 if c_end == 0 {
                     continue;
                 }
-                let lo = c_start.saturating_sub(max_len);
+                // Any earlier start that still overlaps this change also
+                // overlapped the previous one. Joined changes are disjoint.
+                let lo = c_start.saturating_sub(max_len).max(previous_end);
+                previous_end = c_end;
                 for (&(_w_start, w_end), at) in self.med.range((lo, 0)..(c_end, 0)) {
                     if w_end > c_start {
                         at.extend_to(out);
@@ -5922,27 +5931,41 @@ impl State {
         }
     }
 
+    /// Keeps the recorded binding where the title sets the same views again,
+    /// or changes a slot the pipeline does not read. Another pipeline mask,
+    /// list, refresh, frame or buffer change still asks for a new one
+    /// ([`InputKey`]). Upstream pull request 815.
+    #[inline]
+    fn write_vertex_views(&mut self, start: u32, views: impl Iterator<Item = VertexView>) {
+        let active = self.input_vertex.map_or(0, |key| key.3);
+        for ((slot, old), view) in self.vertex.iter_mut().enumerate().skip(start as usize).zip(views) {
+            if *old != view {
+                *old = view;
+                if active & (1u32 << slot) != 0 {
+                    self.input_vertex = None;
+                }
+            }
+        }
+    }
+
     pub(crate) fn set_vertex_buffers(&mut self, start: u32, views: &[VertexView]) {
-        self.input_vertex = None;
-        let start = (start as usize).min(self.vertex.len());
-        let count = views.len().min(self.vertex.len() - start);
-        if count != 0 {
-            let end = start + count;
-            self.vertex[start..end].copy_from_slice(&views[..count]);
+        let end = (start as usize).saturating_add(views.len()).min(self.vertex.len());
+        if (start as usize) < end {
             self.vertex_end = self.vertex_end.max(end as u8);
         }
+        self.write_vertex_views(start, views.iter().copied());
     }
 
     pub(crate) fn clear_vertex_buffers(&mut self, start: u32, count: u32) {
-        self.input_vertex = None;
-        for slot in self.vertex.iter_mut().skip(start as usize).take(count as usize) {
-            *slot = VertexView::default();
-        }
+        self.write_vertex_views(start, std::iter::repeat_n(VertexView::default(), count as usize));
     }
 
     pub(crate) fn set_index_buffer(&mut self, view: Option<&IndexView>) {
-        self.input_index = None;
-        self.index = view.copied().unwrap_or_default();
+        let next = view.copied().unwrap_or_default();
+        if self.index != next {
+            self.index = next;
+            self.input_index = None;
+        }
     }
 
     /// Render targets and depth, set on the host list at once.
@@ -16712,6 +16735,22 @@ mod heap_pass_tests {
     use super::*;
 
     #[test]
+    fn watch_index_emits_a_shared_range_once_across_fragmented_changes() {
+        let mut index = WatchIndex::default();
+        for slot in 0..1024 {
+            index.insert((0, WATCH_MED_MAX), slot);
+        }
+        index.insert((0, WATCH_SMALL_MAX), 1024);
+        index.insert((4096, 9000), 1025); // Starts exactly at the first change's end.
+        index.insert((4096, 8192), 1026); // Entirely in the gap.
+        let changes = joined((0..512).map(|i| (8192 * i, 8192 * i + 4096)).collect());
+        let mut got = Vec::new();
+        index.collect_meeting(&changes, &mut got);
+        got.sort_unstable();
+        assert_eq!(got, (0..1026).collect::<Vec<_>>());
+    }
+
+    #[test]
     fn watch_index_matches_linear_across_tiers_and_edges() {
         let mut idx = WatchIndex::default();
         let mut state = 0x1234_5678_9abc_def0u64;
@@ -17655,6 +17694,41 @@ mod tests {
                 assert_eq!(old, new);
             }
         }
+    }
+
+    #[test]
+    fn repeated_input_writes_only_invalidate_views_read_by_the_recorded_layout() {
+        let mut state = State::default();
+        let v = VertexView { address: 4096, size: 64, stride: 16 };
+        let index = IndexView { address: 8192, size: 128, format: 57 };
+        state.set_vertex_buffers(30, &[v, v]);
+        state.set_index_buffer(Some(&index));
+        let vertex_key = Some(((1, 2), 3, 4, 1 << 31));
+        let index_key = Some(((1, 2), 3, 4, 0));
+        state.input_vertex = vertex_key;
+        state.input_index = index_key;
+        state.set_vertex_buffers(31, &[v, v]);
+        state.set_index_buffer(Some(&index));
+        state.clear_vertex_buffers(30, 1);
+        assert_eq!(state.vertex[30], VertexView::default());
+        assert_eq!(state.input_vertex, vertex_key);
+        assert_eq!(state.input_index, index_key);
+        for next in [
+            VertexView { stride: 32, ..v }, VertexView { size: 96, ..v }, VertexView { address: 4097, ..v },
+        ] {
+            state.set_vertex_buffers(31, &[next]);
+            assert_eq!(state.input_vertex, None);
+            state.set_vertex_buffers(31, &[v]);
+            state.input_vertex = vertex_key;
+        }
+        state.clear_vertex_buffers(31, 2);
+        assert_eq!(state.input_vertex, None);
+        assert_eq!(state.input_index, index_key);
+        state.set_index_buffer(Some(&IndexView { format: 42, ..index }));
+        assert_eq!(state.input_index, None);
+        state.input_index = index_key;
+        state.set_index_buffer(None);
+        assert_eq!(state.input_index, None);
     }
 
     #[test]

@@ -101,6 +101,8 @@ pub struct RemotePed {
     manner: Keeper,
     walker: Walker,
     sits: Sits,
+    /// The body that is held on some furniture ([`RemotePeds::resting`]).
+    rests: Option<Entity>,
     /// The last [`Way`] seen.
     way_at: u64,
     /// Lies there dead.
@@ -165,6 +167,8 @@ pub struct RemotePeds {
     bin: Bin,
     /// Those whose own bones their copies show ([`crate::pose`]).
     pub(crate) posed: std::collections::BTreeSet<u16>,
+    /// Those who sit or lie on the furniture of the home we are in.
+    pub(crate) resting: std::collections::BTreeSet<u16>,
     /// Those who aim a gun.
     pub(crate) aiming: std::collections::BTreeSet<u16>,
     /// How long until their copies show what they did just now, in ms.
@@ -374,6 +378,8 @@ impl RemotePeds {
         for r in remotes {
             let Some(p) = self.peds.get_mut(&r.net) else { continue };
             let (Some(e), Some(pose)) = (p.ped, r.pose) else { continue };
+            let still = self.resting.contains(&r.net) && !r.dead && r.seat.is_none() && p.lost.is_none() && !p.reacts(now);
+            let rests = p.rests(g, e, &pose, still);
             if r.dead {
                 // Dead here already, or only to be made again.
                 if !std::mem::replace(&mut p.down, true) && p.lost.is_none_or(|at| at == 0) {
@@ -385,7 +391,9 @@ impl RemotePeds {
                 continue;
             }
             p.ways(g, now, e, r);
-            if p.seated(g, now, e, r.seat, &pose) && !p.reacts(now) {
+            if rests {
+                // Where it is held.
+            } else if p.seated(g, now, e, r.seat, &pose) && !p.reacts(now) {
                 p.walk(g, now, e, &pose, self.posed.contains(&r.net), self.aiming.contains(&r.net));
             } else {
                 p.aims = None;
@@ -686,6 +694,30 @@ impl RemotePed {
         true
     }
 
+    /// On a seat or a bed: held where the player is, for there is no floor under it, and things there
+    /// would push it away. Whether it is.
+    fn rests(&mut self, g: &mut impl Game, ped: Entity, pose: &Pose, on: bool) -> bool {
+        if self.rests.is_some_and(|e| !on || e != ped) {
+            self.rests = None;
+            g.freeze(ped, false);
+            self.walker = Walker::default();
+        }
+        if !on {
+            return false;
+        }
+        if self.rests.is_none() {
+            self.rests = Some(ped);
+            self.aims = None;
+            g.clear_tasks(ped);
+            g.freeze(ped, true);
+        }
+        if g.coords(ped).is_some_and(|at| apart(at, pose.pos) > 0.005) {
+            g.hold_at(ped, pose.pos);
+        }
+        g.set_heading(ped, pose.heading);
+        true
+    }
+
     /// `posed`: its bones are the player's, so it is where they are to the centimetre, or its feet
     /// would slide; the order to walk goes on for what the game makes of it (steps, sounds).
     fn walk(&mut self, g: &mut impl Game, now: u64, ped: Entity, pose: &Pose, posed: bool, aims: bool) {
@@ -770,6 +802,10 @@ pub(crate) mod fake {
         pub(crate) buttons: Vec<u32>,
         pub(crate) rising: bool,
         pub(crate) only: BTreeMap<Entity, Entity>,
+        /// Locks of doors, cars that ask for a key, and engines that are off.
+        pub(crate) locks: BTreeMap<Entity, i32>,
+        pub(crate) keyed: BTreeSet<Entity>,
+        pub(crate) stalled: BTreeSet<Entity>,
         /// The game's own street, and what was asked of it.
         pub(crate) street: Vec<crate::crowd::Near>,
         pub(crate) emptied: Vec<([f32; 3], f32, Vec<Entity>)>,
@@ -799,6 +835,8 @@ pub(crate) mod fake {
         pub(crate) teleports: u32,
         pub(crate) set_coords: u32,
         pub(crate) created: Vec<Entity>,
+        /// Who was sent after whom.
+        pub(crate) attacks: Vec<(Entity, Entity)>,
         pub(crate) deleted: Vec<Entity>,
         /// Threads told to end; they go when the test takes them out of `scripts`.
         pub(crate) exits: Vec<u32>,
@@ -810,6 +848,13 @@ pub(crate) mod fake {
         pub(crate) unknown_models: BTreeSet<u64>,
         pub(crate) dead: bool,
         pub(crate) hidden: Vec<(Entity, bool)>,
+        /// Those not seen, held in place, and that nothing hurts; the frames the player was kept
+        /// still, and the point on the map.
+        pub(crate) unseen_peds: BTreeSet<Entity>,
+        pub(crate) frozen: BTreeSet<Entity>,
+        pub(crate) spared: BTreeSet<Entity>,
+        pub(crate) stills: u32,
+        pub(crate) waypoint: Option<[f32; 2]>,
         pub(crate) map_up: bool,
         pub(crate) map_wish: bool,
         pub(crate) maps_opened: u32,
@@ -872,14 +917,12 @@ pub(crate) mod fake {
         /// The rest of the inventory, and what the weapons' rounds are counted as.
         pub(crate) bag: Option<crate::bag::Bag>,
         pub(crate) ammo: BTreeMap<u32, u32>,
-        /// The ground everywhere, and the marks on it.
+        /// The ground everywhere, and whether everything stands behind something.
         pub(crate) ground: Option<f32>,
+        pub(crate) walled: bool,
         /// Something on it between two x, this high.
         pub(crate) counter: Option<(f32, f32, f32)>,
         pub(crate) machines: Vec<[f32; 3]>,
-        pub(crate) marks: BTreeMap<i32, ([f32; 3], f32)>,
-        pub(crate) next_mark: i32,
-        pub(crate) no_marks: bool,
         pub(crate) in_hand: Option<u32>,
         pub(crate) aiming: bool,
         /// What a copy of someone has in hand, and where bodies have their skeletons.
@@ -912,6 +955,23 @@ pub(crate) mod fake {
         pub(crate) through: BTreeSet<(Entity, Entity)>,
         pub(crate) seated_fast: BTreeSet<Entity>,
         pub(crate) whole: BTreeSet<Entity>,
+        /// Who is held still, who goes through things, and what is played: a scenario (with where
+        /// it was asked for) or a clip.
+        pub(crate) soft: BTreeSet<Entity>,
+        pub(crate) scenarios: BTreeMap<Entity, (u32, Option<[f32; 3]>)>,
+        pub(crate) clips: BTreeSet<Entity>,
+        /// Those that do not start: at a place, on the spot; and the bones one who plays has, from
+        /// their middle and as they look to the north.
+        pub(crate) no_scenario: [bool; 2],
+        pub(crate) bones: BTreeMap<u16, [f32; 3]>,
+        pub(crate) standing: BTreeMap<u16, [f32; 3]>,
+        pub(crate) female: bool,
+        pub(crate) wet: bool,
+        pub(crate) washed: u32,
+        pub(crate) sizes: BTreeMap<u64, ([f32; 3], [f32; 3])>,
+        /// The doors of the world, what each was last asked to be, and how often one was.
+        pub map_doors: Vec<crate::natives::MapDoor>,
+        pub bolted: Vec<(u64, Option<bool>)>,
     }
 
     impl FakeGame {
@@ -937,6 +997,14 @@ pub(crate) mod fake {
             g.coords.insert(player, [0.0, 0.0, 10.0]);
             g.headings.insert(player, 0.0);
             g
+        }
+    }
+
+    fn put(set: &mut BTreeSet<Entity>, e: Entity, on: bool) {
+        if on {
+            set.insert(e);
+        } else {
+            set.remove(&e);
         }
     }
 
@@ -978,11 +1046,66 @@ pub(crate) mod fake {
             self.unpaused += 1;
             self.paused = false;
         }
-        fn clear_tasks(&mut self, _ped: Entity) {
+        fn clear_tasks(&mut self, ped: Entity) {
             self.cleared_tasks += 1;
+            self.end_scenario(ped);
         }
-        fn freeze(&mut self, _ped: Entity, on: bool) {
+        fn freeze(&mut self, ped: Entity, on: bool) {
             self.unfrozen += !on as u32;
+            put(&mut self.frozen, ped, on);
+        }
+        fn scenario(&mut self, ped: Entity, hash: u32, at: Option<([f32; 3], f32)>, _seated: bool) {
+            self.end_scenario(ped);
+            if !self.no_scenario[at.is_none() as usize] {
+                self.scenarios.insert(ped, (hash, at.map(|a| a.0)));
+            }
+        }
+        fn in_scenario(&mut self, ped: Entity, hash: u32) -> bool {
+            self.scenarios.get(&ped).is_some_and(|s| s.0 == hash)
+        }
+        fn play_clip(&mut self, ped: Entity, _dict: &str, _clip: &str) -> bool {
+            self.clips.insert(ped);
+            true
+        }
+        fn end_scenario(&mut self, ped: Entity) {
+            self.scenarios.remove(&ped);
+            self.clips.remove(&ped);
+        }
+        fn solid(&mut self, ped: Entity, on: bool) {
+            if on {
+                self.soft.remove(&ped);
+            } else {
+                self.soft.insert(ped);
+            }
+        }
+        fn bone(&mut self, ped: Entity, tag: u16) -> Option<[f32; 3]> {
+            let plays = self.scenarios.contains_key(&ped) || self.clips.contains(&ped);
+            let b = *if plays { &self.bones } else { &self.standing }.get(&tag)?;
+            let (at, (sin, cos)) = (*self.coords.get(&ped)?, self.headings.get(&ped)?.sin_cos());
+            Some([at[0] + b[0] * cos - b[1] * sin, at[1] + b[0] * sin + b[1] * cos, at[2] + b[2]])
+        }
+        fn is_male(&mut self, _ped: Entity) -> bool {
+            !self.female
+        }
+        fn wet(&mut self, _ped: Entity, on: bool) {
+            self.wet = on;
+        }
+        fn wash(&mut self, _ped: Entity) {
+            self.washed += 1;
+        }
+        fn model_size(&mut self, model: u64) -> Option<([f32; 3], [f32; 3])> {
+            self.sizes.get(&model).copied()
+        }
+        fn map_doors(&mut self, here: [f32; 3], reach: f32) -> Option<Vec<crate::natives::MapDoor>> {
+            let far = |d: &crate::natives::MapDoor| (0..3).map(|k| (d.at[k] - here[k]).powi(2)).sum::<f32>().sqrt();
+            Some(self.map_doors.iter().filter(|d| far(d) <= reach).copied().collect())
+        }
+        fn set_map_door(&mut self, door: u64, locked: Option<bool>) {
+            use crate::natives::MapDoor;
+            self.bolted.push((door, locked));
+            if let Some(d) = self.map_doors.iter_mut().find(|d| d.id == door) {
+                d.flags = if locked == Some(true) { MapDoor::LOCKED | MapDoor::STILL } else { 0 };
+            }
         }
         fn keep_this_script_running(&mut self) {
             self.kept_running.push(self.thread);
@@ -1108,6 +1231,21 @@ pub(crate) mod fake {
         }
         fn engine_on(&mut self, vehicle: Entity) {
             self.log.push(format!("engine {vehicle:?}"));
+        }
+        fn engine_waits(&mut self, vehicle: Entity) -> Option<bool> {
+            Some(self.stalled.contains(&vehicle))
+        }
+        fn door_lock(&mut self, vehicle: Entity) -> Option<i32> {
+            self.locks.get(&vehicle).copied()
+        }
+        fn set_door_lock(&mut self, vehicle: Entity, lock: i32) {
+            self.locks.insert(vehicle, lock);
+        }
+        fn needs_key(&mut self, vehicle: Entity) -> Option<bool> {
+            Some(self.keyed.contains(&vehicle))
+        }
+        fn free_key(&mut self, vehicle: Entity) {
+            self.keyed.remove(&vehicle);
         }
         fn condition(&mut self, vehicle: Entity, _open: u8, _me: Option<Entity>) -> Option<Condition> {
             Some(self.conditions.get(&vehicle).copied().unwrap_or_default())
@@ -1237,7 +1375,9 @@ pub(crate) mod fake {
         fn set_stack(&mut self, item: u32, slot: u32, n: u32) -> bool {
             let Some(bag) = self.bag.as_mut().filter(|_| !self.nothing_comes) else { return false };
             bag.stacks.retain(|s| s.0 != item);
-            bag.stacks.push((item, slot, n as i64));
+            if n > 0 {
+                bag.stacks.push((item, slot, n as i64));
+            }
             true
         }
         fn heal(&mut self, _ped: Entity, part: f32) {
@@ -1247,13 +1387,8 @@ pub(crate) mod fake {
             let on = self.counter.filter(|c| (c.0..=c.1).contains(&from[0])).map_or(0.0, |c| c.2);
             self.ground.map(|z| if z + on <= from[2] { z + on } else { z })
         }
-        fn mark(&mut self, at: [f32; 3], radius: f32) -> Option<i32> {
-            self.next_mark += 1;
-            let made = !self.no_marks;
-            made.then(|| _ = self.marks.insert(self.next_mark, (at, radius))).map(|()| self.next_mark)
-        }
-        fn unmark(&mut self, mark: i32) {
-            assert!(self.marks.remove(&mark).is_some(), "a mark that is not there");
+        fn sees(&mut self, _from: [f32; 3], _to: [f32; 3]) -> Option<bool> {
+            Some(!self.walled)
         }
         fn repair(&mut self, _vehicle: Entity) {
             self.facts.vehicle = self.facts.vehicle.map(|(v, _)| (v, 1.0));
@@ -1447,6 +1582,23 @@ pub(crate) mod fake {
         }
         fn hide_body(&mut self, ped: Entity, hide: bool) {
             self.hidden.push((ped, hide));
+            put(&mut self.unseen_peds, ped, hide);
+            put(&mut self.frozen, ped, hide);
+        }
+        fn spare(&mut self, ped: Entity, on: bool) {
+            put(&mut self.spared, ped, on);
+        }
+        fn show(&mut self, ped: Entity, on: bool) {
+            put(&mut self.unseen_peds, ped, !on);
+        }
+        fn keep_still(&mut self) {
+            self.stills += 1;
+        }
+        fn waypoint(&mut self) -> Option<[f32; 2]> {
+            self.waypoint
+        }
+        fn upright(&mut self, vehicle: Entity) {
+            self.log.push(format!("upright {vehicle:?}"));
         }
         fn cast(&mut self, _now: u64, look: &Look, pos: [f32; 3], heading: f32) -> Cast {
             if !self.request_model(look.model) {
@@ -1491,6 +1643,12 @@ pub(crate) mod fake {
             let ticket = self.next_handle as u32;
             self.making.push((ticket, self.making_takes, e));
             Some(ticket)
+        }
+        fn make_guard(&mut self, ped: Entity, _accuracy: i32) {
+            self.fair.insert(ped);
+        }
+        fn attack(&mut self, ped: Entity, whom: Entity) {
+            self.attacks.push((ped, whom));
         }
         fn make_passive(&mut self, ped: Entity) {
             self.log.push(format!("passive {ped:?}"));
@@ -1623,6 +1781,31 @@ mod tests {
         peds.update(&mut g, 1064, &remotes);
         assert_eq!(g.set_coords, 1);
         assert!(g.log.iter().any(|l| l.starts_with("passive")));
+    }
+
+    #[test]
+    fn a_copy_that_sits_is_held_where_its_player_is_until_they_get_up() {
+        let mut g = FakeGame::in_world();
+        g.loaded_models.insert(BOB);
+        let mut peds = RemotePeds::new(FALLBACK);
+        let i = info(1, Some(BOB), 1.0);
+        (0..5).for_each(|t| peds.update(&mut g, 1_000 + t * 16, &[i]));
+        let ped = peds.get(1).unwrap().ped.unwrap();
+        // Its own ground is near enough for one who walks, not for one who sits.
+        g.coords.insert(ped, [1.0, 0.0, 0.2]);
+        peds.resting.insert(1);
+        peds.update(&mut g, 1_100, &[i]);
+        assert!(g.frozen.contains(&ped) && g.coords[&ped] == [1.0, 0.0, 0.0]);
+        let mut dead = i;
+        dead.dead = true;
+        peds.update(&mut g, 1_116, &[dead]);
+        assert!(g.frozen.is_empty(), "it falls as the dead do");
+        (0..20).for_each(|t| peds.update(&mut g, 1_132 + t * 16, &[i]));
+        let ped = peds.get(1).unwrap().ped.unwrap();
+        assert!(g.frozen.contains(&ped));
+        peds.resting.clear();
+        peds.update(&mut g, 1_500, &[i]);
+        assert!(g.frozen.is_empty());
     }
 
     #[test]

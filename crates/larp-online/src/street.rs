@@ -108,6 +108,9 @@ pub struct Street {
     came_at: u64,
     /// Those that go: ours, seen by nobody else, where the street is another's.
     go: Vec<Entity>,
+    /// Someone's guards that this game makes: shared though they are not the street's, and never
+    /// another game's.
+    pub(crate) posts: BTreeSet<Entity>,
     given_at: BTreeMap<u16, u64>,
     full: bool,
     last_car: Option<Entity>,
@@ -129,6 +132,7 @@ impl Default for Street {
             meets_until: 0,
             came_at: 0,
             go: Vec::new(),
+            posts: BTreeSet::new(),
             given_at: BTreeMap::new(),
             full: false,
             last_car: None,
@@ -149,6 +153,11 @@ impl Street {
     #[cfg(test)]
     pub(crate) fn given(&self) -> Vec<Entity> {
         self.adopted.iter().map(|s| s.ped).collect()
+    }
+
+    /// What the server calls one of ours, once it is shared.
+    pub(crate) fn net_of(&self, ped: Entity) -> Option<u16> {
+        self.people.values().find(|p| p.ped == ped && p.said)?.net
     }
 
     pub fn shared(&self) -> usize {
@@ -371,6 +380,10 @@ impl Street {
 
         let people = near.iter().filter(|n| n.kind == Kind::Person && !n.player).filter_map(|n| {
             let shared = self.people.contains_key(&n.id);
+            if self.posts.contains(&n.handle) {
+                let d = nearest(others, n.pos).1;
+                return ((shared || !n.dead) && d <= PEOPLE_SEEN_M + if shared { SLACK_M } else { 0.0 }).then_some((0.1 * d, *n));
+            }
             if !shared && (n.dead || n.mission) {
                 return None;
             }
@@ -382,7 +395,7 @@ impl Street {
             }
         });
         let (people, crowded) = first(people.collect(), PEOPLE_MOST);
-        for n in near.iter().filter(|n| n.kind == Kind::Person && !n.player && !n.mission && n.ride.is_none()) {
+        for n in near.iter().filter(|n| n.kind == Kind::Person && !n.player && !n.mission && !self.posts.contains(&n.handle) && n.ride.is_none()) {
             let lone = !people.iter().any(|p| p.id == n.id);
             if lone && (!ours(n) || crowded && nearest(others, n.pos).1 < ALONE_M) {
                 self.go.push(n.handle);
@@ -433,7 +446,7 @@ impl Street {
             let (id, d) = nearest(others, n.pos);
             (d <= GIVE_TO_M && d2(n.pos, me).sqrt() >= GIVE_FROM_M).then_some(id)
         };
-        for n in near.iter().filter(|n| !n.dead) {
+        for n in near.iter().filter(|n| !n.dead && !self.posts.contains(&n.handle)) {
             let net = match n.kind {
                 Kind::Vehicle => cars.net_of(n.handle).filter(|&net| cars.of_street(net).is_some() && !view.riders.iter().any(|r| r.1 == net)),
                 Kind::Person if n.ride.is_none() => self.people.get(&n.id).and_then(|p| p.net),

@@ -7,7 +7,8 @@
 
 use std::hash::{DefaultHasher, Hasher};
 
-use crate::finish::{self, BARE_CEILING, BARE_FLOOR, FRAME, LEAF};
+use crate::finish::{self, BARE_CEILING, BARE_FLOOR, FRAME, LEAF, STEEL};
+use crate::hollow::Hollow;
 use crate::plan::{Hole, Plan, SLAB};
 use crate::rooms::{self, along, far, left, sub, Corner as Meet, Cut, Graph, Rooms, Way, P2};
 
@@ -411,6 +412,16 @@ pub fn build_as(plan: &Plan, down: &[bool], open: bool) -> Shape {
 /// `down`. One bumps into everything as in [`build`], whatever is shown: the boxes are on what is
 /// black, so they stay when one goes from a storey to another.
 pub fn build_on(plan: &Plan, storey: Option<usize>, down: &[bool], open: bool) -> Shape {
+    made(plan, storey, down, open, false)
+}
+
+/// That storey alone with its ceiling, for who looks at it from under its floor: only what one sees
+/// from there is drawn.
+pub fn build_under(plan: &Plan, storey: usize, down: &[bool]) -> Shape {
+    made(plan, Some(storey), down, false, true)
+}
+
+fn made(plan: &Plan, storey: Option<usize>, down: &[bool], open: bool, from_under: bool) -> Shape {
     let on = storey.map(|n| n.min(plan.storeys() - 1));
     let levels: Vec<Level> = (0..plan.storeys()).filter_map(|n| Some(Level::of(plan.storey(n)?, f64::from(plan.base(n))))).collect();
     let top = levels.last().map_or(0.0, |l| l.base + l.h);
@@ -420,7 +431,8 @@ pub fn build_on(plan: &Plan, storey: Option<usize>, down: &[bool], open: bool) -
     let reach = [low[0], low[1], high[0], high[1]].iter().fold(VOID, |m, v| m.max(v.abs() + 200.0));
 
     let mut b = Build::default();
-    nothing(&mut b, low, high, top, if open { reach.max(VOID_OPEN) } else { reach }, !open);
+    let last = levels.last().map_or(0.0, |l| f64::from(l.plan.top() - l.plan.height));
+    nothing(&mut b, low, high, top + last, if open || from_under { reach.max(VOID_OPEN) } else { reach }, !open);
     // First what keeps one from falling, whatever the walls are.
     let slab = |x: [f64; 2], y: [f64; 2], z: [f64; 2]| Solid {
         centre: [x, y, z].map(|v| ((v[0] + v[1]) * 0.005) as f32),
@@ -438,7 +450,11 @@ pub fn build_on(plan: &Plan, storey: Option<usize>, down: &[bool], open: bool) -
         slab(all, [r, r + 50.0], tall),
         slab(all, [-r - 50.0, -r], tall),
     ];
-    let wells: Vec<Vec<wells::Well>> = (0..=levels.len()).map(|n| if n < levels.len() { plan.wells(n) } else { Vec::new() }).collect();
+    let wells: Vec<Vec<wells::Well>> = (0..=levels.len()).map(|n| {
+        let Some(l) = levels.get(n) else { return Vec::new() };
+        let stairs = plan.wells(n).into_iter().map(|w| w.to_vec());
+        stairs.chain(l.plan.voids.iter().flat_map(Hollow::pieces)).collect()
+    }).collect();
     for (n, l) in levels.iter().enumerate().skip(1) {
         solids.extend(wells::slab(from, to, [l.base - f64::from(SLAB), l.base], &wells[n]));
     }
@@ -448,7 +464,7 @@ pub fn build_on(plan: &Plan, storey: Option<usize>, down: &[bool], open: bool) -
 
     let mut coming: Vec<stairs::Laid> = Vec::new();
     for (n, l) in levels.iter().enumerate() {
-        let hidden = on.is_some_and(|on| n > on);
+        let hidden = on.is_some_and(|on| n > on || from_under && n < on);
         let under = on.is_some_and(|on| n < on);
         // What is not shown is bumped into all the same.
         let mut unseen = Build::default();
@@ -458,9 +474,15 @@ pub fn build_on(plan: &Plan, storey: Option<usize>, down: &[bool], open: bool) -
         if !hidden {
             let down = if n == on.unwrap_or(0) && down.len() == l.plan.walls.len() { down } else { &[] };
             l.draw(b, down, open || under, !under && (open || down.contains(&true)), [&wells[n], &wells[n + 1]]);
+            for w in plan.wells(n) {
+                wells::edges(b, &w);
+            }
             if n > 0 && (open || on.is_some()) {
                 l.band(b);
             }
+        }
+        for h in &l.plan.voids {
+            wells::void(b, l, h, &mut solids);
         }
         for s in &coming {
             s.guard(b, l, &mut solids);
@@ -534,12 +556,19 @@ impl Level {
         }
         b.walls = false;
         floors(b, self, !open, wells);
+        // The tops of the walls that stand under a mezzanine's hole.
+        for w in wells[1].iter().filter(|_| !open) {
+            for e in 0..g.edges.len() {
+                for p in footprint(g, &self.plain, e) {
+                    fan(b, Skin::Finish(CUT), &wells::within(&p, w), h, true);
+                }
+            }
+        }
         for w in wells[0] {
-            wells::edges(b, w);
             // A wall that goes over it, from below.
             for (e, edge) in g.edges.iter().enumerate() {
                 for p in footprint(g, &self.plain, e) {
-                    b.level(Skin::Finish(edge.left), &wells::within(&p, w), 0.0, false);
+                    fan(b, Skin::Finish(edge.left), &wells::within(&p, w), 0.0, false);
                 }
             }
         }
@@ -551,6 +580,16 @@ impl Level {
             let normal = left(self.rooms.graph.heading(w));
             b.upright(Skin::Finish(CUT), side.first, side.last, [-f64::from(SLAB), 0.0], normal, 0.0);
         }
+    }
+}
+
+/// A level outline without hollows, however many corners it has.
+fn fan(b: &mut Build, skin: Skin, p: &[P2], z: f64, above: bool) {
+    if p.len() <= MOST_SIDES {
+        return b.level(skin, p, z, above);
+    }
+    for i in 1..p.len() - 1 {
+        b.level(skin, &[p[0], p[i], p[i + 1]], z, above);
     }
 }
 
@@ -704,7 +743,7 @@ fn opening(b: &mut Build, plan: &Plan, g: &Graph, e: usize, c: &Cut, inner: bool
     let p = |t: f64, o: f64| along(along(at, d, t), l, o);
     let skins = match o.kind {
         Hole::Arch => [edge.left, edge.right],
-        Hole::Door | Hole::Window => [FRAME; 2],
+        Hole::Door | Hole::Window => [o.frame.unwrap_or(FRAME); 2],
     }.map(Skin::Finish);
     for (skin, out) in [(skins[0], half), (skins[1], -half)] {
         b.upright(skin, p(c.from, 0.0), p(c.from, out), [c.sill, c.top], d, 0.0);
@@ -717,7 +756,8 @@ fn opening(b: &mut Build, plan: &Plan, g: &Graph, e: usize, c: &Cut, inner: bool
             b.level(skin, &flat, c.top, false);
         }
     }
-    let frame = Skin::Finish(FRAME);
+    let frame = Skin::Finish(o.frame.unwrap_or(FRAME));
+    let wood = Skin::Finish(o.leaf.unwrap_or(LEAF));
     let mut block = |skin, t, o, z| b.block(skin, at, d, t, o, z);
     match o.kind {
         Hole::Arch => {}
@@ -728,7 +768,21 @@ fn opening(b: &mut Build, plan: &Plan, g: &Graph, e: usize, c: &Cut, inner: bool
             block(frame, [c.to - 2.0, c.to + FRAME_WIDE], deep, [c.sill, head]);
             block(frame, [c.from + 2.0, c.to - 2.0], deep, [c.top - 2.0, head]);
             if !inner {
-                leaf(&mut block, o.style, [c.from + 2.0, c.to - 2.0], [c.sill + 0.5, c.top - 2.0]);
+                let (t, z) = ([c.from + 2.0, c.to - 2.0], [c.sill + 0.5, c.top - 2.0]);
+                match single(o.style) {
+                    (style, false) => leaf(&mut block, wood, style, t, z, false, true),
+                    (style, true) => {
+                        let m = (t[0] + t[1]) * 0.5;
+                        leaf(&mut block, wood, style, [t[0], m - 0.4], z, false, true);
+                        leaf(&mut block, wood, style, [m + 0.4, t[1]], z, true, true);
+                        block(wood, [m - 0.4, m + 0.4], [-1.0, 1.0], z);
+                    }
+                }
+            } else {
+                for s in standing(plan, g, c.opening) {
+                    let mut block = |skin, t, o, z| b.block(skin, s.at, s.d, t, o, z);
+                    leaf(&mut block, wood, single(o.style).0, [0.0, s.wide], [c.sill + 0.5, c.top - 2.0], false, false);
+                }
             }
         }
         Hole::Window => {
@@ -766,36 +820,130 @@ fn opening(b: &mut Build, plan: &Plan, g: &Graph, e: usize, c: &Cut, inner: bool
     }
 }
 
-/// A shut door.
-fn leaf(block: &mut impl FnMut(Skin, [f64; 2], [f64; 2], [f64; 2]), style: u8, t: [f64; 2], z: [f64; 2]) {
-    let (wood, white) = (Skin::Finish(LEAF), Skin::Finish(FRAME));
+/// A door that stands open: its hinges, the way it goes from them, and how wide it is.
+struct Standing {
+    at: P2,
+    d: P2,
+    wide: f64,
+}
+
+/// Square to its wall, just out of its frame: in no one's way.
+fn standing(plan: &Plan, g: &Graph, opening: usize) -> Vec<Standing> {
+    let o = &plan.openings[opening];
+    let Some(swing) = o.swing.filter(|_| o.kind == Hole::Door) else { return Vec::new() };
+    let [a, z] = g.ends[o.wall];
+    let d = rooms::unit(sub(z, a));
+    let (half, side) = (f64::from(plan.walls[o.wall].thick) * 0.5, if swing & 2 == 0 { left(d) } else { [d[1], -d[0]] });
+    let (from, to) = (f64::from(o.at) - f64::from(o.wide) * 0.5, f64::from(o.at) + f64::from(o.wide) * 0.5);
+    let wide = to - from - 4.0;
+    let one = |t: f64, wide: f64| Standing { at: along(along(a, d, t), side, half + FRAME_OUT + 0.3), d: side, wide };
+    match (single(o.style).1, swing & 1 == 0) {
+        (true, _) => vec![one(from, wide * 0.5), one(to, wide * 0.5)],
+        (false, true) => vec![one(from, wide)],
+        (false, false) => vec![one(to, wide)],
+    }
+}
+
+/// The style of one leaf, and whether there are two of them.
+fn single(style: u8) -> (u8, bool) {
+    match style {
+        3 => (0, true),
+        7 => (6, true),
+        s => (s, false),
+    }
+}
+
+/// A door, hinged where `t` starts. `back`: at its other end. `glass`: there is the night behind
+/// it; else one sees through.
+fn leaf(block: &mut impl FnMut(Skin, [f64; 2], [f64; 2], [f64; 2]), wood: Skin, style: u8, t: [f64; 2], z: [f64; 2], back: bool, glass: bool) {
     let (wide, tall) = (t[1] - t[0], z[1] - z[0]);
     let part = |a: f64, b: f64, c: f64, d: f64| ([t[0] + wide * a, t[0] + wide * b], [z[0] + tall * c, z[0] + tall * d]);
-    match style % 4 {
+    let flat = [-2.0, 2.0];
+    // A pane in its rails: wood around, and bars across it and up it.
+    let mut pane = |stile: f64, low: f64, across: u8, up: u8| {
+        let s = stile.min(wide * 0.25);
+        let (inside, z) = ([t[0] + s, t[1] - s], [z[0] + low, z[1]]);
+        block(wood, [t[0], inside[0]], flat, z);
+        block(wood, [inside[1], t[1]], flat, z);
+        block(wood, inside, flat, [z[1] - s, z[1]]);
+        let z = [z[0], z[1] - s];
+        for i in 1..=up {
+            let m = inside[0] + (inside[1] - inside[0]) * f64::from(i) / f64::from(up + 1);
+            block(wood, [m - 1.0, m + 1.0], [-1.5, 1.5], z);
+        }
+        for i in 1..=across {
+            let m = z[0] + (z[1] - z[0]) * f64::from(i) / f64::from(across + 1);
+            block(wood, inside, [-1.4, 1.4], [m - 1.0, m + 1.0]);
+        }
+        if glass {
+            block(Skin::Night, inside, [-0.5, 0.5], z);
+        }
+    };
+    match style {
         1 => {
-            block(wood, t, [-2.0, 2.0], z);
+            block(wood, t, flat, z);
             for (t, z) in [part(0.14, 0.86, 0.07, 0.42), part(0.14, 0.86, 0.52, 0.94)] {
                 block(wood, t, [-2.8, 2.8], z);
             }
         }
         2 => {
-            let (_, low) = part(0.0, 1.0, 0.0, 0.32);
-            block(wood, t, [-2.0, 2.0], low);
-            block(wood, [t[0], t[0] + 12.0], [-2.0, 2.0], [low[1], z[1]]);
-            block(wood, [t[1] - 12.0, t[1]], [-2.0, 2.0], [low[1], z[1]]);
-            block(wood, [t[0] + 12.0, t[1] - 12.0], [-2.0, 2.0], [z[1] - 12.0, z[1]]);
-            block(Skin::Night, [t[0] + 12.0, t[1] - 12.0], [-0.5, 0.5], [low[1], z[1] - 12.0]);
+            pane(12.0, tall * 0.32, 0, 0);
+            block(wood, t, flat, [z[0], z[0] + tall * 0.32]);
         }
-        3 => {
-            let m = (t[0] + t[1]) * 0.5;
-            block(wood, [t[0], m - 0.4], [-2.0, 2.0], z);
-            block(wood, [m + 0.4, t[1]], [-2.0, 2.0], z);
-            block(wood, [m - 0.4, m + 0.4], [-1.0, 1.0], z);
+        // Wide boards lying, a groove between them.
+        4 => {
+            block(wood, t, [-1.4, 1.4], z);
+            for i in 0..5 {
+                let low = z[0] + tall * f64::from(i) / 5.0;
+                block(wood, t, [-2.2, 2.2], [low + if i == 0 { 0.0 } else { 0.7 }, low + tall / 5.0 - if i == 4 { 0.0 } else { 0.7 }]);
+            }
         }
-        _ => block(wood, t, [-2.0, 2.0], z),
+        5 => {
+            block(wood, t, [-1.8, 1.8], z);
+            for (a, b) in [(0.12, 0.46), (0.54, 0.88)] {
+                for (c, d) in [(0.06, 0.38), (0.45, 0.76), (0.82, 0.95)] {
+                    let (t, z) = part(a, b, c, d);
+                    block(wood, t, [-2.8, 2.8], z);
+                }
+            }
+        }
+        6 => {
+            pane(5.0, 45.0f64.min(tall * 0.3), 3, 1);
+            block(wood, t, flat, [z[0], z[0] + 45.0f64.min(tall * 0.3)]);
+        }
+        // Upright boards held by three across.
+        8 => {
+            block(wood, t, [-1.2, 1.2], z);
+            for i in 0..6 {
+                let (t, z) = part(f64::from(i) / 6.0, f64::from(i + 1) / 6.0, 0.0, 1.0);
+                block(wood, [t[0] + if i == 0 { 0.0 } else { 0.6 }, t[1] - if i == 5 { 0.0 } else { 0.6 }], [-2.0, 2.0], z);
+            }
+            for low in [0.07, 0.47, 0.86] {
+                let (t, z) = part(0.0, 1.0, low, low + 0.08);
+                block(wood, t, [-3.2, 3.2], z);
+            }
+        }
+        9 => {
+            let (slit, up) = part(0.26, 0.40, 0.12, 0.90);
+            block(wood, [t[0], slit[0]], flat, z);
+            block(wood, [slit[1], t[1]], flat, z);
+            block(wood, slit, flat, [z[0], up[0]]);
+            block(wood, slit, flat, [up[1], z[1]]);
+            if glass {
+                block(Skin::Night, slit, [-0.5, 0.5], up);
+            }
+        }
+        _ => block(wood, t, flat, z),
     }
-    let hand = if style % 4 == 3 { (t[0] + t[1]) * 0.5 + 6.0 } else { t[1] - 9.0 };
-    block(white, [hand - 1.2, hand + 1.2], [-6.0, 6.0], [z[0] + 100.0, z[0] + 102.4]);
+    let steel = Skin::Finish(STEEL);
+    let (hand, bar) = if back { (t[0] + 6.0, [t[0] + 4.8, t[0] + 16.0]) } else { (t[1] - 6.0, [t[1] - 16.0, t[1] - 4.8]) };
+    if wide > 24.0 && tall > 110.0 {
+        let z = [z[0] + 100.0, z[0] + 102.2];
+        block(steel, [hand - 1.2, hand + 1.2], [-5.5, 5.5], z);
+        for o in [[-7.0, -5.0], [5.0, 7.0]] {
+            block(steel, bar, o, z);
+        }
+    }
 }
 
 fn floors(b: &mut Build, l: &Level, ceilings: bool, wells: [&[wells::Well]; 2]) {
@@ -806,12 +954,18 @@ fn floors(b: &mut Build, l: &Level, ceilings: bool, wells: [&[wells::Well]; 2]) 
             chosen[i] = (r.floor, r.ceiling);
         }
     }
+    // Where the ceiling is at another height, it is not at this one.
+    let cut: Vec<wells::Well> = if ceilings { wells[1].iter().cloned().chain(plan.ceilings.iter().flat_map(Hollow::pieces)).collect() } else { Vec::new() };
+    for c in plan.ceilings.iter().filter(|_| ceilings) {
+        let own = rooms.find(c.inside()).map_or(BARE_CEILING, |i| chosen[i].1);
+        wells::recess(b, c, own, h);
+    }
     for (room, (floor, ceiling)) in rooms.all.iter().zip(chosen) {
         let all = rooms::floor(room);
         let all: Vec<&[P2]> = all.iter().map(|t| &t[..]).collect();
         wells::cover(b, Skin::Finish(floor), &all, wells[0], 0.0, true);
         if ceilings {
-            wells::cover(b, Skin::Finish(ceiling), &all, wells[1], h, false);
+            wells::cover(b, Skin::Finish(ceiling), &all, &cut, h, false);
         }
     }
     if rooms.all.is_empty() {
@@ -820,7 +974,7 @@ fn floors(b: &mut Build, l: &Level, ceilings: bool, wells: [&[wells::Well]; 2]) 
         let all = [low, [high[0], low[1]], high, [low[0], high[1]]];
         wells::cover(b, Skin::Finish(BARE_FLOOR), &[&all], wells[0], 0.0, true);
         if ceilings {
-            wells::cover(b, Skin::Finish(BARE_CEILING), &[&all], wells[1], h, false);
+            wells::cover(b, Skin::Finish(BARE_CEILING), &[&all], &cut, h, false);
         }
     }
 }
@@ -841,6 +995,16 @@ fn bumps(l: &Level) -> Vec<Solid> {
                 let (from, to) = if back { (start - c.to, start - c.from) } else { (start + c.from, start + c.to) };
                 free.push(Cut { from, to, ..*c });
             }
+        }
+        for s in free.iter().flat_map(|c| standing(plan, g, c.opening).into_iter().map(move |s| (s, c))) {
+            let (s, c) = s;
+            let m = along(s.at, s.d, s.wide * 0.5);
+            out.push(Solid {
+                centre: up(m, base + (c.sill + c.top) * 0.5).map(|v| (v * 0.01) as f32),
+                half: [(s.wide * 0.005) as f32, 0.02, ((c.top - c.sill) * 0.005) as f32],
+                turn: s.d[1].atan2(s.d[0]) as f32,
+                tilt: 0.0,
+            });
         }
         free.sort_by(|a, b| a.from.total_cmp(&b.from));
         let half = (f64::from(wall.thick) * 0.005) as f32;
@@ -895,7 +1059,7 @@ mod tests {
     }
 
     fn hole(wall: usize, kind: Hole, style: u8, at: i32, wide: i32, sill: i32, high: i32) -> Opening {
-        Opening { wall, kind, style, at, wide, sill, high }
+        Opening { wall, kind, style, at, wide, sill, high, swing: (kind == Hole::Door).then_some(style % 4), ..Opening::default() }
     }
 
     fn square(more: &[Wall], openings: &[Opening]) -> Plan {
@@ -967,6 +1131,38 @@ mod tests {
         }
         let opening = |i: usize| hole(i, Hole::Window, 3, 3_000, 40, 60, 100);
         Plan { height: 600, openings: (0..MOST_OPENINGS).map(opening).collect(), walls, ..Plan::default() }
+    }
+
+    #[test]
+    fn a_door_between_two_rooms_stands_open_beside_its_hole() {
+        let mut p = Plan::default();
+        let mid = p.walls.len();
+        p.walls.push(wall([0, -400], [0, 400], 10));
+        p.openings = vec![Opening { wall: mid, at: 400, wide: 90, high: 210, ..Opening::default() }];
+        let of = |p: &Plan| {
+            let s = build(p);
+            (s.parts.iter().map(|p| p.corners.len()).sum::<usize>(), s.parts.iter().flat_map(|p| p.solids.clone()).collect::<Vec<_>>())
+        };
+        let bare = of(&p);
+        for style in 0..10 {
+            for swing in 0..crate::plan::SWINGS {
+                p.openings[0] = Opening { style, swing: Some(swing), ..p.openings[0] };
+                let (corners, solids) = of(&p);
+                let leaves = solids.iter().filter(|s| (s.half[1] - 0.02).abs() < 1e-6).collect::<Vec<_>>();
+                assert!(corners > bare.0);
+                assert_eq!((solids.len() - bare.1.len(), leaves.len()), (if single(style).1 { (2, 2) } else { (1, 1) }));
+                for l in leaves {
+                    // On the side it opens to, off the hole one goes through.
+                    assert_eq!(l.centre[0] > 0.0, swing & 2 != 0, "{l:?}");
+                    assert!(l.centre[1].abs() >= 0.44 && l.centre[0].abs() - l.half[0] > 0.05, "{l:?}");
+                }
+            }
+        }
+        // One that leads out is shut, however it opens.
+        p.openings[0].wall = 0;
+        let shut = of(&p);
+        p.openings[0].swing = None;
+        assert_eq!(of(&p), shut);
     }
 
     /// As many walls and openings as a plan has, the way one draws them: rooms side by side.
@@ -1088,14 +1284,14 @@ mod tests {
     }
 
     /// The same for one storey, whose floor is at `base`; not from where stairs are.
-    fn closed_at(name: &str, p: &Plan, base: f64, stairs: &[[P2; 4]], s: &Shape, looks: usize) {
+    fn closed_at(name: &str, p: &Plan, base: f64, stairs: &[wells::Well], s: &Shape, looks: usize) {
         let rooms = rooms::of(p);
         let faces = faces(s);
         let mut d = Dice(0x5EED);
         let (low, high) = extent(&rooms.graph);
         let clear = |q: P2| {
-            let on_stairs = |w: &[P2; 4]| (0..4).all(|i| {
-                let d = rooms::unit(sub(w[(i + 1) % 4], w[i]));
+            let on_stairs = |w: &wells::Well| (0..w.len()).all(|i| {
+                let d = rooms::unit(sub(w[(i + 1) % w.len()], w[i]));
                 rooms::cross(d, sub(q, w[i])) > -12.0
             });
             !stairs.iter().any(on_stairs) && rooms.graph.ends.iter().zip(&p.walls).all(|([a, b], w)| {

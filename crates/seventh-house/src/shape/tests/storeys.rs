@@ -20,6 +20,11 @@ fn two(s: Stair) -> Plan {
     p
 }
 
+fn holes(p: &Plan, n: usize) -> Vec<wells::Well> {
+    let voids = p.storey(n).unwrap().voids;
+    p.wells(n).into_iter().map(|w| w.to_vec()).chain(voids.iter().flat_map(Hollow::pieces)).collect()
+}
+
 fn all_ways() -> Vec<(String, Plan)> {
     FLIGHTS.into_iter().flat_map(|f| [0, 90, 180, 37].map(|turn| (format!("{f:?} at {turn}"), two(stair(f, [40, -20], turn))))).collect()
 }
@@ -60,7 +65,7 @@ fn both_storeys_are_closed_and_stairs_show_their_front_from_everywhere() {
         let s = build(&p);
         sound(&name, &s);
         for n in 0..2 {
-            closed_at(&name, &p.storey(n).unwrap(), f64::from(p.base(n)), &p.wells(1), &s, 250);
+            closed_at(&name, &p.storey(n).unwrap(), f64::from(p.base(n)), &holes(&p, 1), &s, 250);
         }
     }
 }
@@ -221,4 +226,128 @@ fn four_full_storeys_fit() {
         sound("four storeys", &s);
         assert!(s.parts.len() <= 64, "{}", s.parts.len());
     }
+}
+
+fn cut(points: &[[i32; 2]], round: i32, up: i32) -> Hollow {
+    let mut h = Hollow { points: points.to_vec(), up, finish: Some(40), ..Hollow::default() };
+    h.set_round(None, round);
+    h.check().unwrap();
+    h
+}
+
+/// The upper floor with a hole: in the open, along two walls, slanted, one that goes in, round.
+fn mezzanines() -> Vec<(&'static str, Plan)> {
+    let l = [[-392, -392], [392, -392], [392, -100], [0, -100], [0, 100], [-392, 100]];
+    let all: [(&str, &[[i32; 2]], i32); 5] = [
+        ("in the open", &[[50, -300], [300, -300], [300, -50], [50, -50]], 0),
+        ("along the walls", &[[-392, -392], [392, -392], [392, -50], [-392, -50]], 0),
+        ("slanted", &[[-392, -392], [300, -392], [-50, -20], [-392, 60]], 0),
+        ("around a corner", &l, 0),
+        ("around a round corner", &l, 120),
+    ];
+    all.map(|(name, points, round)| {
+        let mut p = two(stair(Flight::Straight, [-342, 240], 90));
+        p.stairs[0].at = [-180, 330];
+        p.above[0].voids = vec![cut(points, round, 0)];
+        p.check().unwrap();
+        (name, p)
+    }).into()
+}
+
+#[test]
+fn a_mezzanine_is_closed_and_one_falls_from_it_only_over_its_rail() {
+    for (name, p) in mezzanines() {
+        let s = build(&p);
+        sound(name, &s);
+        for n in 0..2 {
+            closed_at(name, &p.storey(n).unwrap(), f64::from(p.base(n)), &holes(&p, 1), &s, 250);
+        }
+        let (all, void) = (boxes(&s), &p.above[0].voids[0]);
+        let (ring, floor) = (void.outline(), p.base(1) as f32 * 0.01);
+        // Nothing holds one in the hole, and something does a little out of it.
+        let c = void.inside();
+        assert!(ground(&all, c, 3.5) < 0.05, "{name}: {}", ground(&all, c, 3.5));
+        let mut railed = 0;
+        for i in 0..ring.len() {
+            let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+            let (d, len) = (rooms::unit(sub(b, a)), far(a, b));
+            for t in (0..=(len / 5.0) as usize).map(|t| (t as f64 * 5.0).min(len - 0.5)) {
+                let edge = along(a, d, t);
+                // By a rail, or by a wall with no place to stand before it.
+                let held = [0.0, 3.0, 9.0, 15.0, 21.0].map(|o| along(edge, [d[1], -d[0]], o)).iter().any(|q| all.iter().any(|b| inside(b, [q[0] as f32 * 0.01, q[1] as f32 * 0.01, floor + 0.5])));
+                // Nobody goes between two rails where they meet.
+                assert!(held || t < 5.0 || t > len - 5.0, "{name}: one falls at {edge:?}");
+                railed += 1;
+                let far_out = along(edge, [d[1], -d[0]], 30.0);
+                // Not under another side's rail.
+                let off = |j: usize| {
+                    let (a, b) = (ring[j], ring[(j + 1) % ring.len()]);
+                    let (d, r) = (rooms::unit(sub(b, a)), sub(far_out, a));
+                    far(far_out, along(a, d, (r[0] * d[0] + r[1] * d[1]).clamp(0.0, far(a, b))))
+                };
+                let away = (0..ring.len()).all(|j| off(j) > 8.0);
+                if away && rooms::of(&p.storey(1).unwrap()).find(far_out).is_some() && !hollow_holds(&ring, far_out) && far_out.iter().all(|v| v.abs() < 390.0) {
+                    let z = ground(&all, far_out, 3.4);
+                    assert!((z - f64::from(floor)).abs() < 0.02, "{name}: no floor at {far_out:?}, {z}");
+                }
+            }
+        }
+        assert!(railed > 100);
+        // Along a wall there is none.
+        let rails = all.iter().filter(|b| (b.half[1] - 0.03).abs() < 1e-4 && b.centre[2] > floor);
+        assert!(rails.clone().count() > 0 && rails.clone().all(|b| b.centre[0].abs() < 3.93 && b.centre[1].abs() < 3.93), "{name}");
+    }
+}
+
+fn hollow_holds(ring: &[P2], q: P2) -> bool {
+    crate::hollow::holds(ring, q)
+}
+
+#[test]
+fn a_ceiling_goes_up_and_comes_down_without_a_gap() {
+    let l = [[-300, -300], [200, -300], [200, 0], [0, 0], [0, 250], [-300, 250]];
+    for (name, up, round) in [("up", 100, 0), ("up and round", 60, 90), ("down", -40, 0), ("down and round", -60, 200), ("another finish", 0, 30)] {
+        let p = Plan { ceilings: vec![cut(&l, round, up), cut(&[[250, 100], [390, 100], [390, 390], [250, 390]], 1_500, up)], ..Plan::default() };
+        p.check().unwrap();
+        for under in [false, true] {
+            let s = if under { build_under(&p, 0, &[]) } else { build(&p) };
+            sound(name, &s);
+            // From under all of it: in what comes down one would see its backs.
+            let low = Plan { height: p.height + up.min(0) - 5, ..p.clone() };
+            closed_at(name, &low, 0.0, &[], &s, 400);
+            for h in &p.ceilings {
+                let q = h.inside();
+                let seen = look(&faces(&s), up_from(q, 1.5), [0.0, 0.0, 1.0]).unwrap();
+                assert!((seen.0 + 1.5 - f64::from(p.height + up) * 0.01).abs() < 0.01 && seen.1, "{name}: {seen:?}");
+            }
+        }
+        // The black roof is over it, whatever light there is outside.
+        let roof = build(&p).parts.iter().filter(|p| p.skin == Skin::Black).flat_map(|p| p.corners.clone()).filter(|c| c.at[0].abs() < 4.7 && c.at[2] > 1.0).map(|c| c.at[2]).fold(f32::MAX, f32::min);
+        assert!(roof > (p.height + up.max(0)) as f32 * 0.01 + 0.05, "{name}: {roof}");
+    }
+}
+
+fn up_from(q: P2, z: f64) -> P3 {
+    [q[0] * 0.01, q[1] * 0.01, z]
+}
+
+#[test]
+fn what_is_cut_where_it_cannot_be_is_refused() {
+    let square = |up| cut(&[[-100, -100], [100, -100], [100, 100], [-100, 100]], 0, up);
+    let mut p = Plan { voids: vec![square(0)], ..Plan::default() };
+    assert!(p.check().is_err(), "there is nothing under the ground floor");
+    (p.voids, p.ceilings) = (Vec::new(), vec![square(200)]);
+    p.check().unwrap();
+    assert_eq!((p.top(), p.ceiling_at([0.0, 0.0]), p.ceiling_at([150.0, 0.0])), (480, 480, 280));
+    p.ceilings[0].up = -100;
+    assert!(p.check().is_err(), "too low to stand under");
+    let mut p = two(stair(Flight::Straight, [-300, 0], 0));
+    p.ceilings = vec![square(60)];
+    assert!(p.check().is_err(), "there is a floor over it");
+    p.ceilings[0].up = 20;
+    p.above[0].ceilings = vec![square(150)];
+    p.check().unwrap();
+    assert_eq!(Plan::read(&p.write()), Ok(p.clone()));
+    p.above[0].ceilings = vec![square(1); crate::plan::MOST_HOLLOWS];
+    assert!(p.check().is_err());
 }

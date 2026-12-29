@@ -216,8 +216,8 @@ fn plan(other: bool) -> Plan {
     p.rooms.push(Room { at: [0, 300], floor: 23, ceiling: 1, is: Default::default() });
     p.walls.push(Wall { a: [-400, y], b: [400, y], thick: 12, left, right });
     p.walls.push(Wall { a: [-400, -150], b: [-250, 0], thick: 10, left: 1, right: 1 });
-    p.openings.push(Opening { wall: across, kind: Hole::Arch, style: 0, at: 400, wide: 140, sill: 0, high: 220 });
-    p.openings.push(Opening { wall: 1, kind: Hole::Window, style: 0, at: if other { 700 } else { 250 }, wide: 140, sill: 90, high: 120 });
+    p.openings.push(Opening { wall: across, kind: Hole::Arch, style: 0, at: 400, wide: 140, sill: 0, high: 220, ..Opening::default() });
+    p.openings.push(Opening { wall: 1, kind: Hole::Window, style: 0, at: if other { 700 } else { 250 }, wide: 140, sill: 90, high: 120, ..Opening::default() });
     p.lights.push(Light { at: [0, 300, 240], colour: [160, 190, 255], power: 40, reach: 700 });
     let item = |model, at, turn| Item { model, at, turn };
     p.items = vec![
@@ -233,8 +233,8 @@ fn plan(other: bool) -> Plan {
     above.walls.iter_mut().for_each(|w| w.left = 8);
     above.walls.push(Wall { a: [-400, 280], b: [400, 280], thick: 12, left: 6, right: 8 });
     above.openings = vec![
-        Opening { wall: 4, kind: Hole::Arch, style: 0, at: 300, wide: 140, sill: 0, high: 210 },
-        Opening { wall: 3, kind: Hole::Window, style: 1, at: 400, wide: 160, sill: 90, high: 120 },
+        Opening { wall: 4, kind: Hole::Arch, style: 0, at: 300, wide: 140, sill: 0, high: 210, ..Opening::default() },
+        Opening { wall: 3, kind: Hole::Window, style: 1, at: 400, wide: 160, sill: 90, high: 120, ..Opening::default() },
     ];
     above.rooms = vec![Room { at: [0, 0], floor: 19, ceiling: 1, is: Default::default() }, Room { at: [0, 340], floor: 28, ceiling: 1, is: Default::default() }];
     above.lights = vec![Light { at: [0, 0, 230], colour: [255, 226, 190], power: 50, reach: 900 }];

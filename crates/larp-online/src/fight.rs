@@ -14,7 +14,7 @@
 //! Every line in the log begins with "online: fight:".
 
 use seventh_proto::fight::{Kind, UNARMED, is_melee};
-use seventh_proto::{ENTITY_PLAYER, EVENT_SHOOT};
+use seventh_proto::{ENTITY_PED, ENTITY_PLAYER, EVENT_SHOOT};
 
 use crate::natives::{Entity, Game};
 use crate::net::{Act, Outgoing, Shared, Told};
@@ -42,10 +42,17 @@ pub struct Fight {
     session: u32,
     acts: copies::Acts,
     copies: copies::Copies,
+    /// The guards other games make, whom the player may fight ([`crate::homes`]).
+    posts: copies::Copies,
+    pub foes: std::collections::BTreeSet<u16>,
+    /// What the others did to those this game makes, for who looks after them.
+    pub on_ours: Vec<seventh_proto::fight::Hit>,
     own: own::Own,
     shots: shots::Shots,
     /// What came and is not shown yet: when, and what.
     late: Vec<(u64, Told)>,
+    /// Nothing hurts the player ([`crate::powers`]).
+    pub spared: bool,
 }
 
 impl Fight {
@@ -57,7 +64,7 @@ impl Fight {
 
     /// One frame, after the copies were placed.
     #[allow(clippy::too_many_arguments)]
-    pub fn step(&mut self, g: &mut impl Game, now: u64, net: &Shared, ped: Entity, dead: bool, peds: &mut RemotePeds, out: &mut Vec<Outgoing>) {
+    pub fn step(&mut self, g: &mut impl Game, now: u64, net: &Shared, ped: Entity, dead: bool, peds: &mut RemotePeds, passers: &mut RemotePeds, out: &mut Vec<Outgoing>) {
         if net.session != self.session {
             self.clear(g);
             self.session = net.session;
@@ -66,7 +73,9 @@ impl Fight {
         if let Some(to) = shot {
             out.push(Outgoing::Event { event: EVENT_SHOOT, data: seventh_proto::shot(to) });
         }
-        self.copies.step(g, now, net, ped, &self.acts, peds, out);
+        self.copies.step(g, now, net, ped, &self.acts, &|_, kind| kind == ENTITY_PLAYER, peds, out);
+        let foes = std::mem::take(&mut self.foes);
+        self.posts.step(g, now, net, ped, &self.acts, &|id, kind| kind == ENTITY_PED && foes.contains(&id), passers, out);
 
         let copy = |id: u16| peds.get(id).filter(|p| p.stands()).and_then(|p| p.ped);
         let there: Vec<Entity> = net.remotes.values().filter(|r| r.kind == ENTITY_PLAYER).filter_map(|r| copy(r.net)).collect();
@@ -78,15 +87,17 @@ impl Fight {
         self.late.extend(fresh.map(|t| (now + peds.lags.get(&t.from).map_or(0, |&ms| ms.min(LAG_MOST_MS) as u64), t)));
         let due: Vec<Told> = self.late.extract_if(.., |l| l.0 <= now).map(|l| l.1).collect();
         for Told { from, what, .. } in due {
-            let copy = |id: u16| peds.get(id).filter(|p| p.stands()).and_then(|p| p.ped);
+            let copy = |id: u16| peds.get(id).or_else(|| passers.get(id)).filter(|p| p.stands()).and_then(|p| p.ped);
             let Some(who) = net.remotes.get(&from) else { continue };
             match what {
+                Act::Hit(hit) if net.my_id.is_some_and(|me| me != hit.victim) => self.on_ours.push(hit),
+                Act::Hit(_) if self.spared => {}
                 Act::Hit(hit) => self.own.take(g, now, ped, (&who.name, copy(from)), &hit),
                 Act::Shot(to) => {
                     let weapon = net.weapons.get(&from).map(|w| w.0);
                     if let (Some(by), Some(weapon), false) = (copy(from), weapon, who.dead) {
                         self.shots.show(g, now, ped, (&who.name, by, who.seat.is_some()), to, weapon);
-                        peds.shot(from, now, to);
+                        if peds.get(from).is_some() { &mut *peds } else { &mut *passers }.shot(from, now, to);
                     }
                 }
             }
@@ -101,6 +112,7 @@ impl Fight {
         self.own.clear(g);
         self.shots.clear(g);
         (self.acts, self.copies, self.late) = Default::default();
+        (self.posts, self.foes, self.on_ours) = Default::default();
     }
 }
 

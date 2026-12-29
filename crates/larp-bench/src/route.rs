@@ -8,6 +8,7 @@
 //! - `start <sec>`                              optional post-fade delay before zone 0 (default 0)
 //! - `settle <sec>`                             default settle time at top level, or per-zone override
 //! - `hold <sec>`                               alias for per-zone `settle`
+//! - `lead <sec>`                               first seconds of every zone, flown but not measured (default 0)
 //! - `fov <deg>`                                camera vertical FOV in degrees (default 50)
 //! - `fixed_dt <sec>`                           optional deterministic step: frame n -> t = n * fixed_dt
 //! - `zone <name> [<duration_sec>]`             starts a zone (duration defaults to last point's t_sec)
@@ -52,6 +53,9 @@ pub struct Route {
     pub name: String,
     pub start: f32,
     pub settle: f32,
+    /// The first seconds of every zone, flown but not measured: the camera
+    /// picks up speed and what the jump to the zone left to load comes in.
+    pub lead: f32,
     pub fov: f32,
     pub fixed_dt: Option<f32>,
     pub zones: Vec<Zone>,
@@ -80,6 +84,7 @@ pub fn zone_label(name: &str) -> String {
     match name {
         "highway_cars_noon" => "Autoroute sous la pluie",
         "downtown_day_to_night" => "Centre-ville, jour vers nuit",
+        "downtown_glass_noon" => "Centre-ville, vitres sous la pluie",
         "coast_beach_water_sand" => "Plage et océan",
         "port_harbor_boats" => "Port à l'aube",
         "urban_night_flicker" => "Ruelle de nuit, orage",
@@ -147,6 +152,7 @@ pub fn parse_route(text: &str) -> Result<Route, String> {
         name: String::from("route"),
         start: 0.0,
         settle: 3.0,
+        lead: 0.0,
         fov: 50.0,
         fixed_dt: None,
         zones: Vec::new(),
@@ -191,6 +197,12 @@ pub fn parse_route(text: &str) -> Result<Route, String> {
                 route.name = rest.join(" ");
             }
             "start" => route.start = parse_f32(0)?.clamp(0.0, 600.0),
+            "lead" => {
+                route.lead = parse_f32(0)?;
+                if !(0.0..=60.0).contains(&route.lead) {
+                    return Err(bad());
+                }
+            }
             "fov" => route.fov = parse_f32(0)?.clamp(10.0, 120.0),
             "fixed_dt" => {
                 let dt = parse_f32(0)?;
@@ -321,6 +333,9 @@ pub fn parse_route(text: &str) -> Result<Route, String> {
                 ));
             }
             z.seconds = last_t;
+        }
+        if route.lead >= z.seconds {
+            return Err(format!("zone {}: no longer than the lead of {} s", z.name, route.lead));
         }
         z.clock.sort_by(|a, b| a.at_sec.total_cmp(&b.at_sec));
         z.weather.sort_by(|a, b| a.at_sec.total_cmp(&b.at_sec));
@@ -478,75 +493,65 @@ mod tests {
     }
 
     #[test]
-    fn the_builtin_route_is_ten_zones_of_fifteen_seconds_about_three_minutes() {
+    fn the_builtin_route_is_seven_scenes_in_under_two_minutes() {
         let (name, text) = builtin()[0];
         assert_eq!(name, "Leonida 7th");
         let r = parse_route(text).expect("built-in route parses");
-        assert_eq!(r.name, "leonida-7th");
-        assert_eq!((r.start, r.settle, r.fov), (2.0, 4.0, 55.0));
+        assert_eq!(r.name, "leonida-7th-v2");
+        assert_eq!((r.start, r.settle, r.lead, r.fov), (2.0, 3.0, 2.0, 55.0));
         let names: Vec<&str> = r.zones.iter().map(|z| z.name.as_str()).collect();
         assert_eq!(names, [
             "highway_cars_noon",
-            "downtown_day_to_night",
+            "downtown_glass_noon",
             "coast_beach_water_sand",
-            "port_harbor_boats",
-            "urban_night_flicker",
-            "nightclub_nine1nine_vault",
             "balcony_ferns_foliage",
+            "port_harbor_boats",
+            "nightclub_nine1nine_vault",
             "downtown_rt_mirrors",
-            "overlook_sun_shadow",
-            "highway_speed",
         ]);
-        assert!(
-            r.zones
-                .iter()
-                .all(|z| (z.seconds - 15.0).abs() < 1e-4 && z.settle.is_none())
-        );
-        assert!(
-            r.zones
-                .iter()
-                .all(|z| z.points.windows(2).all(|w| w[1][0] > w[0][0]))
-        );
-        assert!(r.zones.iter().all(|z| (z.points.last().unwrap()[0] - 15.0).abs() < 1e-4));
-        let total = r.total_seconds();
-        assert!((total - 192.0).abs() < 1e-3, "{total}");
-        let labels: Vec<String> = r.zones.iter().map(|z| zone_label(&z.name)).collect();
-        assert!(labels.iter().all(|l| !l.contains('_')));
-        assert_eq!(labels[6..], [
-            "Balcon, fougères et arbres",
-            "Miroirs du centre-ville, orage",
-            "Belvédère, soleil et ombres",
-            "Autoroute à pleine vitesse"
-        ]);
+        assert!(r.zones.iter().all(|z| z.seconds == 12.0 && z.points.last().unwrap()[0] == 12.0));
+        assert_eq!(r.zones[0].settle, Some(5.0), "the first scene also loads the world");
+        assert!((r.total_seconds() - 109.0).abs() < 1e-3, "{}", r.total_seconds());
+        assert!(names.iter().all(|n| !zone_label(n).contains('_') && zone_label(n) != n.replace('_', " ")));
         assert_eq!(zone_label("some_new_zone"), "some new zone");
+        // Runs of the first route still read in French.
+        assert_eq!(zone_label("overlook_sun_shadow"), "Belvédère, soleil et ombres");
+    }
 
-        // The upstream zones keep their conditions, at 15 s.
-        let conditions = |z: &Zone| {
-            (
-                z.clock.iter().map(|c| (c.at_sec, c.hour, c.minute)).collect::<Vec<_>>(),
-                z.weather.iter().map(|w| (w.at_sec, w.hash)).collect::<Vec<_>>(),
-            )
-        };
-        assert_eq!(conditions(&r.zones[6]), (vec![(0.0, 12, 0)], vec![(0.0, RAIN)]));
-        assert_eq!(conditions(&r.zones[7]), (vec![(0.0, 21, 30)], vec![(0.0, THUNDERSTORM)]));
-        assert_eq!(conditions(&r.zones[8]), (vec![(0.0, 5, 0)], vec![(0.0, CLEAR)]));
-        assert_eq!(r.zones[8].points[1][0], 10.5, "7 of 10 s becomes 10,5 of 15 s");
-        assert_eq!(r.zones[1].clock[1].at_sec, 7.5);
-
-        // The speed run: zone 1's path 2 m higher at -2 degrees, out in 7,5 s and
-        // back over the same points, under a clear noon sky.
-        let (highway, speed) = (&r.zones[0], &r.zones[9]);
-        assert_eq!(conditions(speed), (vec![(0.0, 12, 0)], vec![(0.0, SUNNY)]));
-        assert_eq!(speed.points.len(), highway.points.len() * 2 - 1);
-        for (i, p) in speed.points.iter().enumerate() {
-            let source = &highway.points[if i < 17 { i } else { 32 - i }];
-            assert!((p[0] - i as f32 * 7.5 / 16.0).abs() < 2e-3, "point {i} at {}", p[0]);
-            assert_eq!((p[1], p[2]), (source[1], source[2]), "point {i}");
-            assert!((p[3] - (source[3] + 2.0)).abs() < 1e-3, "point {i}: z {} over {}", p[3], source[3]);
-            assert_eq!((p[4], p[5]), (-2.0, source[5]), "point {i}");
+    /// What made the first route stutter by itself: 54 and 108 m/s, the time and the weather
+    /// changed in mid-scene, speeds that jump.
+    #[test]
+    fn the_builtin_route_asks_nothing_that_play_does_not() {
+        let r = parse_route(builtin()[0].1).unwrap();
+        for z in &r.zones {
+            assert!(z.clock.iter().all(|c| c.at_sec == 0.0) && z.weather.iter().all(|w| w.at_sec == 0.0), "{}", z.name);
+            let speeds: Vec<(f32, f32)> = z
+                .points
+                .windows(2)
+                .map(|w| {
+                    let d = (1..4).map(|i| (w[1][i] - w[0][i]).powi(2)).sum::<f32>().sqrt();
+                    (w[0][0], d / (w[1][0] - w[0][0]))
+                })
+                .collect();
+            assert!(speeds[0].1 < 2.0, "{}: starts at {} m/s", z.name, speeds[0].1);
+            let cruise = speeds.last().unwrap().1;
+            assert!(cruise < 28.1, "{}: {cruise} m/s", z.name);
+            for (t, v) in speeds.iter().filter(|(t, _)| *t >= r.lead) {
+                assert!((v - cruise).abs() < 0.3 + 0.02 * cruise, "{} at {t}: {v} against {cruise} m/s", z.name);
+            }
+            let turns = z.points.windows(2).map(|w| (w[1][5] - w[0][5]).abs() / (w[1][0] - w[0][0]));
+            assert!(turns.fold(0.0, f32::max) < 2.0, "{}: turns too fast", z.name);
         }
-        assert_eq!(speed.points[16][0], 7.5);
-        assert_eq!(speed.points[0][1..3], speed.points[32][1..3]);
+    }
+
+    #[test]
+    fn a_lead_is_part_of_every_zone_and_shorter_than_it() {
+        let zone = "zone z\npoint 0 0 0 0 0 0\npoint 5 1 0 0 0 0\n";
+        assert_eq!(parse_route(zone).unwrap().lead, 0.0);
+        let r = parse_route(&format!("lead 2\n{zone}")).unwrap();
+        assert_eq!((r.lead, r.zones[0].seconds), (2.0, 5.0));
+        assert!(parse_route(&format!("lead 5\n{zone}")).is_err());
+        assert!(parse_route(&format!("lead -1\n{zone}")).is_err());
     }
 
     #[test]

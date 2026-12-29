@@ -1,9 +1,10 @@
 <script setup lang="ts">
 // Beside the picture: what is selected and what can be changed of it; nothing selected, the whole.
-import { Copy, LayoutDashboard, RotateCcw, RotateCw, Star, Trash2 } from 'lucide-vue-next'
+import { Copy, LayoutDashboard, PersonStanding, RotateCcw, RotateCw, Star, Trash2 } from 'lucide-vue-next'
 import { computed } from 'vue'
 import { FLIGHTS, type Face, type Hole, type View } from '@/messages'
 import Slide from '@/parts/Slide.vue'
+import Switch from '@/parts/Switch.vue'
 import { act, byKey, favour, favourites, metres, set, stock, surface } from '@/store'
 import { FLIGHT, LIGHTS, brush, hex, rgb } from './brush'
 import FlightDrawing from './Flight.vue'
@@ -28,6 +29,10 @@ const title = computed(() => {
       return 'Arrivée'
     case 'stair':
       return 'Escalier'
+    case 'stash':
+      return 'Point de stockage'
+    case 'hollow':
+      return it.value.void ? 'Vide de la mezzanine' : 'Découpe du plafond'
   }
   return 'Logement'
 })
@@ -36,9 +41,12 @@ const about = computed(() => {
     case 'wall':
       return `${metres(it.value.long)} de long`
     case 'room':
+    case 'hollow':
       return surface(it.value.area)
     case 'stair':
       return FLIGHT.find((f) => f.is === (it.value as { flight: string }).flight)?.label ?? ''
+    case 'stash':
+      return 'Tous ouvrent le même stockage'
     case 'entry':
       return 'Là où on se trouve en entrant'
     case 'item': {
@@ -48,11 +56,17 @@ const about = computed(() => {
   }
   return it.value ? '' : `${surface(props.view.area)} au sol`
 })
+const good = computed(() => (it.value?.kind === 'item' ? byKey.value.get(it.value.model)?.good_for : null))
 /** The finishes of what is selected, each changed from the shelf below. */
 const faces = computed((): { face: Face; label: string; finish: number | null }[] => {
   const c = it.value
   if (c?.kind === 'wall') return [{ face: 'wall', label: 'Ce côté', finish: c.finish }]
   if (c?.kind === 'stair') return [{ face: 'floor', label: 'Revêtement', finish: c.finish }]
+  if (c?.kind === 'hollow') return [{ face: c.void ? 'frame' : 'ceiling', label: c.void ? 'Garde-corps' : 'Revêtement', finish: c.finish }]
+  if (c?.kind === 'opening') {
+    const around = { face: 'frame' as Face, label: 'Cadre', finish: c.frame }
+    return c.hole === 'door' ? [{ face: 'leaf', label: 'Revêtement', finish: c.leaf }, around] : c.hole === 'window' ? [around] : []
+  }
   if (c?.kind !== 'room') return []
   return [
     { face: 'walls', label: 'Murs', finish: c.walls },
@@ -63,8 +77,9 @@ const faces = computed((): { face: Face; label: string; finish: number | null }[
 const same = (hole: Hole) => stock.value.openings.filter((o) => o.hole === hole)
 const degrees = (v: number): string => `${v}°`
 const cm = metres
+const level = (v: number): string => (v === 0 ? 'Au même niveau' : `${metres(Math.abs(v))} plus ${v > 0 ? 'haut' : 'bas'}`)
 const goes = computed(() => it.value && it.value.kind !== 'entry')
-const twice = computed(() => it.value && ['item', 'light', 'opening'].includes(it.value.kind))
+const twice = computed(() => it.value && ['item', 'light', 'opening', 'stash', 'hollow'].includes(it.value.kind))
 </script>
 
 <template>
@@ -82,6 +97,7 @@ const twice = computed(() => it.value && ['item', 'light', 'opening'].includes(i
       </button>
     </header>
     <p v-if="about" class="soft about">{{ about }}</p>
+    <p v-if="good" class="good"><PersonStanding size="1.125rem" />{{ good }}</p>
     <div class="body">
       <template v-if="!it">
         <Slide label="Hauteur des murs" :value="view.height" :min="220" :max="600" :step="5" :says="cm" @set="(to, live) => set({ what: 'height', to }, live)" />
@@ -107,11 +123,17 @@ const twice = computed(() => it.value && ['item', 'light', 'opening'].includes(i
       </template>
 
       <template v-else-if="it?.kind === 'opening'">
+        <template v-if="it.hole === 'door' && it.inner">
+          <Switch label="Porte ouverte" :on="it.swing !== null" @set="(on) => set({ what: 'swing', to: on ? 0 : null })" />
+          <button v-if="it.swing !== null" class="button" title="R" @click="set({ what: 'swing', to: ((it.swing ?? 0) + 1) % 4 })"><RotateCw size="1.125rem" />Changer de sens</button>
+        </template>
         <div class="styles">
           <Opening
             v-for="o in same(it.hole)"
             :key="o.name"
             :shape="o"
+            :leaf="it.leaf"
+            :frame="it.frame"
             :on="o.style === it.style && o.wide === it.wide && o.high === it.high"
             @click="set({ what: 'style', style: o.style, wide: o.wide, high: o.high, sill: o.sill })"
           />
@@ -156,6 +178,12 @@ const twice = computed(() => it.value && ['item', 'light', 'opening'].includes(i
           <Slide label="Orientation" :value="it.turn" :min="-180" :max="180" :step="15" :says="degrees" @set="(to, live) => set({ what: 'turn', to }, live)" />
           <button class="button square" title="Un quart de tour à droite" @click="act({ do: 'turn', by: -90 })"><RotateCw size="1.25rem" /></button>
         </div>
+      </template>
+
+      <template v-else-if="it?.kind === 'hollow'">
+        <Slide v-if="!it.void" label="Hauteur" :value="it.up" :min="it.least" :max="it.most" :step="5" :says="level" @set="(to, live) => set({ what: 'rise', to }, live)" />
+        <Slide :label="it.corner === null ? 'Arrondi des coins' : 'Arrondi de ce coin'" :value="Math.min(it.round, 400)" :min="0" :max="400" :step="5" :says="cm" @set="(to, live) => set({ what: 'round', to }, live)" />
+        <p class="soft">Tire un rond pour déplacer un coin, un petit rond pour en ajouter un.</p>
       </template>
 
       <template v-else-if="it?.kind === 'entry'">
@@ -207,6 +235,17 @@ header {
 }
 .bad {
   color: var(--bad);
+}
+.good {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+  font-weight: 600;
+}
+.good svg {
+  flex: none;
+  color: var(--sky);
 }
 .star {
   color: var(--soft);

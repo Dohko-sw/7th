@@ -158,6 +158,10 @@ pub enum Kind {
     Police,
     /// A home of ours ([`crate::homes`]).
     Home,
+    /// Where the player's vehicles are put away.
+    Parking,
+    /// The way out of a heist ([`crate::heist`]).
+    Exit,
 }
 
 impl Kind {
@@ -192,6 +196,8 @@ impl Kind {
             Kind::Hospital => "Hôpital",
             Kind::Police => "Police",
             Kind::Home => "Logement",
+            Kind::Exit => "Sortie",
+            Kind::Parking => "Garage",
         }
     }
 
@@ -225,6 +231,8 @@ impl Kind {
             Kind::Races => &["blip_race"],
             Kind::Hospital => &["blip_hospital", "blip_ambient_hospital", "blip_store_convenience"],
             Kind::Police => &["blip_police_station", "blip_police", "blip_ambient_police", "blip_car"],
+            Kind::Parking => &["blip_garage", "blip_store_garage", "blip_car"],
+            Kind::Exit => &["blip_race", "blip_activity_race", "blip_waypoint", "blip_store_bank"],
             Kind::Home => &["blip_safehouse", "blip_ambient_safehouse", "blip_home", "blip_house", "blip_property", "blip_real_estate", "blip_motel", "blip_garage"],
         }
     }
@@ -342,19 +350,36 @@ pub(crate) struct Tables {
     pub icons: Option<usize>,
 }
 
-/// The homes to show, and whether they changed since they were looked at.
-static HOMES: Mutex<(bool, Vec<([f32; 3], String)>)> = Mutex::new((false, Vec::new()));
+/// A home's icon: its way in or its garage, where, and what the map says of it.
+pub(crate) type Sign = (Kind, [f32; 3], String);
 
-pub(crate) fn set_homes(all: Vec<([f32; 3], String)>) {
+/// The signs of the homes, and whether they changed since they were looked at.
+static HOMES: Mutex<(bool, Vec<Sign>)> = Mutex::new((false, Vec::new()));
+/// Those of the heist the player is in, shown instead.
+static HEIST: Mutex<Vec<Sign>> = Mutex::new(Vec::new());
+
+pub(crate) fn set_homes(all: Vec<Sign>) {
     let mut homes = HOMES.lock().unwrap_or_else(|e| e.into_inner());
     if homes.1 != all {
         *homes = (true, all);
     }
 }
 
+pub(crate) fn set_heist(all: Vec<Sign>) {
+    let changed = {
+        let mut heist = HEIST.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = *heist != all;
+        *heist = all;
+        changed
+    };
+    if changed {
+        HOMES.lock().unwrap_or_else(|e| e.into_inner()).0 = true;
+    }
+}
+
 pub(crate) struct Atlas {
-    /// The homes still to put on the map, and those that are.
-    homes: VecDeque<([f32; 3], String)>,
+    /// The signs of homes still to put on the map, and those that are.
+    homes: VecDeque<Sign>,
     homes_made: Vec<u32>,
     tables: Tables,
     places_at: u64,
@@ -557,15 +582,16 @@ impl Atlas {
         {
             let mut homes = HOMES.lock().unwrap_or_else(|e| e.into_inner());
             if std::mem::take(&mut homes.0) {
-                self.homes = homes.1.iter().cloned().collect();
+                let heist = HEIST.lock().unwrap_or_else(|e| e.into_inner());
+                self.homes = if heist.is_empty() { &homes.1 } else { &*heist }.iter().cloned().collect();
                 for old in std::mem::take(&mut self.homes_made) {
                     remove(command, old);
                 }
             }
         }
         for _ in 0..ICONS_PER_FRAME {
-            let Some((at, name)) = self.homes.pop_front() else { return };
-            if let Some(icon) = self.icon(command, Kind::Home, at) {
+            let Some((kind, at, name)) = self.homes.pop_front() else { return };
+            if let Some(icon) = self.icon(command, kind, at) {
                 named(command, icon, &name);
                 self.homes_made.push(icon);
             }

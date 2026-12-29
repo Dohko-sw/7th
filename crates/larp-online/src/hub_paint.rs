@@ -28,119 +28,210 @@ fn mark_of(row: Row) -> Option<Mark> {
         Row::Open(Page::Mood) => Mark::Face,
         Row::Open(Page::Group) | Row::Write(crate::hub::Field::Create) => Mark::People,
         Row::Open(Page::Invites | Page::Reply(_)) => Mark::Letter,
-        Row::Open(Page::Activities) | Row::Soon(_) => Mark::Flag,
+        Row::Open(Page::Activities) | Row::Heist | Row::Soon(_) => Mark::Flag,
         Row::Open(Page::Invite) | Row::Near(_) => Mark::Person,
-        Row::Open(Page::Leave | Page::Homes) | Row::Leave | Row::Exclude(_) => Mark::Door,
-        Row::Write(_) | Row::Homes(crate::homes::Wish::Shells) => Mark::Pen,
-        Row::Promote(_) | Row::Homes(crate::homes::Wish::Admins) => Mark::Star,
+        Row::Open(Page::Leave) | Row::Leave | Row::Exclude(_) => Mark::Door,
+        Row::Write(_) => Mark::Pen,
+        Row::Promote(_) => Mark::Star,
         Row::Answer(_, true) => Mark::Yes,
         Row::Answer(_, false) | Row::Back => Mark::No,
         _ => return None,
     })
 }
 
+/// What stands before the words of a line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sign {
+    Mark(Mark),
+    /// A player's level.
+    Level(u16),
+}
+
+/// What stands at the right end of a line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum End {
+    #[default]
+    Nothing,
+    /// It opens a page.
+    Opens,
+    /// The one that is so now.
+    Chosen,
+    Switch(bool),
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Line {
+    pub sign: Option<Sign>,
+    pub left: String,
+    pub right: String,
+    pub end: End,
+    pub quiet: bool,
+    /// Being typed: the end of the words is what must be seen.
+    pub typed: bool,
+}
+
+/// A panel on the left, as [`sheet`] draws it: the player's and the administrators'.
+#[derive(Clone, Debug)]
+pub(crate) struct Sheet {
+    pub name: String,
+    pub xp: u64,
+    /// Under the name, left and right; `None`: the level.
+    pub under: Option<(String, String)>,
+    /// `None` on the first page: the name is its title.
+    pub title: Option<String>,
+    pub lines: Vec<Line>,
+    pub focus: usize,
+    pub scroll: f32,
+    /// What the line chosen is about, or how the last thing went.
+    pub foot: String,
+    pub foot_ink: Rgba,
+    pub typing: bool,
+    pub key: u8,
+    pub opened_at: u64,
+}
+
 /// Who it is, before a globe that goes out of the picture, and how far to the next level; the panel
 /// goes `over` further than `r` on its right.
-fn head(p: &mut Painter, h: &Hub, r: Rect, over: f32) {
-    let (name, xp) = h.known.me.as_ref().map_or((String::new(), 0), |m| (m.name.clone(), m.xp));
-    let level = level_of(xp);
+fn head(p: &mut Painter, s: &Sheet, r: Rect, over: f32) {
+    let level = level_of(s.xp);
     p.gradient(r, [0x14284F, 0x1B2440, 0x20202C].map(|c| Rgba::hex(c).with_alpha(235)), 90.0, 0.0);
     p.push_clip(Rect::new(r.x, r.y, r.w + over, r.h));
     crate::rank::mesh(p, [r.right() - 66.0, r.y + 84.0], 88.0, BLUE.with_alpha(38));
     p.pop_clip();
     crate::rank::emblem(p, [r.x + LEFT + 27.0, r.y + 48.0], 21.0, level);
     let (x, right) = (r.x + LEFT + 76.0, r.right() - LEFT);
-    let name = fit(p, &name, right - x, look::NAME);
+    let name = fit(p, &s.name, right - x, look::NAME);
+    if let Some((left, end)) = &s.under {
+        p.text(&name, x, r.y + 45.0, look::NAME, PAPER, false);
+        p.text(left, x, r.y + 69.0, look::SMALL, BLUE, false);
+        p.text_right(end, right, r.y + 69.0, look::SMALL, SOFT, false);
+        return;
+    }
     p.text(&name, x, r.y + 37.0, look::NAME, PAPER, false);
     p.text(crate::rank::tier_of(level).name, x, r.y + 60.0, look::SMALL, BLUE, false);
-    p.text_right(&crate::rank::progress(xp), right, r.y + 60.0, look::SMALL, SOFT, false);
-    let part = if level == TOP { 1.0 } else { (xp - xp_for(level)) as f32 / (xp_for(level + 1) - xp_for(level)) as f32 };
+    p.text_right(&crate::rank::progress(s.xp), right, r.y + 60.0, look::SMALL, SOFT, false);
+    let part = if level == TOP { 1.0 } else { (s.xp - xp_for(level)) as f32 / (xp_for(level + 1) - xp_for(level)) as f32 };
     look::bar(p, Rect::new(x, r.y + 71.0, right - x, 10.0), part, part, crate::rank::MARKS);
 }
 
 pub(crate) fn paint(p: &mut Painter, h: &mut Hub, now: u64) {
-    p.set_opacity((now.saturating_sub(h.opened_at) as f32 / COMES_MS).clamp(0.35, 1.0));
-    let y = look::top(p);
+    let line = |row: Row| {
+        let (left, right) = h.text(row);
+        let level = |id| h.known.member(id).map(|m| Sign::Level(m.level));
+        Line {
+            sign: mark_of(row).map(Sign::Mark).or_else(|| if let Row::Member(id) = row { level(id) } else { None }),
+            left,
+            right,
+            end: match row {
+                _ if h.is_on(row) => End::Chosen,
+                Row::Open(_) => End::Opens,
+                _ => End::Nothing,
+            },
+            quiet: matches!(row, Row::Nothing(_) | Row::Soon(_)),
+            typed: matches!((row, &h.typing), (Row::Write(f), Some((t, _))) if f == *t),
+        }
+    };
     let rows = h.rows();
-    // The first page is the player's: their name is its title.
-    let title_h = if h.page == Page::Root { 8.0 } else { look::TITLE_H };
-    let room = look::above_map(p) - y - HEAD_H - title_h - ABOUT_H - HINTS_H;
-    let most = ((room / ROW_H) as usize).max(3);
-    let shown = rows.len().min(most);
-    let tall = HEAD_H + title_h + ROW_H * shown as f32 + ABOUT_H;
-    look::panel(p, Rect::new(0.0, y, PANEL_W, tall));
-    SEEN.call_once(|| tracing::info!("online: the panel is drawn, {:.0}x{:.0} units at {:.2}, {most} lines at most", p.full_w(), p.full_h(), p.s));
-    head(p, h, Rect::new(0.0, y, PANEL_W, HEAD_H), (tall - HEAD_H) * look::LEAN);
-
-    let mut top = y + HEAD_H + title_h;
-    if h.page != Page::Root {
-        let of = if shown < rows.len() { format!("{} / {}", h.focus + 1, rows.len()) } else { String::new() };
-        top = look::title(p, Rect::new(0.0, y + HEAD_H, PANEL_W, title_h), &h.title(), &of);
-    }
-
-    // The lines: the one chosen is always in view, with one more on each side of it.
-    let first = h.scroll as usize;
-    let first = first.min(h.focus.saturating_sub(1)).max((h.focus + 2).saturating_sub(shown)).min(rows.len() - shown);
-    h.scroll = first as f32;
-    let marked = rows.iter().any(|r| mark_of(*r).is_some() || matches!(r, Row::Member(_)));
-    for (i, &row) in rows.iter().enumerate().skip(first).take(shown) {
-        let r = Rect::new(0.0, top + ROW_H * (i - first) as f32, PANEL_W, ROW_H);
-        line(p, h, row, i == h.focus, marked, r);
-    }
-    look::position(p, PANEL_W, top, ROW_H * shown as f32, first, shown, rows.len());
-
-    // What it is about, or how the last thing went.
-    let y = top + ROW_H * shown as f32;
-    let (ink, text) = match h.note(now) {
+    let (foot_ink, foot) = match h.note(now) {
         Some(n) => (look::told(n.good), n.text.clone()),
         None if h.busy() => (SOFT, "Un instant…".into()),
         None => (SOFT, rows.get(h.focus).map_or(String::new(), |r| h.about(*r))),
     };
-    p.wrap(&text, LEFT, y + 28.0, PANEL_W - 2.0 * LEFT, look::TEXT, ink);
+    let (name, xp) = h.known.me.as_ref().map_or((String::new(), 0), |m| (m.name.clone(), m.xp));
+    let s = Sheet {
+        name,
+        xp,
+        under: None,
+        title: (h.page != Page::Root).then(|| h.title()),
+        lines: rows.iter().map(|r| line(*r)).collect(),
+        focus: h.focus,
+        scroll: h.scroll,
+        foot,
+        foot_ink,
+        typing: h.typing.is_some(),
+        key: h.key,
+        opened_at: h.opened_at,
+    };
+    h.scroll = sheet(p, &s, now);
+}
 
-    let close = larp_settings_core::controls::key_label_fr(h.key).into_owned();
-    let keys: &[(&str, &str)] = if h.typing.is_some() {
+/// Draws a panel; returns the first line shown, for the next frame's `scroll`.
+pub(crate) fn sheet(p: &mut Painter, s: &Sheet, now: u64) -> f32 {
+    p.set_opacity((now.saturating_sub(s.opened_at) as f32 / COMES_MS).clamp(0.35, 1.0));
+    let y = look::top(p);
+    let n = s.lines.len();
+    let title_h = if s.title.is_none() { 8.0 } else { look::TITLE_H };
+    let room = look::above_map(p) - y - HEAD_H - title_h - ABOUT_H - HINTS_H;
+    let most = ((room / ROW_H) as usize).max(3);
+    let shown = n.min(most);
+    let tall = HEAD_H + title_h + ROW_H * shown as f32 + ABOUT_H;
+    look::panel(p, Rect::new(0.0, y, PANEL_W, tall));
+    SEEN.call_once(|| tracing::info!("online: the panel is drawn, {:.0}x{:.0} units at {:.2}, {most} lines at most", p.full_w(), p.full_h(), p.s));
+    head(p, s, Rect::new(0.0, y, PANEL_W, HEAD_H), (tall - HEAD_H) * look::LEAN);
+
+    let mut top = y + HEAD_H + title_h;
+    if let Some(title) = &s.title {
+        let of = if shown < n { format!("{} / {n}", s.focus + 1) } else { String::new() };
+        top = look::title(p, Rect::new(0.0, y + HEAD_H, PANEL_W, title_h), title, &of);
+    }
+
+    // The lines: the one chosen is always in view, with one more on each side of it.
+    let first = s.scroll as usize;
+    let first = first.min(s.focus.saturating_sub(1)).max((s.focus + 2).saturating_sub(shown)).min(n - shown);
+    let marked = s.lines.iter().any(|l| l.sign.is_some());
+    for (i, one) in s.lines.iter().enumerate().skip(first).take(shown) {
+        let r = Rect::new(0.0, top + ROW_H * (i - first) as f32, PANEL_W, ROW_H);
+        line(p, one, i == s.focus, marked, r);
+    }
+    look::position(p, PANEL_W, top, ROW_H * shown as f32, first, shown, n);
+
+    let y = top + ROW_H * shown as f32;
+    p.wrap(&s.foot, LEFT, y + 28.0, PANEL_W - 2.0 * LEFT, look::TEXT, s.foot_ink);
+
+    let close = larp_settings_core::controls::key_label_fr(s.key).into_owned();
+    let keys: &[(&str, &str)] = if s.typing {
         &[("Entrée", "Valider"), ("Échap", "Annuler")]
-    } else if h.page == Page::Root {
+    } else if s.title.is_none() {
         &[("Entrée", "Choisir"), (&close, "Fermer")]
     } else {
         &[("Entrée", "Choisir"), ("Retour", "Revenir"), (&close, "Fermer")]
     };
     look::hints(p, LEFT, y + ABOUT_H + 24.0, keys);
     p.set_opacity(1.0);
+    first as f32
 }
 
-fn line(p: &mut Painter, h: &Hub, row: Row, chosen: bool, marked: bool, r: Rect) {
+fn line(p: &mut Painter, l: &Line, chosen: bool, marked: bool, r: Rect) {
     let ink = look::row(p, r, chosen);
-    let quiet = matches!(row, Row::Nothing(_) | Row::Soon(_));
-    let (ink, soft) = if chosen { (ink, ink) } else { (if quiet { SOFT } else { ink }, SOFT) };
+    let (ink, soft) = if chosen { (ink, ink) } else { (if l.quiet { SOFT } else { ink }, SOFT) };
     let cy = r.y + r.h * 0.5;
     let base = cy + look::ROW.size * 0.36;
-    let (left, right) = h.text(row);
-    if let Some(m) = mark_of(row) {
-        look::mark(p, m, [LEFT + 14.0, cy], ink);
-    } else if let Row::Member(id) = row
-        && let Some(m) = h.known.member(id)
-    {
-        crate::rank::small(p, [LEFT + 14.0, cy], m.level);
+    match l.sign {
+        Some(Sign::Mark(m)) => look::mark(p, m, [LEFT + 14.0, cy], ink),
+        Some(Sign::Level(level)) => crate::rank::small(p, [LEFT + 14.0, cy], level),
+        None => {}
     }
     let x = if marked { MARKED } else { LEFT };
     let mut end = r.right() - LEFT;
-    if h.is_on(row) {
-        p.check(end - 16.0, cy - 8.0, 16.0, if chosen { INK } else { BLUE });
-        end -= 28.0;
-    } else if matches!(row, Row::Open(_)) {
-        look::opens(p, end, cy, if chosen { INK } else { SOFT });
-        end -= 18.0;
+    match l.end {
+        End::Chosen => {
+            p.check(end - 16.0, cy - 8.0, 16.0, if chosen { INK } else { BLUE });
+            end -= 28.0;
+        }
+        End::Opens => {
+            look::opens(p, end, cy, if chosen { INK } else { SOFT });
+            end -= 18.0;
+        }
+        End::Switch(on) => end -= look::switch(p, end, cy, on, chosen) + 12.0,
+        End::Nothing => {}
     }
     let (words, value) = if chosen { (look::ROW_ON, look::VALUE_ON) } else { (look::ROW, look::VALUE) };
-    let right = fit(p, &right, 190.0, value);
+    let right = fit(p, &l.right, 190.0, value);
     let rw = p.measure(&right, value, false);
     p.text(&right, end - rw, base - 0.7, value, soft, false);
-    // While it is typed, the end of a name is what must be seen.
     let room = end - rw - 14.0 - x;
-    let mut left = left;
-    if matches!((row, &h.typing), (Row::Write(f), Some((t, _))) if f == *t) {
+    let mut left = l.left.clone();
+    if l.typed {
         while p.measure(&left, words, false) > room && left.chars().count() > 1 {
             left.remove(0);
         }

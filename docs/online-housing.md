@@ -58,6 +58,15 @@ other over a delayed line.
   not) and takes it back (`key.take`). Who has one goes in alone, stays without the owner and opens
   to who rings, but gives no doubles. Everyone with the keys who is inside shares one instance. A
   double taken back puts its bearer out. A game from before keys sees the home as a friend's.
+- **The lock** (`lock`, `Home.unlocked`): who has the keys leaves the door open to everyone, or locks
+  it, at the door, inside or on the card. Open, anyone goes in, into the instance of those who are
+  there. Locked again, whoever is inside without keys and without a host is back at the door. A
+  home is locked when the server starts.
+- **The doors of the world** (`door.lock`, table `home_doors`): on the grounds of a home (its `Site`'s
+  zone, or 2.5 m from its line), who has the keys, and in a base everyone of the group, locks and
+  opens the doors the game's own buildings have. A door goes by the game's own id, the same for
+  every player. Only those whose key was turned are written, 64 a home, for the owner of that
+  moment: with another, or with the zone drawn elsewhere, they are the game's own again.
 - **Guests** are in that instance as long as someone with the keys who is of their group is. When it
   ends (they go out, are cut, leave the group) the guests are back at the door, and a line of the
   chat says so.
@@ -65,11 +74,13 @@ other over a delayed line.
   are told (`Push::Rings`) and `answer`; let in, one is a guest, of the group or not, as long as
   anyone with the keys is there. Nobody inside: said at once. No answer in 30 s, or gone from the
   door: over (`Push::RangOff`). Refused, one rings again after 15 s.
+- **A base** (`HomeEdit.base`, table `bases`) is for a group to buy, from the phone: a player at its door
+  can only look around. See "What a group has" in `online.md`.
 - **Buying** is one change of the database: the price, then the owner, each with its condition in the
   change itself, so of two buyers one pays. By card from the bank account, with a line in its
   movements; in cash as a deposit at a cash machine: taken from what the server knows at once, and
   due from the game (`dues`). A cut in between loses nothing. As for deposits, the cash is what the
-  game last said it has. 3 homes a character; a character deleted, theirs are for sale again. An
+  game last said it has. 3 homes a character; a character deleted (once their storages are empty), theirs are for sale again. An
   administrator may still change a home that is owned, not delete it.
 - **Rights** are looked at in the core and again in the database at each request, so one taken with
   `unadmin` counts at once for homes (all but the drawing room, where nothing can be saved then). A name that is the login of one account and the character of
@@ -77,6 +88,41 @@ other over a delayed line.
 - **Speed**: 45 pieces a second at most, which asking for one after the other never reaches (the
   server answers 40 times a second). 96 KiB takes 66 pieces, some 5 s at 50 ms there and back.
   Everything else about homes: 12 at once, then one a second.
+
+## The storage
+
+One content per home, whatever the number of its storage points, so moving or removing a point loses
+nothing. In a group's base it is the group's chest. No limit for the player.
+
+- **The point** is a tool of the editor ("Point de stockage"): a place on the floor of any storey, 20
+  a home (`Plan.stashes`, `Storey.stashes`). The list is left out of a plan that has none, and a
+  game from before shows a plan that has some, without them.
+- **In the home** (`larp-online/src/homes/stash.rs`): a circle at each of the nearest points, and "Ouvrir
+  le stockage" inside it alone, for who may. The "Coffre à outils" and the "Casier" of the furniture
+  open the same, from beside them.
+- **The screen** (`home/src/modes/Stash.vue`): on the player, and stored. What moves is moved whole by a
+  double click or by pulling it across, or by the number chosen below. One exchange at a time: the page
+  keeps the next ones waiting.
+- **Routes** (`talk.rs`): `stash` (60 lines a page, until `more` is false), `stash.put`, `stash.take`.
+  Everyone who looked in is told of each change (`Push::Stash`): how things are now, never by how much.
+- **Rights**: the owner and who has a double of the keys; in a base, the group's `chest` and `take`. Not
+  a visitor, nor someone let in.
+- **The exchange** is that of the group's chest (`larp-online/src/chest.rs`): what the character owns is
+  known to the server first, the server changes both lists in one transaction, then the body
+  follows, and nothing is told in between. After a cut the server's list is taken, and what the body
+  has more goes. What the game does not let go is not counted as owned.
+- **Weapons** go with their rounds. One the character has already gives its rounds alone. Rounds on
+  their own go to the weapon that takes them.
+- **Nothing goes with a home**: one is not deleted while something is in it (the tables hold it), nor a
+  character while a home of theirs has something.
+- **Tables** `home_weapons`, `home_items`, `crew_items`, added; `crew_chest` is as it was. Against a game
+  that lies: 20 000 weapons and as many kinds of things in one storage, a billion of a kind, 3 exchanges
+  a second.
+- **Names** (`seventh-proto/src/names.rs`): 119 weapons and 1 636 items, made by
+  `tools/online/names.py`. Anything else is "Objet inconnu".
+
+`tick::tests::stash::a_storage_over_a_server` plays an owner and someone with a double over a real
+server.
 
 ## Drawing an interior
 
@@ -141,14 +187,36 @@ in red with why, and is not kept: a plan of the editor's always passes `Plan::ch
   names by `tools/home_catalogue.py`, which also guesses their size until the game says it
   (`Editor::unknown`, `learn`). None was looked at in the game: some may be missing or badly named.
 
+### The ready-made flat
+
+"Appartement meublé" in the list of interiors (`shell.new` with `ready`) draws on a flat that is
+there at once: living room, kitchen, bedroom, bathroom and office, furnished and lit
+(`seventh-house/src/ready.rs`). It is kept or changed like any other.
+
+- Its pieces are placed by the walls and by each other, for only the game knows how large a model is:
+  the flat is laid out again as sizes come (`Editor::lay`), until all are known, for 20 s at most, or
+  until something is changed. It cannot be saved before.
+- What does not fit with its true size is left out; doors and passages stay free.
+- The game's objects have no toilet, no washbasin and no kitchen units: drawers stand for these.
+- It uses only the 32 finishes 0.9.8.2 had.
+
 ## In the game
 
-- **Administrators** have a line "Logements" at the end of the F5 panel: their interiors, and who
-  is an administrator. `/interieurs` and `/admins` in the chat do the same.
+- **Administrators** have "Logements" in their panel (F6, see `docs/online.md`): their interiors, the
+  bases, and who is an administrator. `/interieurs` and `/admins` in the chat do the same. The maps of
+  the activities have a line of their own there.
 - **A door** has a circle on the ground and an icon on the map (free homes, one's own, a friend's).
   The key that uses things opens the home's card there; without the page (missing, or it stopped)
   an owner still goes in, and who has no keys rings. The owner's card gives doubles and takes them
   back.
+- **Its lock**: the second key of the prompt (X, right on the pad), in front of the door or at the way
+  out.
+- **The doors of the world** (`homes/locks.rs`, `house/shapes/doors.rs`): each game looks at the loaded
+  doors every 0.7 s near a home that has some, and sets those the server names, in the scripts' own
+  layer of flags, so that what the game has under it comes back as it was. Locked is two flags: the
+  lock, and no movement, for with the first alone one walks through. A door cannot be picked or
+  broken open then. The two leaves of a door (hinges within 3 m) turn together. Where a building
+  has no real door, only a wall painted as one, there is nothing to lock. Not seen in the game yet.
 - **Who rings** is shown above the prompt inside: O opens, N does not (`Desk::at_bell`).
 - **Going in** (`Homes::inside`): the walls are built while the player still stands outside, then the
   player is put at the arrival, held still until the title knows the floor, and let go. Whatever
@@ -174,6 +242,104 @@ in red with why, and is not kept: a plan of the editor's always passes `Plan::ch
   bare picture in the temporary folder and `jpeg.rs` makes it fit `talk::MOST_PHOTO`.
 - **One `Scene`** for the whole program (`Homes::scene`), lent to `/maison`.
 - `tick::tests::a_home_over_a_server` plays all of it over a real server.
+
+## The outside of a base or a home
+
+A home may have a `Site` (`seventh_house::talk`): a zone of 3 to 40 corners, a garage point, the
+place its vehicles come out at and up to 8 parking places (`spots`), all within 300 m of the door.
+Each part is optional, for a group's base and for a player's home alike.
+
+- **Where** (F6, Logements, "Bases, garages et parkings"): all the bases and homes, each with whether
+  it has a garage and how many parking places. "Garage et parking" in a home's form leads there too.
+
+- **Drawing it** (`homes/site.rs`, `seventh_house::edit::yard`): an administrator looks at the world
+  from above (6 to 250 m). Their body is unseen, held still and follows under the camera, so that the
+  streets there are loaded; at the end it goes back where it stood. Saving sends the door, the site
+  and the sale together (`home.put`); a `site` left out leaves the one there was. A home that is
+  there already may be saved from any step.
+- **The parking places** (step `spots`): numbered, on a roof too (as the places of a map), each new one
+  turned as the last. Two whose vehicles (2.2 by 5 m) would meet, or one on the way out, are drawn in
+  red and not saved (`Yard::refused`); the server only checks how many and how far.
+- **Putting a vehicle away** (`homes/garage.rs`, route `garage.in`): the driver, with nobody else
+  aboard, within 10 m of the point, in no wreck. A vehicle no one registered becomes the garage's;
+  one that is registered is taken only by who has the keys of its garage. The game deletes it once
+  the server has written it.
+- **Whose they are**: the character's, or the group's for a base. Each garage has its own vehicles;
+  one taken out of a garage can be put in another of the same owner. None is lost when a home is
+  sold: it goes to another garage or place of the owner, else it stays listed in the dealer's app.
+- **Which one**: a garage with one vehicle gives it at once, one with several asks.
+- **Taking one out** (`garage.out`, then `garage.is` once the server knows the new entity): refused
+  while something stands in the rectangle. A vehicle out that is destroyed, lost or left behind by a
+  disconnection is in the garage again as it was put away. Its damage and doors are not kept.
+- **Parking places** (`Site::spots`, 8 at most, for a home or a base). At the wheel on a free one, E
+  leaves the vehicle there; beside it on foot, who has the keys takes it. The server keeps what
+  stands on each place and tells every game (`stands`, `Push::Stands`); each game makes its own copy
+  (`homes/stands.rs`), so it stays when its owner leaves. It is locked, held still and unharmed;
+  should the lock not hold, getting in is stopped, and who sits in it is put out. An empty vehicle of
+  the street on the place is removed, a player's is waited for.
+- **The dealer** (`online/server/src/dealer.rs`, routes `car.*`): the catalogue is
+  `seventh-house/src/vehicles.txt`. A purchase goes to a garage with room, chosen when there are
+  several, never without one.
+- Tables `home_sites`, `garage` and `car_places`. The names of the vehicles are in `seventh-house/src/vehicles.txt`.
+
+## The maps of the activities
+
+"Activités" in the administrators' panel (F6) lists the maps of the heist (`seventh_house::heist::Arena`)
+and opens the tool of the bases to draw one: the same camera, the same body unseen under it, the same
+way back to where the administrator stood.
+
+- **What is placed**: the zone, where the defenders start, where the attackers start (a place and a
+  heading each), 1 to 8 places of the money, 1 to 6 ways out; then the page asks for the name, the money
+  and the minutes. `Arena::check` says what is missing, in the page and again before it is sent.
+- **One tool for both** (`edit/yard.rs`): what a step places is a `Kind`, with how many there may be,
+  whether it turns and how it is drawn. The bases' are in `yard.rs`, the maps' in `edit/arena.rs`. Where
+  there may be several, a press on the ground adds one, a press on one takes it, and Delete removes the
+  one chosen, else the last.
+- **On a roof**: the corners of a zone, and all a base has, go on the ground under a roof. The places of a
+  map go where they are seen: on a roof or a terrace looked at from above, at the foot of a wall that is
+  clicked. For a place under a roof the camera has to be brought down under it.
+- **Client** (`homes/arena.rs`, with `homes/site.rs` for all the two share): routes `arenas`, `arena.put` and
+  `arena.drop`, in the homes' lane, each answered with all the maps. Once one is kept the list is shown again.
+- **Not seen in the game yet.**
+
+## Furniture one uses
+
+`seventh-house/src/act.rs` says, by an object's model alone, where one sits, lies or stands at it and
+which of the game's scenarios are played there: a plan holds nothing more than before. A place is
+given from the object's own point, as it looks when it is not turned (its front to the south), with
+the heights and depths of the size the game gives, or of the catalogue's guess. 268 objects have at
+least one. To make another usable: a line in `SORTS`.
+
+In the game (`homes/act.rs`) the key of doors does what the prompt says ("S'asseoir", "Dormir"..),
+then "Se lever"; X changes of position when there are several. The way out and a chest come first. A
+place is offered on one's own storey, to who looks at it, with no wall between, and not when another
+player is at it.
+
+- **Why the body is held.** The game does not know where our seats are. The body is frozen, without
+  collision, where the furniture says, and put back there if the animation moves it.
+- **Onto the seat.** Once it sits or lies, it is moved until its hips are 10 cm over the seat (12 over
+  a mattress), by where the game says the bone is, and turned by quarters if its legs go another way.
+  What was found is kept for that animation until the game is left.
+- **When one does not start.** At a place first, then where the body is, then for a seat one clip that
+  is known to look right; then the body is given back and the player is told.
+- **How it ends.** Getting up plays the way out and goes back to where one stood. A death, a trip, a
+  fall, a lost interior give the body back at once (`Acts::stop`).
+- **What it does.** Sleep gives 2 % of the health back every 6 seconds. A shower wets, and takes blood
+  and earth off after 3 seconds. The game has no animation of a shower: the closest one, putting on
+  sun lotion, is played.
+- **Not done**: toilets, sinks, bathtubs and mirrors on a wall have no place, the catalogue having
+  none one could use.
+- **Seen by others.** The bones are sent as always. Who is at a place says they do not move, and their
+  copy is held where they are for as long as they do (`RemotePeds::resting`): one who walks stays on
+  its own floor, which is not where a seat is.
+
+The first use of each animation writes one line, `online: act: ..`: the object, the animation and the
+way it was started, what was asked, where the body, its hips, head and feet are 2 seconds later, and
+how often it had to be put back. The heights to correct are `SEAT_UP_M` and `BED_UP_M`, and the
+place itself is `own` in `seventh-house/src/act.rs`.
+
+In the editor a small figure marks such an object on the shelf, one line says what is done at it, and
+the feet of who would use it are drawn before it while it is in hand or chosen: they need that room.
 
 ## Photos of the furniture
 
@@ -213,6 +379,31 @@ of the catalogue, once (`homes/studio.rs`; `studio/set.rs` the place, the light 
   server. Deleting the folder downloads them again.
 - **Not seen in the game yet**: the light of `MADE` 2. That of 1 was, and burnt what was light.
 
+## Photos of the vehicles
+
+What the dealer sells is photographed by the game too, two photos each, three quarters of the front
+and of the back (`studio/cars.rs` the run, `studio/room.rs` the room, the camera, the lamps and the
+developing). An administrator starts it from F6, "Photos des véhicules", a line that is there only
+while a photo is missing here and on the server.
+
+- **Where.** `talk::EDIT` puts them alone as for the editor, which does not open; the room is 60 m
+  under, shown by `Scene` through `View::hall`. Escape, a lost connection or any failure ends it: the
+  vehicle is taken away (`Cars::sweep` goes on until it is gone) and the player goes back to where
+  they stood. Started again it goes on where it was.
+- **The room** is one white surface turned around the vehicle: a flat floor, a curve of 5 m up into
+  the wall, a ceiling, and a back that keeps the sun out. It is one size; the camera stands nearer or
+  farther. The vehicle is made 1.8 s before it is shown, comes down on its wheels, is frozen, and put
+  back at its computed height when it fell or leans. For its back only the camera and lamps move.
+- **Developing.** The picture is divided by the light of the room, measured around the vehicle and
+  carried on behind it: the backdrop comes out near white and even whatever the exposure. A soft
+  shadow is drawn under the vehicle when the game shows none. 480 by 300, the vehicle on 86 % of the
+  width or height. Black, empty and burnt pictures are treated as the furniture's.
+- **Shared** like the furniture's (the same `album.rs` and `share.rs`, `Kind::Cars`), with keys of
+  `vehicles::photo_key` and `vehicles::PHOTOS` as `made`; every player may read these. The phone asks
+  `ui.photos` and gets `car.photo` for each, from `vehicle-pictures-<PHOTOS>` or from the server, and
+  `car.none` with the vehicles the game's own list does not have.
+- **Not seen in the game yet.** Lamps: `room::RINGS` and `KEYS`; a better way is a higher `PHOTOS`.
+
 ## The homes' page
 
 `home/` is a page over the whole window, clear where the game shows. Built with
@@ -221,7 +412,7 @@ of the catalogue, once (`homes/studio.rs`; `studio/set.rs` the place, the light 
 in its browser's folder.
 
 - **Messages**: `seventh-house/src/page.rs` in Rust and `home/src/messages.ts` in TypeScript, the
-  same on both sides, `editor`, `shells`, `home_edit`, `card` and `admins` being what it can show.
+  same on both sides; `Mode` is what it can show.
 - **Showing it**: `larp_phone::Setup { place: Place::Full, .. }`, with a `profile` folder of its own.
   The page says which parts of the window are its own (`ui.areas`); `Phone::wants` says whose the
   pointer is, a drag staying whose it began, and `Phone::typing` whether a field has the keyboard.
@@ -305,5 +496,5 @@ with a line that counts its pictures and says how long the slowest took.
 
 - Pascal Editor (MIT, Pascal Group Inc.): how walls, openings and items hang together.
 - threejs-sims-house-builder (MIT, Bassem Chagra): build mode, wall arrows, the catalogue bar.
-- FasterMP (GPL-3.0): own shapes, placed objects, lights. Kerosene (MIT, ACDevkit): the names of
-  the game's objects.
+- FasterMP (GPL-3.0): own shapes, placed objects, lights, the table of the world's doors. Kerosene (MIT, ACDevkit): the names of
+  the game's objects and vehicles.

@@ -39,12 +39,34 @@ const MAX_PROMPT_CONTROLS: i32 = 6;
 
 /// The puzzles' right stick controls: lock picking, turning, fishing, and the axes the
 /// title's scripts read. They want a stick held at an angle or turned round.
-const PUZZLE_CONTROLS: [u32; 8] = [
+const PUZZLE_CONTROLS: [u32; 10] = [
     0xbd20_44f6, 0x1aaa_e62a, // INPUT_LOCKPICK_RIGHT_LR, _UD
+    0x8ca2_e22a, 0xbba2_a415, // INPUT_LOCKPICK_SINGLE_STICK_LR, _UD: a vehicle's lock
     0x39ce_21f8, 0x4b91_c57f, // INPUT_MINIGAME_ROTATE_RIGHT_STICK_X, _Y
     0x4fd4_e558, 0x95f2_f193, // INPUT_MINIGAME_FISHING_RIGHT_AXIS_X, _Y
     0xa6b7_69e9, 0x27a5_ebc0, // INPUT_SCRIPT_RIGHT_AXIS_X, _Y
 ];
+/// Those of them only a minigame listens to: live, they ask for the stick with no prompt on
+/// screen, or with one drawn inside a help text, which is not followed.
+const LISTENED: usize = 6;
+/// How often what is listened to is looked at.
+const LISTEN_EVERY_US: u64 = 100_000;
+
+// The sources and the mappings under them, and a control's enabled bit: read by the vodka
+// project's `native_actions.rs` (GPL-3.0-or-later) in this same build.
+const SOURCE_GROUPS: usize = 0x0ab7_7e80;
+const GROUP_STRIDE: u64 = 0x790;
+const SOURCES_PER_GROUP: u64 = 16;
+const SOURCE_FIRST: u64 = 0x10;
+const SOURCE_STRIDE: u64 = 0x78;
+/// A source's two lists of mappings: their counts and their addresses.
+const SOURCE_LISTS: [(u64, u64); 2] = [(0x0c, 0x10), (0x1c, 0x20)];
+const MAX_MAPPINGS: u32 = 256;
+const MAPPING_CONTROL: u64 = 0x18;
+const MAPPING_ACTIVE: u64 = 0x41;
+const CONTROL_FLAGS: u64 = 0x158;
+const CONTROL_ENABLED: u8 = 0x02;
+
 /// INPUTGROUP_SCRIPT_RSTICK_ALL, INPUTGROUP_MINIGAME_FISHING_RSTICK_ALL.
 const PUZZLE_GROUPS: [u32; 2] = [0x4979_189a, 0x7e9e_8e55];
 /// INPUTGROUP_LOOK.
@@ -81,10 +103,13 @@ pub(super) fn prompted_buttons() -> u32 {
     CONTEXT_PROMPTS.load(Ordering::Relaxed) | LIST_PROMPTS.load(Ordering::Relaxed)
 }
 
-/// What the title's on-screen prompts ask of the right stick now, or asked a moment ago.
+/// What the title's on-screen prompts ask of the right stick now, or asked a moment ago; a
+/// minigame that listens to it asks for it too.
 pub(super) fn right_stick_asked() -> Option<StickAsk> {
+    let now = super::now();
+    listen(now);
     stick_asked_at(
-        super::now(),
+        now,
         STICK_MOVE_US.load(Ordering::Relaxed),
         STICK_PLACE_US.load(Ordering::Relaxed),
     )
@@ -98,6 +123,26 @@ fn stick_asked_at(now: u64, moved: u64, placed: u64) -> Option<StickAsk> {
         Some(StickAsk::Move)
     } else {
         None
+    }
+}
+
+/// Looks every [`LISTEN_EVERY_US`] whether a minigame listens to the right stick.
+fn listen(now: u64) {
+    static LOOKED_US: AtomicU64 = AtomicU64::new(0);
+    let base = BASE.load(Ordering::Acquire);
+    let last = LOOKED_US.load(Ordering::Relaxed);
+    if base == 0 || last != 0 && now.saturating_sub(last) < LISTEN_EVERY_US {
+        return;
+    }
+    LOOKED_US.store(now.max(1), Ordering::Relaxed);
+    let (count, groups) = unsafe {
+        (
+            ((base + SOURCE_GROUPS) as *const u32).read_unaligned() & 0x0fff_ffff,
+            ((base + SOURCE_GROUPS + 8) as *const u64).read_unaligned(),
+        )
+    };
+    if let Some(name) = unsafe { Controls::of_title(base) }.listened(count, groups) {
+        stick_prompt_shown(StickAsk::Place, (0, name));
     }
 }
 
@@ -127,6 +172,18 @@ fn source_button(source: u32) -> u32 {
         0x300f => MENU,
         _ => 0,
     }
+}
+
+/// A copy of this process's own memory at `at`; `None` where there is none any more.
+fn copy<const N: usize>(at: u64) -> Option<[u8; N]> {
+    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    if at < 0x1_0000 || at >> 47 != 0 {
+        return None;
+    }
+    let (mut to, mut done) = ([0u8; N], 0usize);
+    let ok = unsafe { ReadProcessMemory(GetCurrentProcess(), at as *const _, to.as_mut_ptr().cast(), N, &mut done) };
+    (ok != 0 && done == N).then_some(to)
 }
 
 #[derive(Clone, Copy)]
@@ -213,6 +270,43 @@ impl Controls {
                 .max()
                 .map(|(ask, name)| (ask, (group, name)))
         }
+    }
+
+    /// The minigame's control that is live on the right stick, by its name's hash: one of its
+    /// mappings is active and no script has disabled it. Read as copies: the title may change
+    /// its lists meanwhile.
+    fn listened(&self, count: u32, groups: u64) -> Option<u32> {
+        if count == 0 || count >= 4096 {
+            return None;
+        }
+        let live = |mapping: u64| {
+            let m = copy::<{ MAPPING_ACTIVE as usize + 1 }>(mapping)?;
+            let control = u16::from_le_bytes([m[MAPPING_CONTROL as usize], m[MAPPING_CONTROL as usize + 1]]);
+            if m[MAPPING_ACTIVE as usize] != 1 || u32::from(control) >= self.count {
+                return None;
+            }
+            let entry = self.table + u64::from(control) * CONTROL_STRIDE;
+            let name = u32::from_le_bytes(copy(entry + CONTROL_NAME)?);
+            let [flags] = copy(entry + CONTROL_FLAGS)?;
+            (flags & CONTROL_ENABLED != 0 && PUZZLE_CONTROLS[..LISTENED].contains(&name)).then_some(name)
+        };
+        for group in (0..u64::from(count)).map(|g| groups + g * GROUP_STRIDE) {
+            let block = copy::<{ GROUP_STRIDE as usize }>(group)?;
+            let u32_at = |at: u64| u32::from_le_bytes(std::array::from_fn(|i| block[at as usize + i]));
+            let u64_at = |at: u64| u64::from_le_bytes(std::array::from_fn(|i| block[at as usize + i]));
+            // A slot in use has the top bit of its byte clear.
+            let used = (0..SOURCES_PER_GROUP).filter(|i| block[*i as usize] < 0x80);
+            for source in used.map(|i| SOURCE_FIRST + i * SOURCE_STRIDE).filter(|s| RIGHT_STICK_SOURCES.contains(&u32_at(*s))) {
+                for (n, list) in SOURCE_LISTS.map(|(n, list)| (u32_at(source + n), u64_at(source + list))) {
+                    let n = if n > MAX_MAPPINGS { 0 } else { u64::from(n) };
+                    let found = (0..n).filter_map(|m| copy(list + m * 8)).map(u64::from_le_bytes).find_map(live);
+                    if found.is_some() {
+                        return found;
+                    }
+                }
+            }
+        }
+        None
     }
 
     unsafe fn prompt_buttons(&self, prompt: u64) -> u32 {
@@ -403,6 +497,50 @@ mod tests {
         assert_eq!(asks(1, PUZZLE_GROUPS[0], &[(3, g)]), None);
         assert_eq!(asks(2, 0, &[(3, g - 1), (0, g), (7, g)]), None);
         assert!(unsafe { title.controls().prompt_stick(0) }.is_none());
+    }
+
+    #[test]
+    fn a_live_lock_pick_asks_for_the_right_stick_without_a_prompt() {
+        let title = Title::new(&[&[], &[], &[]]).named(1, 0xa987_235f).named(2, PUZZLE_CONTROLS[2]).named(3, PUZZLE_CONTROLS[6]);
+        let mut table = title.table.clone();
+        let flags = |control: u64| ((control * CONTROL_STRIDE + CONTROL_FLAGS) / 8) as usize;
+        for control in 1..=3 {
+            table[flags(control)] |= u64::from(CONTROL_ENABLED);
+        }
+        let mapping = |control: u16| {
+            let mut m = [0u8; 0x48];
+            m[MAPPING_CONTROL as usize..][..2].copy_from_slice(&control.to_le_bytes());
+            m[MAPPING_ACTIVE as usize] = 1;
+            m
+        };
+        let mut mappings = [mapping(1), mapping(2), mapping(3)];
+        let list: Vec<u64> = mappings.iter().map(|m| m.as_ptr() as u64).collect();
+        // One group with one source in use, the second: the right stick across.
+        let source = |code: u32| {
+            let mut block = vec![0u8; GROUP_STRIDE as usize];
+            block[..16].fill(0xff);
+            block[1] = 0;
+            let at = (SOURCE_FIRST + SOURCE_STRIDE) as usize;
+            block[at..at + 4].copy_from_slice(&code.to_le_bytes());
+            block[at + 0x1c..at + 0x20].copy_from_slice(&3u32.to_le_bytes());
+            block[at + 0x20..at + 0x28].copy_from_slice(&(list.as_ptr() as u64).to_le_bytes());
+            block
+        };
+        let heard = |table: &[u64], block: &[u8]| {
+            let controls = Controls { table: table.as_ptr() as u64, count: 4, generation: GENERATION };
+            controls.listened(1, block.as_ptr() as u64)
+        };
+        let across = source(RIGHT_STICK_SOURCES[0]);
+        assert_eq!(heard(&table, &across), Some(PUZZLE_CONTROLS[2]));
+        assert_eq!(heard(&table, &source(0x3010)), None, "the left stick");
+        // Disabled by a script; then its mapping no longer active. The scripts' own axes, live
+        // all the time, never count.
+        let mut off = table.clone();
+        off[flags(2)] = 0;
+        assert_eq!(heard(&off, &across), None);
+        mappings[1][MAPPING_ACTIVE as usize] = 0;
+        std::hint::black_box(&mut mappings);
+        assert_eq!(heard(&table, &across), None);
     }
 
     #[test]

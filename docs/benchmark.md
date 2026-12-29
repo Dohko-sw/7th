@@ -17,7 +17,7 @@ frame's time goes, so it has to say more than an FPS.
   with verified 1.0.2.1 native handlers by RVA (camera, clock, weather,
   focus, freeze), phases WaitWorld, Settle, Fly, Done, a Catmull-Rom path
   with monotone eased angles, a cadence clock, takeover and orientation
-  watches, and a route text format (`route`, `start`, `settle`, `fov`,
+  watches, and a route text format (`route`, `start`, `settle`, `lead`, `fov`,
   `fixed_dt`, `zone`, `clock`, `weather`, `point`). Its only output is
   `eprintln!` lines and the `qa_remote` page. It never restores the clock or
   the weather and never returns the player to the game cleanly beyond
@@ -44,22 +44,21 @@ frame's time goes, so it has to say more than an FPS.
   French display name given by `builtin()` (the route format's `zone <name>`
   is a single ASCII token, so the zone names stay upstream's and
   `route::zone_label` maps them to French: `highway_cars_noon` reads
-  `Autoroute sous la pluie`, unknown names read with spaces). The first
-  built-in route, `leonida-7th` (`Leonida 7th`), is the upstream stability
-  route's 9 zones at 15 s each with 4 s settle and `start 2.0`, its verified
-  coordinates unchanged and the point times rescaled, plus a 10th zone:
-  2 s + 10 x (4 s + 15 s) = 192 s in all. In order: `highway_cars_noon`,
-  `downtown_day_to_night`, `coast_beach_water_sand`, `port_harbor_boats`,
-  `urban_night_flicker`, `nightclub_nine1nine_vault`, then upstream's
-  `balcony_ferns_foliage` (`Balcon, fougères et arbres`, noon rain),
-  `downtown_rt_mirrors` (`Miroirs du centre-ville, orage`, 21:30
-  thunderstorm), `overlook_sun_shadow` (`Belvédère, soleil et ombres`, clear
-  5:00 dawn), and `highway_speed` (`Autoroute à pleine vitesse`): zone 1's
-  highway path flown 2 m over its points at road level and twice the speed,
-  out in 7,5 s and back over the same points to 15 s, camera pitch -2, yaw
-  retracing the outbound values, clear noon sky (`sunny`: this build's
-  weather list, `larp_weather::brain::hash`, has no `extrasunny`). It
-  stresses streaming the way driving does.
+  `Autoroute sous la pluie`, unknown names read with spaces). The
+  built-in route, `leonida-7th-v2` (`Leonida 7th`, 2026-12-29), is 7 scenes of
+  10 measured seconds: 2 s + 5 s + 6 x 3 s of settle + 7 x 12 s of flight =
+  109 s, and up to 2 s more per scene while textures still come in. In order:
+  `highway_cars_noon` (28 m/s), `downtown_glass_noon`
+  (14 m/s), `coast_beach_water_sand` (9 m/s) and `balcony_ferns_foliage` under
+  noon rain, `port_harbor_boats` at a clear 5:00 (12 m/s),
+  `nightclub_nine1nine_vault` at 22:30 in the rain (9 m/s) and
+  `downtown_rt_mirrors` in the 21:30 thunderstorm. The paths are those of the
+  first route (10 scenes, 192 s), which made stutter of its own: 54 and
+  108 m/s, time and weather changed in mid-scene, measured from the first
+  frame after a jump. `lead 2.0` is new in the route format: the first seconds
+  of every zone are flown, not measured, while the camera picks up speed (a
+  zone's seconds include them). Runs of the two routes do not compare: their
+  `route_hash` differs.
   `LARP_BENCH_ROUTE=<file>` keeps working as before (QA mode: no recording,
   no screens).
 
@@ -391,7 +390,7 @@ New sidebar tab `Benchmark` (`ph::CHART_LINE`) in `launcher/apps/seventh`:
   and rows with the new columns, scene and run aggregates with the report
   lines, an old `run.json` without the new fields loading, the send
   markers in a temporary folder, the 10-zone route (names, 15 s each,
-  192 s, labels, the speed run's points), the phase advice.
+  109 s, labels, speeds of play and nothing changed in mid-scene), the phase advice.
 - `larp-gpu` `overlay::bench`: the phases of a synthetic `FlightFrame` at
   10 MHz, the one-present lag and the id match, the snapshot's phases and
   sample, summaries with their folder and markers, a sample without a

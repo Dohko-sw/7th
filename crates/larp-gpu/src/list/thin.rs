@@ -108,6 +108,45 @@ pub(super) fn deferring() -> bool {
     DEFERRING.load(Relaxed)
 }
 
+/// Time the title's submitting threads spent in [`submitted`] with a list not
+/// yet translated, us, and the longest of those, since [`take_waits`].
+static WAITED_US: AtomicU64 = AtomicU64::new(0);
+static WAITED_MOST_US: AtomicU64 = AtomicU64::new(0);
+
+/// Chunks the title's threads translated because ours were behind ([`spills`]).
+static SPILLED: AtomicU64 = AtomicU64::new(0);
+
+/// Takes how many chunks [`spills`] left to the title's threads.
+pub(crate) fn take_spilled() -> u64 {
+    SPILLED.swap(0, Relaxed)
+}
+
+/// `LARP_DEFER_SPILL=n`: how many lists may wait for a thread of ours before
+/// the title's thread that hands over the next one translates it itself (0,
+/// the default: any number). A frame's submission waits until its last list is
+/// translated; with ours behind and the title's render workers idle once they
+/// have recorded, the work is shared instead of queued.
+fn spill() -> usize {
+    static SPILL: OnceLock<usize> = OnceLock::new();
+    *SPILL.get_or_init(|| {
+        let n = std::env::var("LARP_DEFER_SPILL").ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+        tracing::info!(lists = n, "deferred lists: waiting lists before the title's threads help (LARP_DEFER_SPILL, 0: never)");
+        n
+    })
+}
+
+/// Whether a list handed over with `waiting` lists ahead of it and `idle`
+/// threads of ours asleep is translated where it was recorded.
+fn spills(limit: usize, waiting: usize, idle: usize) -> bool {
+    limit != 0 && idle == 0 && waiting >= limit
+}
+
+/// Takes how long submissions waited for translations: in all and at most, ms.
+pub(crate) fn take_waits() -> (f64, f64) {
+    let ms = |us: &AtomicU64| us.swap(0, Relaxed) as f64 / 1000.0;
+    (ms(&WAITED_US), ms(&WAITED_MOST_US))
+}
+
 /// Per-frame hook for `LARP_DEFER_LISTS=auto`.
 pub(crate) fn frame(now: std::time::Instant) {
     if !AUTO.get().copied().unwrap_or(false) {
@@ -583,6 +622,12 @@ impl Front {
         }
         let wake = {
             let mut ready = held(&READY);
+            if !rewriting() && spills(spill(), ready.queue.len(), ready.idle) {
+                drop(ready);
+                SPILLED.fetch_add(1, Relaxed);
+                recording.clone().run_guarded();
+                return;
+            }
             if recording.required.load(Acquire) {
                 ready.queue.push_front(recording.clone());
             } else {
@@ -2050,6 +2095,11 @@ pub(crate) fn submitted(lists: &[This], graphics: bool) -> Vec<This> {
         }
     }
     drop(priority);
+    if incomplete != 0 {
+        let us = thin_t0.elapsed().as_micros() as u64;
+        WAITED_US.fetch_add(us, Relaxed);
+        WAITED_MOST_US.fetch_max(us, Relaxed);
+    }
 
     let last_done = if threshold != 0 && thin_t0.elapsed().as_micros() >= u128::from(threshold) {
         trace::last_done(&slots, thin_t0)
@@ -3156,6 +3206,14 @@ const MINE: [(usize, *const ()); 56] = [
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicU32;
+
+    #[test]
+    fn the_titles_threads_help_only_when_asked_and_ours_are_all_behind() {
+        assert!(!spills(0, 500, 0), "off by default");
+        assert!(!spills(4, 3, 0), "few enough wait");
+        assert!(!spills(4, 9, 1), "one of ours is asleep: it takes the list");
+        assert!(spills(4, 4, 0));
+    }
 
     #[test]
     fn thin_front_gate_handles_off_and_front_creation() {

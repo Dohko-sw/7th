@@ -10,6 +10,7 @@
 //! - `start <sec>`                              optional post-fade delay before zone 0 (default 0)
 //! - `settle <sec>`                             default settle time at top level, or per-zone override
 //! - `hold <sec>`                               alias for per-zone `settle`
+//! - `lead <sec>`                               first seconds of every zone, flown but not measured (default 0)
 //! - `fov <deg>`                                camera vertical FOV in degrees (default 50)
 //! - `fixed_dt <sec>`                           optional deterministic step: frame n -> t = n * fixed_dt
 //! - `zone <name> [<duration_sec>]`             starts a zone (duration defaults to last point's t_sec)
@@ -92,7 +93,9 @@ const REASSERT_EVERY_SEC: f32 = 0.25;
 const MAX_CAM_RECREATES: u32 = 3;
 const MAX_SETTLE_TICK_SEC: f32 = 0.1;
 const STREAM_QUIET_SEC: f32 = 0.5;
-const STREAM_QUIET_MAX_WAIT: Duration = Duration::from_secs(10);
+/// How much longer than its settle a zone waits for textures to stop coming. In a city they never
+/// do: at 10 s every zone of the built-in route waited it out.
+const STREAM_QUIET_MAX_WAIT: Duration = Duration::from_secs(2);
 
 /// JOAAT hash for `"DEFAULT_SCRIPTED_CAMERA"`.
 pub(crate) const SCRIPTED_CAMERA: u64 = 0x0192_86A9;
@@ -624,6 +627,8 @@ struct State {
     cadence: CadenceClock,
     fly_t: f32,
     zone_missed: u32,
+    /// The zone's lead is flown: its frames count.
+    measured: bool,
     all_missed: u32,
     rot_watch: OrientationWatch,
     rot_logged_at: Option<f32>,
@@ -745,6 +750,7 @@ impl State {
             cadence: CadenceClock::default(),
             fly_t: 0.0,
             zone_missed: 0,
+            measured: false,
             all_missed: 0,
             rot_watch: OrientationWatch::default(),
             rot_logged_at: None,
@@ -950,9 +956,9 @@ fn publish_progress(s: &State) {
     let (phase, zone, seconds_in, settling) = match s.phase {
         Phase::WaitWorld { .. } => (FlightPhase::Waiting, 0, 0.0, false),
         Phase::Settle { zone, settled_sec, settle_sec, .. } => {
-            (FlightPhase::Settling, zone, settled_sec - settle_sec, true)
+            (FlightPhase::Settling, zone, settled_sec - settle_sec - s.route.lead, true)
         }
-        Phase::Fly { zone, .. } => (FlightPhase::Flying, zone, s.fly_t, false),
+        Phase::Fly { zone, .. } => (FlightPhase::Flying, zone, s.fly_t - s.route.lead, !s.measured),
         Phase::Done => (FlightPhase::Done, p.zone, p.seconds_in, false),
     };
     p.phase = phase;
@@ -960,7 +966,7 @@ fn publish_progress(s: &State) {
     p.zones = s.route.zones.len();
     if let Some(z) = s.route.zones.get(zone) {
         p.zone_name = larp_bench::ui::Text::from_str(&z.name);
-        p.seconds_total = z.seconds;
+        p.seconds_total = z.seconds - s.route.lead;
     }
     p.seconds_in = seconds_in;
     p.settling = settling;
@@ -1541,15 +1547,27 @@ unsafe fn finish_route(base: usize, s: &mut State, last_zone: u32, adherence: u3
     runtime_over();
 }
 
-/// Settle is over: the zone's flight begins (and the recorder is told).
+/// Settle is over: the zone's flight begins. Its measured part does after the route's lead.
 fn begin_flight(s: &mut State, zone: usize, now: Instant) {
-    s.frames.clear();
-    s.adherence = ZoneAdherence::default();
     s.cadence = CadenceClock::default();
     s.fly_t = 0.0;
+    s.measured = false;
+    s.phase = Phase::Fly { zone, started: now, frame_idx: 0 };
+    if s.route.lead > 0.0 {
+        s.frames.clear();
+        publish_progress(s);
+    } else {
+        begin_measure(s, zone);
+    }
+}
+
+/// The lead is flown: what counts begins here (and the recorder is told).
+fn begin_measure(s: &mut State, zone: usize) {
+    s.measured = true;
+    s.frames.clear();
+    s.adherence = ZoneAdherence::default();
     s.zone_missed = 0;
     s.carried = 0;
-    s.phase = Phase::Fly { zone, started: now, frame_idx: 0 };
     publish_progress(s);
     let name = s.route.zones[zone].name.clone();
     with_hooks(|h| (h.zone_begins)(zone, &name));
@@ -1775,8 +1793,12 @@ unsafe fn step_phase(base: usize, s: &mut State, now: Instant, tick: Tick) {
                     None => s.cadence.advance(s.frame_gap, real_dt, wall_t),
                 };
                 let step_dt = t - std::mem::replace(&mut s.fly_t, t);
-                s.zone_missed = s.zone_missed.saturating_add(s.frame_gap.saturating_sub(1));
-                s.frames.push(real_dt * 1000.0);
+                if !s.measured && t >= s.route.lead {
+                    begin_measure(s, zone);
+                } else {
+                    s.zone_missed = s.zone_missed.saturating_add(s.frame_gap.saturating_sub(1));
+                    s.frames.push(real_dt * 1000.0);
+                }
                 unsafe { apply_conditions(base, s, zone, t) };
                 let (pos, pitch, yaw) = sample_path(&s.route.zones[zone].points, t);
                 s.velocity = unsafe { place_camera(base, s, pos, pitch, yaw, step_dt) };
@@ -2434,6 +2456,39 @@ mod tests {
         }
         assert_eq!(fired(), ["begins 0 z0", "failed camera failed to take over: test"]);
         assert!(!active());
+        unbind_title();
+    }
+
+    #[test]
+    fn a_lead_is_flown_before_the_recorder_is_told() {
+        let _globals = ROUTE_GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+        unbind_title();
+        let _ = fired();
+        bound_title();
+        let route = Route { lead: 0.5, ..two_zone_route() };
+        let measured_s = route.zones[0].seconds - 0.5;
+        start_runtime(route, TEST_HOOKS).expect("run starts");
+        {
+            let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+            let s = guard.as_mut().unwrap();
+            s.frames.push(900.0);
+            begin_flight(s, 0, Instant::now());
+            assert!(fired().is_empty(), "the jump to the zone is not measured");
+            let p = progress().unwrap();
+            assert_eq!((p.phase, p.settling, p.measuring()), (FlightPhase::Flying, true, false));
+            assert_eq!((p.seconds_in, p.seconds_total), (-0.5, measured_s));
+            s.fly_t = 0.5;
+            s.zone_missed = 4;
+            s.frames.push(300.0);
+            begin_measure(s, 0);
+            assert_eq!(fired(), ["begins 0 z0"]);
+            assert_eq!((s.zone_missed, s.frames.len()), (0, 0), "what the lead cost stays out");
+            let p = progress().unwrap();
+            assert_eq!((p.seconds_in, p.measuring()), (0.0, true));
+            // The next zone starts unmeasured again.
+            begin_flight(s, 1, Instant::now());
+            assert!(!progress().unwrap().measuring());
+        }
         unbind_title();
     }
 

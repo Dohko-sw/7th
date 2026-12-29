@@ -158,6 +158,19 @@ impl Overlay {
         self.ring(&points, Tint::Held, 2.0);
     }
 
+    /// The soles of someone who stands there and looks that way.
+    pub fn feet(&mut self, at: [f64; 3], way: P, tint: Tint) {
+        // Ahead and aside of the middle, for the left one.
+        const SOLE: [P; 8] = [[-13.0, 6.0], [-15.0, 10.0], [-11.0, 14.0], [8.0, 16.0], [14.0, 12.0], [14.0, 7.0], [8.0, 5.0], [-9.0, 5.0]];
+        let side = geo::left(way);
+        for foot in [1.0, -1.0] {
+            let q = |c: P| geo::add([at[0], at[1]], geo::add(geo::mul(way, c[0]), geo::mul(side, c[1] * foot)));
+            let points = SOLE.map(|c| [q(c)[0], q(c)[1], at[2]]);
+            self.fill(points, tint, 0.9);
+            self.ring(&points, Tint::Held, 1.5);
+        }
+    }
+
     pub fn circle(&mut self, at: [f64; 3], radius: f64, tint: Tint, wide: f32) {
         let points: Vec<_> = (0..32)
             .map(|i| {

@@ -9,6 +9,8 @@ use larp_ui::primitives::Rect;
 use larp_ui::theme::{Rgba, TypeToken, vd};
 use larp_ui::views::Painter;
 
+use crate::pad::{named, shown, way};
+
 /// The game's panels, and the words on its highlight.
 pub(crate) const INK: Rgba = Rgba::hex(0x20202C);
 /// Its words, and the highlight.
@@ -206,8 +208,13 @@ pub(crate) fn hints(p: &mut Painter, x: f32, cy: f32, keys: &[(&str, &str)]) {
     let mut x = x;
     for (key, what) in keys {
         x += caps(p, what, x, cy + 4.7, HINT, PAPER, true) + 7.0;
-        x += key_of(p, key, x, cy) + 20.0;
+        x += key_of(p, named(key, shown()), x, cy) + 20.0;
     }
+}
+
+/// How wide [`hints`] are.
+pub(crate) fn hints_width(p: &mut Painter, keys: &[(&str, &str)]) -> f32 {
+    keys.iter().map(|(key, what)| caps_width(p, what, HINT) + 7.0 + (p.measure(named(key, shown()), HINT, false) + 14.0).max(24.0) + 20.0).sum::<f32>() - 20.0
 }
 
 /// A key as the game draws its buttons: white in a dark ring. Returns how wide it is.
@@ -218,6 +225,37 @@ pub(crate) fn key_of(p: &mut Painter, key: &str, x: f32, cy: f32) -> f32 {
     p.rect(Rect::new(x + 2.0, cy - 10.0, w - 4.0, 20.0), PAPER, 3.5);
     p.text(key, x + (w - tw) * 0.5, cy + 4.7, HINT, INK, false);
     w
+}
+
+/// How wide [`press`] draws a way of the D-pad.
+const CROSS_W: f32 = 30.0;
+
+/// The key, or the way of the D-pad ([`crate::pad`]), that does what is written beside it.
+/// Returns how wide it is.
+pub(crate) fn press(p: &mut Painter, key: u8, x: f32, cy: f32) -> f32 {
+    let Some([right, down]) = way(key) else {
+        return key_of(p, &larp_settings_core::controls::key_label_fr(key), x, cy);
+    };
+    let (cx, r) = (x + CROSS_W * 0.5, CROSS_W * 0.5);
+    p.rect(Rect::new(cx - r, cy - r, 2.0 * r, 2.0 * r), INK, r);
+    // Four arms around the middle: the one to press in white, the others faint.
+    let (long, wide) = (8.0, 7.0);
+    for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+        let (w, h) = if dx != 0.0 { (long, wide) } else { (wide, long) };
+        let off = (wide + long) * 0.5;
+        let ink = if (dx, dy) == (right, down) { PAPER } else { PAPER.with_alpha(80) };
+        p.rect(Rect::new(cx + dx * off - w * 0.5, cy + dy * off - h * 0.5, w, h), ink, 1.5);
+    }
+    p.rect(Rect::new(cx - wide * 0.5, cy - wide * 0.5, wide, wide), PAPER.with_alpha(80), 0.0);
+    CROSS_W
+}
+
+/// How wide [`press`] will be.
+pub(crate) fn press_width(p: &mut Painter, key: u8) -> f32 {
+    if way(key).is_some() {
+        return CROSS_W;
+    }
+    (p.measure(&larp_settings_core::controls::key_label_fr(key), HINT, false) + 14.0).max(24.0)
 }
 
 /// The game's own box for what it tells: dark, a bar of `mark` on its left; it goes out on the right.
@@ -271,6 +309,19 @@ pub(crate) enum Mark {
     Yes,
     No,
     Star,
+    Up,
+    Pin,
+    Shield,
+    Eye,
+    Cross,
+    Car,
+    Horn,
+    House,
+    Lock,
+    Hold,
+    Tool,
+    Turn,
+    Here,
 }
 
 /// `mark` in a square of 24 around `c`.
@@ -353,7 +404,84 @@ pub(crate) fn mark(p: &mut Painter, mark: Mark, c: [f32; 2], color: Rgba) {
             path(p, 2.6, &points);
             disc(p, 0.0, 0.3, 5.0);
         }
+        Mark::Up => {
+            path(p, 2.8, &[[-7.4, 0.4], [0.0, -7.6], [7.4, 0.4]]);
+            path(p, 2.8, &[[-7.4, 8.4], [0.0, 0.4], [7.4, 8.4]]);
+        }
+        Mark::Pin => {
+            p.border(Rect::new(c[0] - 7.0, c[1] - 11.0, 14.0, 14.0), color, 3.6, 7.0, None);
+            path(p, 3.4, &[[-5.2, 1.0], [0.0, 10.6], [5.2, 1.0]]);
+        }
+        Mark::Shield => {
+            path(p, 2.7, &[[0.0, -10.6], [8.6, -7.2], [8.2, 1.0], [5.2, 6.4], [0.0, 10.6], [-5.2, 6.4], [-8.2, 1.0], [-8.6, -7.2], [0.0, -10.6]]);
+            path(p, 2.6, &[[-3.6, -0.4], [-0.8, 2.6], [4.0, -3.2]]);
+        }
+        Mark::Eye => {
+            path(p, 2.5, &[[-11.0, 0.0], [-6.4, -4.8], [0.0, -6.6], [6.4, -4.8], [11.0, 0.0], [6.4, 4.8], [0.0, 6.6], [-6.4, 4.8], [-11.0, 0.0]]);
+            disc(p, 0.0, 0.0, 3.2);
+            path(p, 2.6, &[[-8.0, 9.4], [8.0, -9.4]]);
+        }
+        Mark::Cross => {
+            path(p, 6.0, &[[-9.0, 0.0], [9.0, 0.0]]);
+            path(p, 6.0, &[[0.0, -9.0], [0.0, 9.0]]);
+        }
+        Mark::Car => {
+            path(p, 2.6, &[[-7.4, -1.6], [-4.8, -7.4], [4.8, -7.4], [7.4, -1.6]]);
+            p.rect(Rect::new(c[0] - 11.0, c[1] - 1.8, 22.0, 7.6), color, 2.6);
+            p.rect(Rect::new(c[0] - 9.0, c[1] + 4.0, 4.4, 5.6), color, 1.4);
+            p.rect(Rect::new(c[0] + 4.6, c[1] + 4.0, 4.4, 5.6), color, 1.4);
+        }
+        Mark::Horn => {
+            p.rect(Rect::new(c[0] - 11.0, c[1] - 3.8, 6.4, 7.6), color, 1.6);
+            path(p, 2.6, &[[-4.6, -3.2], [5.6, -8.4], [5.6, 8.4], [-4.6, 3.2]]);
+            path(p, 2.6, &[[-7.4, 3.6], [-5.6, 9.6]]);
+            path(p, 2.4, &[[9.6, -3.4], [10.6, 0.0], [9.6, 3.4]]);
+        }
+        Mark::House => {
+            path(p, 2.8, &[[-10.6, 0.2], [0.0, -9.4], [10.6, 0.2]]);
+            path(p, 2.6, &[[-7.2, -1.4], [-7.2, 9.4], [7.2, 9.4], [7.2, -1.4]]);
+            p.rect(Rect::new(c[0] - 2.4, c[1] + 2.4, 4.8, 7.2), color, 0.0);
+        }
+        Mark::Lock => {
+            p.rect(Rect::new(c[0] - 8.0, c[1] - 1.4, 16.0, 11.4), color, 2.4);
+            path(p, 2.6, &[[-4.8, -1.0], [-4.8, -6.0], [-2.6, -9.2], [2.6, -9.2], [4.8, -6.0], [4.8, -1.0]]);
+        }
+        Mark::Hold => {
+            path(p, 5.0, &[[-4.6, -8.6], [-4.6, 8.6]]);
+            path(p, 5.0, &[[4.6, -8.6], [4.6, 8.6]]);
+        }
+        Mark::Tool => {
+            path(p, 4.4, &[[-7.6, 7.8], [2.4, -2.2]]);
+            path(p, 3.2, &[[1.0, -9.4], [0.6, -3.6], [3.6, -0.6], [9.4, -1.0]]);
+        }
+        Mark::Turn => {
+            let arc: Vec<_> = (0..=12).map(|i| (-60.0 + 280.0 * i as f32 / 12.0_f32).to_radians().sin_cos()).map(|(s, c)| [8.0 * c, 8.0 * s]).collect();
+            path(p, 2.8, &arc);
+            path(p, 2.8, &[[-1.0, -6.4], [4.4, -6.8], [4.6, -12.0]]);
+        }
+        Mark::Here => {
+            path(p, 2.8, &[[0.0, -10.4], [0.0, 3.6]]);
+            path(p, 2.8, &[[-5.4, -1.6], [0.0, 3.8], [5.4, -1.6]]);
+            path(p, 2.8, &[[-8.6, 9.4], [8.6, 9.4]]);
+        }
     }
+}
+
+/// On or off, sliding. Returns how wide it is; `chosen`: on the highlight.
+pub(crate) fn switch(p: &mut Painter, right: f32, cy: f32, on: bool, chosen: bool) -> f32 {
+    const W: f32 = 40.0;
+    const H: f32 = 22.0;
+    let r = Rect::new(right - W, cy - H * 0.5, W, H);
+    let ink = if chosen { INK } else { SOFT };
+    if on {
+        p.rect(r, if chosen { Rgba::hex(0x1F6FE0) } else { BLUE }, H * 0.5);
+    } else {
+        p.border(r, ink, 2.2, H * 0.5, None);
+    }
+    let x = if on { r.right() - H + 4.0 } else { r.x + 4.0 };
+    let knob = if on && !chosen { INK } else if on { PAPER } else { ink };
+    p.rect(Rect::new(x, r.y + 4.0, H - 8.0, H - 8.0), knob, H * 0.5 - 4.0);
+    W
 }
 
 /// The arrow of a line that opens a page.

@@ -41,6 +41,7 @@ bridge?.addEventListener('message', (e) => {
 })
 
 const WORDS: Record<string, string> = {
+  'unknown route': 'Le serveur ne connaît pas encore cette application.',
   'no answer': 'Le serveur ne répond pas. Réessaie.',
   'not in the world': "Tu n'es pas connecté au serveur.",
   'too fast': 'Doucement ! Attends quelques secondes.',
@@ -53,6 +54,12 @@ const WORDS: Record<string, string> = {
   text: 'Le texte est trop long.',
   amount: 'Entre un montant valable.',
   'not enough money': "Tu n'as pas assez d'argent.",
+  'account full': 'Ce compte ne peut pas recevoir autant.',
+  'pocket name': 'Le nom doit faire entre 1 et 24 caractères.',
+  'pocket gone': "Cette cagnotte n'existe plus.",
+  'pocket: not enough': "Il n'y a pas assez dans cette cagnotte.",
+  'too many pockets': 'Tu as déjà 8 cagnottes. Ferme-en une d’abord.',
+  'fund: not enough': "Tu n'as pas autant dans ce placement.",
   'they have too much': 'Cette personne ne peut pas recevoir autant.',
   'group: none': "Tu n'es pas dans un groupe.",
   'group: chief only': 'Seul le chef peut le faire.',
@@ -64,9 +71,28 @@ const WORDS: Record<string, string> = {
   'group: too many invitations': "Ce joueur a trop d'invitations en attente.",
   'group: invitation gone': "Cette invitation n'existe plus.",
   'group: not a member': "Ce joueur n'est plus dans le groupe.",
+  'group: no right': 'Ton rôle ne le permet pas. Demande à ton chef.',
+  'group: rank': 'Tu ne peux agir que sur un rang plus bas que le tien.',
+  'group: gone': "Ce groupe n'existe plus.",
+  'group: your own': "C'est ton propre groupe.",
+  'group: has a base': 'Ton groupe a déjà une base. Vends-la d’abord.',
+  'group: base gone': "Cette base n'est plus à vendre.",
+  'group: reputation': 'Ton groupe n’a pas encore la réputation demandée pour cette base.',
+  'group: no base': "Ton groupe n'a pas de base.",
+  'group: account full': 'Ce compte ne peut pas recevoir autant.',
+  'group: not enough money': "Le compte du groupe n'a pas assez d'argent.",
+  'group: not in the base': 'Le coffre ne s’ouvre que dans la base.',
+  'group: not on you': "Tu n'as plus cette arme.",
+  'group: chest full': 'Le coffre ne peut rien prendre de plus.',
+  'group: chest not empty': 'Vide d’abord le coffre de la base : ce qu’il contient serait perdu.',
+  'group: taken': "Quelqu'un l'a déjà prise.",
+  'group: hands full': 'Tu as déjà trop d’armes.',
+  'group: has it already': 'Tu as déjà cette arme.',
 }
 
 function words(why: string): string {
   if (why.startsWith('name: ')) return WORDS.name
+  // Already a sentence for the player.
+  if (/^(act|car): /.test(why)) return why.charAt(5).toUpperCase() + why.slice(6)
   return WORDS[why] ?? "Le serveur n'a pas pu le faire. Réessaie."
 }
