@@ -859,7 +859,7 @@ pub(crate) fn clean_launch_owns(var: &str) -> bool {
     CLEAN_LAUNCH_ENV.iter().any(|(owned, _)| owned.eq_ignore_ascii_case(var))
 }
 
-fn mods_disabled() -> bool {
+pub(crate) fn mods_disabled() -> bool {
     CLEAN_LAUNCH.get().is_some_and(|&clean| clean) || no_mods_asked()
 }
 

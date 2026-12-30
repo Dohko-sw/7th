@@ -1015,6 +1015,29 @@ fn direct_bink_slots(info: &larp_pe::ImageInfo) -> Result<usize> {
     direct_rehosted_slots(info, "Bink", "Bink2Scarlett.dll", IAT_START, &IMPORTS)
 }
 
+/// A mod that wraps one of the title's calls (a radio wraps the sound decoder's results) puts its own
+/// function in the slot before the engine is up, and calls ours from it. What is no code is a broken start.
+fn is_code(address: usize) -> bool {
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE,
+        PAGE_EXECUTE_WRITECOPY, VirtualQuery,
+    };
+    let mut m = MEMORY_BASIC_INFORMATION::default();
+    let n = size_of_val(&m);
+    // SAFETY: the query reads nothing at the address.
+    (unsafe { VirtualQuery(address as _, &mut m, n) }) == n
+        && m.State == MEM_COMMIT
+        && matches!(m.Protect, PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)
+}
+
+#[cfg(test)]
+#[test]
+fn a_mods_function_may_stand_in_a_slot_and_nothing_else_may() {
+    static WORDS: [u64; 4] = [1, 2, 3, 4];
+    assert!(is_code(is_code as *const () as usize));
+    assert!(!is_code(0) && !is_code(8) && !is_code(WORDS.as_ptr() as usize));
+}
+
 fn register_direct_slots(
     image: &larp_loader::LoadedImage,
     session: &larp_hle::hal_bridge::HalSession,
@@ -1031,7 +1054,11 @@ fn register_direct_slots(
             // SAFETY: the OS mapped and populated the verified IAT.
             let found = unsafe { image.read_pointer(entry.iat_slot_rva) }
                 .map_err(|error| anyhow::anyhow!("cannot read HAL IAT slot: {error:?}"))?;
-            anyhow::ensure!(found == expected, "incorrect HAL IAT target for {}", entry.symbol);
+            if found != expected {
+                anyhow::ensure!(!crate::mods::mods_disabled() && is_code(found),
+                    "incorrect HAL IAT target for {}", entry.symbol);
+                tracing::warn!(entry = %entry.symbol, "a mod answers this call before the engine does");
+            }
             count += 1;
         }
     }

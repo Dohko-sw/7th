@@ -423,7 +423,7 @@ covers them.
 - **Where it starts.** Both entry points call
   `larp_gpu::vitals::init("7th", seventh_version())` before the title loads:
   the hosted `run.rs` and the native `native/run.rs`. The version label is
-  `0.9.9.3-7th+<commit>`, so VItals' "compare with another runtime" tells
+  `0.9.9.4-7th+<commit>`, so VItals' "compare with another runtime" tells
   builds apart. Log line at startup: `vitals: frame facts published ...`.
 - **Install side.** VItals is a ViceHook `.asi`; it goes in `mods\` with VISE
   active (VISE carries the ViceHook compatibility). The launcher library got a
@@ -718,3 +718,12 @@ What the batch changes, as a 7th-only feature set on top of 0.9.0.
 - The figure of 43.0 against 38.7 fps in `docs/rd-v1.md` is one run each on one PC, before the
   online mode was added to it, with a shader heap of 2048 MiB in the NVIDIA profile. It is not
   the published files'.
+
+## The native engine starts with a mod in the sound's way (0.9.9.4, 2026-12-30)
+
+- The first start of 0.9.9.3 outside our trials stopped: `incorrect HAL IAT target for
+  XApuDequeueResult`. A radio mod wraps the sound decoder's results, and the engine refused every
+  call of the title that did not lead to its own library. The launcher went back to `7th.exe`.
+- Now another function may stand there when mods are on (`native/run.rs`, `is_code`); the log says
+  `a mod answers this call before the engine does`. With mods off it is still refused.
+- The launcher tries the native engine again by itself, since the library is another.

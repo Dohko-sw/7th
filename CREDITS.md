@@ -2,7 +2,7 @@
 
 ## 7th: what this build is
 
-7th (0.9.9.3) is a fork of **Larp More Better 0.9.0 "Moonshot"** (upstream commit
+7th (0.9.9.4) is a fork of **Larp More Better 0.9.0 "Moonshot"** (upstream commit
 `033aa7c`, GPL-3.0-or-later), itself the chain of releases below. Every
 upstream credit stands; this section says only what 7th changed on top and
 what was gained, with the measurement behind each figure when there is one.
