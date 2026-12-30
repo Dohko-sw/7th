@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Below the picture: the tools always at hand, and what one builds and furnishes with.
 import {
-  BrickWall, Camera, ChevronDown, ChevronUp, DoorOpen, Hammer, History, LayoutDashboard, Lightbulb, MapPin, MousePointer2, Package, PaintBucket, PaintRoller, PanelTop, PersonStanding, Pipette, Scissors,
+  BrickWall, Camera, ChevronDown, ChevronUp, DoorOpen, Grid2x2, Hammer, History, LayoutDashboard, Lightbulb, MapPin, MousePointer2, Package, PaintBucket, PaintRoller, PanelTop, PersonStanding, Pipette, RotateCcw, Scissors,
   Search, Sofa, Square, Star, X,
 } from 'lucide-vue-next'
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
@@ -12,7 +12,7 @@ import Choice from '@/parts/Choice.vue'
 import Slide from '@/parts/Slide.vue'
 import Switch from '@/parts/Switch.vue'
 import { act, byKey, favour, favourites, furnish, metres, open, picture, pictures, recent, search, set, stock, studio, take } from '@/store'
-import { CUTS, FLIGHT, LIGHTS, brush, coat, cutting, hex, pot, potted, rgb, stairs, type Tab } from './brush'
+import { CUTS, FLIGHT, LIGHTS, brush, coat, cutting, hex, lay, pot, potted, rgb, stairs, surface, way, zone, type Tab } from './brush'
 import FlightDrawing from './Flight.vue'
 import Opening from './Opening.vue'
 import Preview from './Preview.vue'
@@ -33,6 +33,7 @@ const TOOLS = [
   { kind: 'stair', label: 'Escalier', key: '', icon: Steps },
   { kind: 'hollow', label: 'Mezzanine', key: '', icon: Mezzanine },
   { kind: 'paint', label: 'Pot de peinture', key: 'P', icon: PaintBucket },
+  { kind: 'zone', label: 'Zone de sol', key: '', icon: Grid2x2 },
   { kind: 'remove', label: 'Démolir', key: 'K', icon: Hammer },
   { kind: 'pick', label: 'Pipette', key: 'E', icon: Pipette },
   { kind: 'entry', label: 'Arrivée', key: '', icon: MapPin },
@@ -43,13 +44,17 @@ function hold(kind: (typeof TOOLS)[number]['kind']): void {
     ;[brush.tab, shut.value] = ['finishes', false]
     return pot(brush.of)
   }
+  if (kind === 'zone') {
+    ;[brush.tab, shut.value] = ['finishes', false]
+    return lay()
+  }
   if (kind === 'hollow') return hollow()
   take(kind === 'stair' ? { kind, ...stairs } : kind === 'room' ? { kind, is: 'other' } : { kind })
 }
 /** The hole in hand becomes this. */
 function hollow(cut = cutting.cut): void {
   cutting.cut = cut
-  take({ kind: 'hollow', void: true, cut })
+  take({ kind: 'hollow', layer: 'void', cut })
 }
 /** The stairs in hand become these. */
 function climb(to: { flight?: Flight; wide?: number }): void {
@@ -69,8 +74,9 @@ function show(tab: Tab): void {
   brush.chosen = false
   shut.value = false
   // The pot comes with its shelf, and is put down with it.
-  if (tab === 'finishes') pot(brush.of)
-  else if (props.view.tool.kind === 'paint') take({ kind: 'select' })
+  if (tab !== 'finishes') {
+    if (props.view.tool.kind === 'paint' || zoned.value) take({ kind: 'select' })
+  } else if (!zoned.value) pot(brush.of)
   if (tab === 'ceiling') act({ do: 'under', on: true })
   else if (props.view.under && tab !== 'finishes') act({ do: 'under', on: false })
 }
@@ -82,12 +88,13 @@ watch(
     const t: Tool = props.view.tool
     if (t.kind === 'paint') {
       const kept = brush.tab === 'ceiling' && t.on === 'ceiling'
-      potted(t.on, t.finish)
+      potted(t.on, t.finish, t.turn ?? 0)
       if (kept) brush.tab = 'ceiling'
     }
+    else if (t.kind === 'hollow' && t.layer === 'zone') [zone.cut, way.floor, brush.of, brush.chosen] = [t.cut, t.turn ?? 0, 'floor', false]
     else if (t.kind === 'hollow') {
       cutting.cut = t.cut
-      if (!t.void) brush.tab = 'ceiling'
+      if (t.layer === 'ceiling') brush.tab = 'ceiling'
     }
     else if (t.kind === 'room' && t.is !== 'other') brush.tab = 'rooms'
     else if (t.kind === 'opening') {
@@ -102,7 +109,11 @@ watch(
 )
 watch(
   () => props.view.chosen?.kind,
-  () => (brush.chosen = false),
+  // A zone just drawn is what the finishes shown are for.
+  () => {
+    const c = props.view.chosen
+    brush.chosen = brush.tab === 'finishes' && brush.of === 'floor' && c?.kind === 'hollow' && c.layer === 'zone'
+  },
 )
 
 /** The kind of openings shown, and which of their finishes is chosen beside them. */
@@ -175,7 +186,7 @@ const finishes = computed(() => {
 })
 const painted = computed(() => {
   const { tool, chosen: c } = props.view
-  if (!brush.chosen) return tool.kind === 'paint' ? tool.finish : null
+  if (!brush.chosen) return tool.kind === 'paint' || tool.kind === 'hollow' ? tool.finish : null
   if (c?.kind === 'wall' || c?.kind === 'stair') return c.finish
   if (c?.kind === 'hollow') return c.finish
   if (c?.kind === 'opening') return brush.of === 'leaf' ? c.leaf : c.frame
@@ -183,13 +194,13 @@ const painted = computed(() => {
   return brush.of === 'floor' ? c.floor : brush.of === 'ceiling' ? c.ceiling : c.walls
 })
 function paint(finish: number): void {
-  if (!brush.chosen) return pot(brush.of, finish)
+  if (!brush.chosen) return zoned.value ? lay({ finish }) : pot(brush.of, finish)
   set({ what: brush.of === 'walls' ? 'wall' : brush.of, finish })
 }
 const HOW: Record<Face, string> = {
   wall: 'Clique sur un mur : il change seul.',
   walls: 'Clique dans une pièce : tous ses murs changent.',
-  floor: 'Clique dans une pièce : son sol change.',
+  floor: 'Clique dans une pièce ou une zone : son sol change.',
   ceiling: 'Clique dans une pièce : son plafond change. Une découpe a le sien.',
   leaf: 'Clique sur une porte : elle change.',
   frame: 'Clique sur une porte ou une fenêtre : son cadre change.',
@@ -211,7 +222,21 @@ watch(
   { immediate: true },
 )
 const shown = computed(() => large.value ?? things.value[0] ?? null)
-const mezzanine = computed(() => props.view.tool.kind === 'hollow' && props.view.tool.void)
+const mezzanine = computed(() => props.view.tool.kind === 'hollow' && props.view.tool.layer === 'void')
+const zoned = computed(() => props.view.tool.kind === 'hollow' && props.view.tool.layer === 'zone')
+/** How much the picture of the finish shown is turned; a door has no other way. */
+const goes = computed((): number | null => {
+  const c = props.view.chosen
+  if (brush.of === 'leaf' || brush.of === 'frame') return null
+  if (!brush.chosen) return way[surface(brush.of)]
+  if (c?.kind === 'wall' || c?.kind === 'hollow') return c.way
+  return c?.kind === 'room' ? c.ways[brush.of === 'floor' ? 0 : brush.of === 'ceiling' ? 1 : 2] : null
+})
+/** An eighth of a turn, of what is chosen or of what is in hand. */
+function spin(): void {
+  if (brush.chosen) return set({ what: 'way', on: brush.of, to: (goes.value ?? 0) + 45 })
+  act({ do: 'turn', by: 45 })
+}
 const missing = computed(() => studio.value.of - studio.value.done)
 </script>
 
@@ -250,7 +275,7 @@ const missing = computed(() => studio.value.of - studio.value.done)
     <div class="board" data-own>
       <i class="rule" />
       <div class="tools">
-        <button v-for="t in TOOLS" :key="t.kind" :class="{ on: t.kind === 'hollow' ? mezzanine : view.tool.kind === t.kind }" @click="hold(t.kind)">
+        <button v-for="t in TOOLS" :key="t.kind" :class="{ on: t.kind === 'hollow' ? mezzanine : t.kind === 'zone' ? zoned : view.tool.kind === t.kind }" @click="hold(t.kind)">
           <component :is="t.icon" size="1.5rem" /><span>{{ t.label }}</span><kbd v-if="t.key">{{ t.key }}</kbd>
         </button>
       </div>
@@ -315,18 +340,23 @@ const missing = computed(() => studio.value.of - studio.value.done)
       <div v-else-if="brush.tab === 'finishes'" class="goods">
         <div class="lead">
           <template v-if="!brush.chosen">
-            <Choice :ways="FACES" :now="brush.of === 'walls' ? 'wall' : brush.of" @set="(of) => pot(of)" />
+            <Choice v-if="!zoned" :ways="FACES" :now="brush.of === 'walls' ? 'wall' : brush.of" @set="(of) => pot(of)" />
             <Switch v-if="brush.of === 'wall' || brush.of === 'walls'" label="Toute la pièce" :on="brush.of === 'walls'" @set="(on) => pot(on ? 'walls' : 'wall')" />
+            <Switch v-if="brush.of === 'floor'" label="Une zone seulement" :on="zoned" @set="(on) => (on ? lay() : pot('floor'))" />
+            <div v-if="zoned" class="cuts" role="radiogroup">
+              <CutDrawing v-for="c in CUTS" :key="c.is" :cut="c.is" :label="c.label" small :on="zone.cut === c.is" @click="lay({ cut: c.is })" />
+            </div>
           </template>
           <h2 v-else-if="view.chosen?.kind === 'opening'">{{ brush.of === 'leaf' ? 'La porte choisie' : 'Le cadre choisi' }}</h2>
           <h2 v-else-if="view.chosen?.kind === 'stair'">L'escalier choisi</h2>
-          <h2 v-else-if="view.chosen?.kind === 'hollow'">{{ view.chosen.void ? 'Le garde-corps' : 'Cette découpe' }}</h2>
+          <h2 v-else-if="view.chosen?.kind === 'hollow'">{{ view.chosen.layer === 'void' ? 'Le garde-corps' : view.chosen.layer === 'zone' ? 'Cette zone' : 'Cette découpe' }}</h2>
           <h2 v-else>{{ brush.of === 'floor' ? 'Le sol' : brush.of === 'ceiling' ? 'Le plafond' : brush.of === 'walls' ? 'Les murs' : 'Le côté' }} de ce qui est choisi</h2>
-          <p class="soft">{{ brush.chosen ? 'Il change dès que tu choisis.' : HOW[brush.of] }}</p>
+          <button v-if="goes !== null" class="button way" title="R" @click="spin"><RotateCcw size="1.125rem" />Tourner le motif</button>
+          <p class="soft">{{ brush.chosen ? 'Il change dès que tu choisis.' : zoned ? "Trace la zone au sol, d'un coin à l'autre." : HOW[brush.of] }}</p>
         </div>
         <ul class="grid finishes">
           <li v-for="f in finishes" :key="f.id">
-            <button class="finish" :class="{ on: painted === f.id }" :title="f.name" @click="paint(f.id)"><img :src="f.picture" alt="" /><span>{{ f.name }}</span></button>
+            <button class="finish" :class="{ on: painted === f.id }" :title="f.name" @click="paint(f.id)"><img :src="f.picture" :style="{ rotate: `${-(goes ?? 0)}deg` }" alt="" /><span>{{ f.name }}</span></button>
           </li>
         </ul>
       </div>
@@ -684,10 +714,13 @@ li:hover .star,
 }
 .finish img {
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
+  top: 50%;
+  left: 50%;
+  /* Square and large enough to fill its frame whichever way it is turned. */
+  width: 120%;
+  max-width: none;
+  aspect-ratio: 1;
+  translate: -50% -50%;
 }
 .finish span {
   position: absolute;
@@ -699,9 +732,12 @@ li:hover .star,
   line-height: 1.2;
   text-align: left;
 }
-.finish.on {
-  outline: 0.1875rem solid var(--sky);
-  outline-offset: -0.1875rem;
+.finish.on::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 0.1875rem solid var(--sky);
+  border-radius: inherit;
 }
 .lights {
   grid-template-columns: repeat(12, 1fr);
@@ -773,5 +809,12 @@ li:hover .star,
 }
 .hints kbd {
   color: var(--sky);
+}
+.cuts {
+  display: flex;
+  gap: 0.375rem;
+}
+.way {
+  flex: none;
 }
 </style>

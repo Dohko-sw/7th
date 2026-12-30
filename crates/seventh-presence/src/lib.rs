@@ -14,9 +14,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 /// The application of this project on Discord (<https://discord.com/developers/applications>):
-/// its name is the one shown after "Playing". Public, like every application's id. Empty: the
-/// project has none yet and nothing starts. `LARP_DISCORD_APP`, then [`APP_FILE`], take its place.
-pub const APP: &str = "";
+/// its name is the one shown after "Playing". Public, like every application's id. Empty:
+/// nothing starts. `LARP_DISCORD_APP`, then [`APP_FILE`], take its place.
+pub const APP: &str = "1043752978928107542";
 
 /// A file with such an id alone in it, beside the program or in the folder above.
 pub const APP_FILE: &str = "discord-app.txt";

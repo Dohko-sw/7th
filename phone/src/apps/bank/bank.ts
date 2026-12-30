@@ -150,6 +150,8 @@ function told(m: Move): Row {
     }
     case 'gift':
       return { ...row, icon: Banknote, title: 'Administration', under: 'Argent reçu' }
+    case 'home':
+      return { ...row, icon: House, title: m.note || 'Logement', under: 'Logement vendu' }
     case 'heist':
       return { ...row, icon: Swords, title: 'Braquage', under: m.note.includes('gagné') ? 'Partie gagnée' : 'Partie perdue' }
     default:

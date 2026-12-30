@@ -93,6 +93,6 @@ const WORDS: Record<string, string> = {
 function words(why: string): string {
   if (why.startsWith('name: ')) return WORDS.name
   // Already a sentence for the player.
-  if (/^(act|car): /.test(why)) return why.charAt(5).toUpperCase() + why.slice(6)
+  if (/^(act|car|est): /.test(why)) return why.charAt(5).toUpperCase() + why.slice(6)
   return WORDS[why] ?? "Le serveur n'a pas pu le faire. Réessaie."
 }

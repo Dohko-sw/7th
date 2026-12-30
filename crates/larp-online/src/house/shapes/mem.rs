@@ -25,6 +25,13 @@ impl Code {
         })
     }
 
+    /// [`Code::holds`], or our engine's own in its place in the converted game: for one that is only
+    /// called.
+    pub(super) fn callable(&self, base: usize) -> bool {
+        let bytes: Option<Vec<u8>> = self.bytes.split_ascii_whitespace().map(|b| u8::from_str_radix(b, 16).ok()).collect();
+        self.holds(base) || bytes.is_some_and(|b| crate::engine::taken_over(base, self.rva, &b))
+    }
+
     /// Calls it with at most ten integers or pointers; `None`: it faulted.
     ///
     /// # Safety

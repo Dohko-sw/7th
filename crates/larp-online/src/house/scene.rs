@@ -74,11 +74,11 @@ impl Show {
 }
 
 fn same_walls(p: &Plan, q: &Plan) -> bool {
-    (p.height, &p.walls, &p.openings, &p.rooms, &p.stairs, &p.ceilings) == (q.height, &q.walls, &q.openings, &q.rooms, &q.stairs, &q.ceilings)
+    (p.height, &p.walls, &p.openings, &p.rooms, &p.stairs, &p.ceilings, &p.zones) == (q.height, &q.walls, &q.openings, &q.rooms, &q.stairs, &q.ceilings, &q.zones)
         && p.above.len() == q.above.len()
         && p.above.iter().zip(&q.above).all(|(p, q)| {
             (p.height, &p.walls, &p.openings, &p.rooms, &p.stairs) == (q.height, &q.walls, &q.openings, &q.rooms, &q.stairs)
-                && (&p.ceilings, &p.voids) == (&q.ceilings, &q.voids)
+                && (&p.ceilings, &p.voids, &p.zones) == (&q.ceilings, &q.voids, &q.zones)
         })
 }
 
@@ -1188,7 +1188,7 @@ pub(crate) mod tests {
 
     fn changed(n: i32) -> Plan {
         let mut p = Plan::default();
-        p.walls.push(Wall { a: [-300, n], b: [300, n], thick: 10, left: (n.unsigned_abs() % 7) as u8, right: 2 });
+        p.walls.push(Wall { a: [-300, n], b: [300, n], thick: 10, left: (n.unsigned_abs() % 7) as u8, right: 2, ..Default::default() });
         p
     }
 
@@ -1534,7 +1534,7 @@ pub(crate) mod tests {
             assert!(all.iter().all(|l| l[0].abs() == 200 && l[1].abs() == 200 && l[2] == p.base(n) + 280 + EVEN_CM.2));
         }
         let mut wide = p.clone();
-        wide.walls.push(Wall { a: [-3_000, -3_000], b: [3_000, 3_000], thick: 10, left: 0, right: 0 });
+        wide.walls.push(Wall { a: [-3_000, -3_000], b: [3_000, 3_000], thick: 10, left: 0, right: 0, ..Default::default() });
         assert_eq!(even(&wide, 0, false).len(), 9);
         assert!(even(&wide, 0, true).iter().all(|l| l[2] == -EVEN_CM.2), "the ceiling is lit from under the floor");
         let mut r = Run::new();

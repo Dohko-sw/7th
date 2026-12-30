@@ -1,0 +1,164 @@
+/* The estate agent: the shapes of the bank and the dealer, on a deep blue. */
+.bank.estate {
+  --soft: #bfd0ea;
+  background: linear-gradient(180deg, #2f6fd0 0, #1f4f9e 14%, #12305f 33%, #0a1629 54%, #05070b 72%);
+}
+.estate .photo {
+  position: relative;
+  display: grid;
+  height: auto;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  border-radius: 20px;
+  background: linear-gradient(160deg, #1b3a66, #0d1829);
+}
+.estate .photo img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.estate .only {
+  flex: none;
+  display: flex;
+  gap: 7px;
+  padding: 0 16px;
+}
+.estate .only button {
+  height: 34px;
+  padding: 0 15px;
+  border-radius: 17px;
+  background: #ffffff1f;
+  font-size: 14px;
+  font-weight: 600;
+}
+.estate .only .on {
+  background: #f1f6fc;
+  color: #0b1119;
+}
+.estate .ad {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 6px 6px 14px;
+  text-align: left;
+}
+.estate .ad .photo {
+  border-radius: 16px;
+}
+.estate .ad .over {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  display: flex;
+  gap: 6px;
+}
+.estate .ad .over svg {
+  width: 30px;
+  height: 30px;
+  padding: 6px;
+  border-radius: 10px;
+  background: #0a1629c7;
+}
+.estate .told {
+  display: grid;
+  gap: 2px;
+  padding: 11px 9px 0;
+}
+.estate .told > b {
+  font-size: 17px;
+}
+.estate .prices {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 14px;
+  margin-top: 5px;
+}
+.estate .prices strong {
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+}
+.estate .prices .also {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--soft);
+}
+.estate .prices i {
+  font-size: 14px;
+  font-style: normal;
+  font-weight: 500;
+  color: var(--soft);
+}
+.estate.layer .prices {
+  margin: 4px 4px 0;
+}
+.estate.layer .prices strong:first-child {
+  font-size: 32px;
+}
+.estate .has {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.estate .has li {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 13px 0 11px;
+  border-radius: 12px;
+  background: #ffffff17;
+  font-size: 14px;
+  font-weight: 500;
+}
+.estate .has li::before {
+  content: none;
+}
+.estate .has svg {
+  width: 17px;
+  height: 17px;
+  color: #8fb6f2;
+}
+.estate .about {
+  padding: 0 4px;
+  font-size: 15px;
+  line-height: 22px;
+  color: var(--soft);
+}
+.estate .look {
+  display: flex;
+  gap: 10px;
+}
+.estate .look > button {
+  flex: 1;
+}
+.estate .shown {
+  padding: 7px 14px 7px 7px;
+}
+.estate .shown .photo {
+  flex: none;
+  width: 92px;
+  border-radius: 12px;
+}
+.estate .shown .photo svg {
+  width: 24px;
+}
+.estate .three {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 9px;
+}
+.estate .three button {
+  display: grid;
+  gap: 2px;
+  padding: 14px 6px;
+  text-align: center;
+}
+.estate .three button:disabled {
+  opacity: 0.45;
+}
+.estate .black svg {
+  width: 18px;
+  height: 18px;
+}

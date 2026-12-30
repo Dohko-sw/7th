@@ -2,7 +2,7 @@
 //! The body meets a ramp through the middle of the steps, flush with the floor at both ends: the
 //! title's characters go up a slope without a jolt, and steps would be a dozen boxes a flight.
 
-use super::wells::{self, RAIL, RAIL_IN};
+use super::wells::{self, RAIL, RAIL_IN, STRIP, Span, TOUCHING, Well};
 use super::*;
 use crate::plan::{Flight, Stair, SLAB, TREAD};
 
@@ -89,6 +89,22 @@ impl Laid {
         [self.at(0.0, 0.0), self.at(w, 0.0), self.at(w, h), self.at(0.0, h)]
     }
 
+    pub(super) fn middle(&self) -> P2 {
+        self.at(self.size[0] * 0.5, self.size[1] * 0.5)
+    }
+
+    /// Where one comes out at the top, along a line that goes by it.
+    pub(super) fn comes_out(&self, p: P2, d: P2) -> Vec<Span> {
+        let (w, (i, on)) = (self.well(), self.arrival);
+        let way = rooms::unit(sub(w[(i + 1) % 4], w[i]));
+        let ends = on.map(|t| sub(along(w[i], way, t), p));
+        if rooms::cross(d, way).abs() > 0.3 || ends.iter().any(|r| rooms::cross(d, *r).abs() > TOUCHING + 4.0) {
+            return Vec::new();
+        }
+        let at = ends.map(|r| r[0] * d[0] + r[1] * d[1]);
+        vec![[at[0].min(at[1]), at[0].max(at[1])]]
+    }
+
     /// Drawn on the storey they start from, `on`.
     pub(super) fn draw(&self, b: &mut Build, on: &Level, bumps: &mut Vec<Solid>) {
         for r in &self.runs {
@@ -111,19 +127,71 @@ impl Laid {
         }
     }
 
-    /// The rail on the floor they come up to, `on`, around what is open.
-    pub(super) fn guard(&self, b: &mut Build, on: &Level, bumps: &mut Vec<Solid>) {
+    /// The rail on the floor they come up to, `on`, around what is open. `voids`: what is cut out of
+    /// the floor of that room for a mezzanine. There is one rail between the two, not one each.
+    pub(super) fn guard(&self, b: &mut Build, on: &Level, voids: &[Well], bumps: &mut Vec<Solid>) {
         let w = self.well();
         for i in 0..4 {
             let (p, q) = (w[i], w[(i + 1) % 4]);
-            let d = rooms::unit(sub(q, p));
-            let off = if self.arrival.0 == i { self.arrival.1 } else { [0.0; 2] };
-            for [from, to] in on.beside(p, q, [d[1], -d[0]]) {
-                let whole = off[1] <= off[0];
-                let parts = if whole { [[from, to], [0.0; 2]] } else { [[from, to.min(off[0])], [from.max(off[1]), to]] };
-                for [from, to] in parts.into_iter().filter(|s| s[1] - s[0] > 8.0) {
-                    wells::rail(b, bumps, self.finish, along(p, d, from), along(p, d, to), 0.0, -RAIL_IN);
-                }
+            let (d, len) = (rooms::unit(sub(q, p)), far(p, q));
+            let out = [d[1], -d[0]];
+            let at = |off: f64| -> Vec<Span> { voids.iter().filter_map(|v| wells::over(v, along(p, out, off), d, len)).collect() };
+            // In the hole there is no floor to fall from; the hand rail goes along the steps.
+            let mut gone = at(-TOUCHING);
+            let mut free = on.beside(p, q, out);
+            if self.arrival.0 == i {
+                free = wells::less_of(free, &[self.arrival.1]);
+            }
+            let strips = self.strips(voids, i, &at(TOUCHING + 0.5), &gone);
+            for s in &strips {
+                self.close(b, on, voids, (p, d, out), *s, bumps);
+            }
+            gone.extend(strips);
+            for [from, to] in wells::less_of(free, &gone).into_iter().filter(|s| s[1] - s[0] > 8.0) {
+                wells::rail(b, bumps, self.finish, along(p, d, from), along(p, d, to), 0.0, -RAIL_IN);
+            }
+        }
+    }
+
+    /// Along a side, where there is only a strip of floor before a hole.
+    fn strips(&self, voids: &[Well], i: usize, touching: &[Span], within: &[Span]) -> Vec<Span> {
+        let w = self.well();
+        let (p, q) = (w[i], w[(i + 1) % 4]);
+        let d = rooms::unit(sub(q, p));
+        let out = [d[1], -d[0]];
+        let band = [along(p, out, STRIP), along(q, out, STRIP), along(q, out, TOUCHING + 0.5), along(p, out, TOUCHING + 0.5)];
+        let mut all: Vec<Span> = voids.iter().filter_map(|v| {
+            let part = wells::within(v, &band);
+            let at = part.iter().map(|q| rooms::cross(out, sub(*q, p)));
+            let s = at.fold([f64::MAX, f64::MIN], |s, t| [s[0].min(t), s[1].max(t)]);
+            (part.len() > 2 && s[1] - s[0] > 1.0).then_some(s)
+        }).collect();
+        all.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let mut one: Vec<Span> = Vec::new();
+        for s in all {
+            match one.last_mut() {
+                Some(l) if s[0] - l[1] < 1.0 => l[1] = l[1].max(s[1]),
+                _ => one.push(s),
+            }
+        }
+        // Where one comes out there is no strip.
+        let out_of = if self.arrival.0 == i { vec![self.arrival.1] } else { Vec::new() };
+        let one = [touching, within, &out_of].into_iter().fold(one, |all, gone| wells::less_of(all, gone));
+        one.into_iter().filter(|s| s[1] - s[0] > 10.0).collect()
+    }
+
+    /// Both ends of a strip, so that nobody goes in between the stairs and the hole.
+    fn close(&self, b: &mut Build, on: &Level, voids: &[Well], (p, d, out): (P2, P2, P2), [from, to]: Span, bumps: &mut Vec<Solid>) {
+        for (t, side) in [(from, -1.0), (to, 1.0)] {
+            let deep = voids.iter().filter_map(|v| wells::over(v, along(p, d, t - side), out, STRIP * 2.0)).map(|s| s[0]).fold(f64::MAX, f64::min);
+            if !(2.0..=STRIP * 2.0).contains(&deep) {
+                continue;
+            }
+            let line = along(p, d, t + side * RAIL_IN);
+            let before = along(along(line, out, deep * 0.5), d, side * 16.0);
+            let open = voids.iter().map(|v| &v[..]).chain([&self.well()[..]]).any(|w| crate::hollow::holds(w, before));
+            if on.is_free(before) && !open {
+                wells::rail(b, bumps, self.finish, line, along(line, out, deep), 0.0, 0.0);
             }
         }
     }

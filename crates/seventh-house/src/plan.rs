@@ -8,7 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::hollow::{self, Hollow};
+use crate::hollow::{self, Hollow, Layer};
 use crate::uses::Use;
 
 pub const MOST_WALLS: usize = 160;
@@ -21,6 +21,8 @@ pub const MOST_STOREYS: usize = 4;
 pub const MOST_STAIRS: usize = 8;
 /// Cut in ceilings and in floors.
 pub const MOST_HOLLOWS: usize = 24;
+/// Parts of floors with a finish of their own.
+pub const MOST_ZONES: usize = 40;
 /// They all open the same storage: this many are for a large base.
 pub const MOST_STASHES: usize = 20;
 /// From a ceiling to the floor above it.
@@ -68,6 +70,10 @@ pub struct Plan {
     /// Where there is no floor: what is left of it is a mezzanine. None in the ground's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub voids: Vec<Hollow>,
+    /// Where the floor has another finish, without a wall around it. An older game shows the
+    /// room's own there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zones: Vec<Hollow>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub above: Vec<Storey>,
 }
@@ -89,6 +95,15 @@ pub struct Storey {
     pub ceilings: Vec<Hollow>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub voids: Vec<Hollow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zones: Vec<Hollow>,
+}
+
+/// A finish and how much it is turned to the left, in degrees: which way its boards go.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Coat {
+    pub finish: u8,
+    pub turn: i32,
 }
 
 /// A point of the floor where one opens the home's storage. What is in it is the home's, not the
@@ -122,7 +137,7 @@ pub struct Stair {
 }
 
 /// A wall between two points of its middle line. Walls that share a point are joined.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Wall {
     pub a: [i32; 2],
     pub b: [i32; 2],
@@ -130,6 +145,11 @@ pub struct Wall {
     /// The finish on the left and on the right, going from `a` to `b`.
     pub left: u8,
     pub right: u8,
+    /// How much each is turned.
+    #[serde(default, skip_serializing_if = "hollow::is_zero")]
+    pub left_turn: i32,
+    #[serde(default, skip_serializing_if = "hollow::is_zero")]
+    pub right_turn: i32,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,11 +191,15 @@ pub struct Opening {
 pub const SWINGS: u8 = 4;
 
 /// The finishes of the closed room around a point, and what it is for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Room {
     pub at: [i32; 2],
     pub floor: u8,
     pub ceiling: u8,
+    #[serde(default, skip_serializing_if = "hollow::is_zero")]
+    pub floor_turn: i32,
+    #[serde(default, skip_serializing_if = "hollow::is_zero")]
+    pub ceiling_turn: i32,
     #[serde(default, skip_serializing_if = "Use::is_other")]
     pub is: Use,
 }
@@ -259,6 +283,7 @@ impl Storey {
             stashes: s.stashes,
             ceilings: s.ceilings,
             voids: s.voids,
+            zones: s.zones,
             above: Vec::new(),
         }
     }
@@ -266,7 +291,7 @@ impl Storey {
 
 impl From<Plan> for Storey {
     fn from(p: Plan) -> Storey {
-        Storey { height: p.height, walls: p.walls, openings: p.openings, rooms: p.rooms, items: p.items, lights: p.lights, stairs: p.stairs, stashes: p.stashes, ceilings: p.ceilings, voids: p.voids }
+        Storey { height: p.height, walls: p.walls, openings: p.openings, rooms: p.rooms, items: p.items, lights: p.lights, stairs: p.stairs, stashes: p.stashes, ceilings: p.ceilings, voids: p.voids, zones: p.zones }
     }
 }
 
@@ -274,12 +299,12 @@ impl Default for Plan {
     /// The square one starts from: 8 m by 8 m, a door to the south, a light in the middle.
     fn default() -> Plan {
         let c = [[-400, -400], [400, -400], [400, 400], [-400, 400]];
-        let wall = |i: usize| Wall { a: c[i], b: c[(i + 1) % 4], thick: 15, left: 0, right: 0 };
+        let wall = |i: usize| Wall { a: c[i], b: c[(i + 1) % 4], thick: 15, left: 0, right: 0, ..Wall::default() };
         Plan {
             height: 280,
             walls: (0..4).map(wall).collect(),
             openings: vec![Opening { wall: 0, kind: Hole::Door, style: 0, at: 400, wide: 100, sill: 0, high: 210, ..Opening::default() }],
-            rooms: vec![Room { at: [0, 0], floor: 18, ceiling: 0, is: Use::Other }],
+            rooms: vec![Room { at: [0, 0], floor: 18, ceiling: 0, ..Room::default() }],
             items: Vec::new(),
             lights: vec![Light { at: [0, 0, 250], colour: [255, 236, 210], power: 50, reach: 900 }],
             entry: [0, -280],
@@ -288,6 +313,7 @@ impl Default for Plan {
             stashes: Vec::new(),
             ceilings: Vec::new(),
             voids: Vec::new(),
+            zones: Vec::new(),
             above: Vec::new(),
         }
     }
@@ -296,6 +322,16 @@ impl Default for Plan {
 impl Wall {
     pub fn length(&self) -> f32 {
         ((self.b[0] - self.a[0]) as f32).hypot((self.b[1] - self.a[1]) as f32)
+    }
+
+    /// What its left side wears, or its right one.
+    pub fn coat(&self, left: bool) -> Coat {
+        if left { Coat { finish: self.left, turn: self.left_turn } } else { Coat { finish: self.right, turn: self.right_turn } }
+    }
+
+    pub fn wear(&mut self, left: bool, c: Coat) {
+        *(if left { &mut self.left } else { &mut self.right }) = c.finish;
+        *(if left { &mut self.left_turn } else { &mut self.right_turn }) = c.turn;
     }
 }
 
@@ -329,13 +365,21 @@ impl Plan {
         }
     }
 
-    /// What is cut in its floor, or in its ceiling.
-    pub fn hollows(&self, void: bool) -> &Vec<Hollow> {
-        if void { &self.voids } else { &self.ceilings }
+    /// What is drawn on its floor, or in its ceiling.
+    pub fn hollows(&self, layer: Layer) -> &Vec<Hollow> {
+        match layer {
+            Layer::Ceiling => &self.ceilings,
+            Layer::Void => &self.voids,
+            Layer::Zone => &self.zones,
+        }
     }
 
-    pub fn hollows_mut(&mut self, void: bool) -> &mut Vec<Hollow> {
-        if void { &mut self.voids } else { &mut self.ceilings }
+    pub fn hollows_mut(&mut self, layer: Layer) -> &mut Vec<Hollow> {
+        match layer {
+            Layer::Ceiling => &mut self.ceilings,
+            Layer::Void => &mut self.voids,
+            Layer::Zone => &mut self.zones,
+        }
     }
 
     /// The ceiling over a point of its floor.
@@ -355,6 +399,11 @@ impl Plan {
 
     /// The holes in a storey's floor, one for each stairs that comes up to it.
     pub fn wells(&self, storey: usize) -> Vec<[[f64; 2]; 4]> {
+        self.coming(storey).into_iter().map(|w| w.0).collect()
+    }
+
+    /// The same with the finish of each of those stairs.
+    pub fn coming(&self, storey: usize) -> Vec<([[f64; 2]; 4], u8)> {
         let (height, stairs) = match storey {
             0 => return Vec::new(),
             1 => (self.height, &self.stairs),
@@ -363,7 +412,7 @@ impl Plan {
                 None => return Vec::new(),
             },
         };
-        stairs.iter().map(|s| s.corners(height + SLAB)).collect()
+        stairs.iter().map(|s| (s.corners(height + SLAB), s.finish)).collect()
     }
 
     /// From JSON, and only if it is a plan the game can show.
@@ -391,6 +440,7 @@ impl Plan {
             (all(self.lights.len(), |s| s.lights.len()), MOST_LIGHTS, "lumières"),
             (all(self.stairs.len(), |s| s.stairs.len()), MOST_STAIRS, "escaliers"),
             (all(self.ceilings.len() + self.voids.len(), |s| s.ceilings.len() + s.voids.len()), MOST_HOLLOWS, "découpes"),
+            (all(self.zones.len(), |s| s.zones.len()), MOST_ZONES, "zones de sol"),
             (self.points(), MOST_STASHES, "points de stockage"),
         ] {
             if n > most {
@@ -436,7 +486,7 @@ impl Plan {
             if !inside(&w.a) || !inside(&w.b) || !THICK.contains(&w.thick) || w.length() < SHORTEST {
                 return err("un mur est trop court ou trop loin");
             }
-            if w.left >= FINISHES || w.right >= FINISHES {
+            if w.left >= FINISHES || w.right >= FINISHES || !turn(w.left_turn) || !turn(w.right_turn) {
                 return err("revêtement inconnu");
             }
         }
@@ -463,7 +513,7 @@ impl Plan {
             }
         }
         for r in &self.rooms {
-            if !inside(&r.at) || r.floor >= FINISHES || r.ceiling >= FINISHES {
+            if !inside(&r.at) || r.floor >= FINISHES || r.ceiling >= FINISHES || !turn(r.floor_turn) || !turn(r.ceiling_turn) {
                 return err("revêtement inconnu");
             }
         }
@@ -477,9 +527,9 @@ impl Plan {
         if !self.stashes.iter().all(|s| inside(&s.at)) {
             return err("un point de stockage est hors du logement");
         }
-        for h in self.ceilings.iter().chain(&self.voids) {
+        for h in self.ceilings.iter().chain(&self.voids).chain(&self.zones) {
             h.check()?;
-            if h.finish.is_some_and(|f| f >= FINISHES) {
+            if h.finish.is_some_and(|f| f >= FINISHES) || !turn(h.turn) {
                 return err("revêtement inconnu");
             }
         }

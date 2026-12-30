@@ -1,4 +1,4 @@
-# 7th 0.9.9.2
+# 7th 0.9.9.3
 
 7th permet de faire tourner sur PC (Windows 11, 64 bits) un titre Xbox Series
 que vous possédez déjà. Il apporte son propre launcher, un panneau de réglages
@@ -21,6 +21,7 @@ interface is in French. GPL-3.0. No game files are included.*
 | Sujet | Changement | Ce que vous y gagnez |
 |---|---|---|
 | Premier lancement | Le launcher demande une seule fois le dossier du jeu, propose d'importer une sauvegarde, puis de préparer les shaders | Rien à régler à la main |
+| Nouveau moteur | Au premier lancement, le launcher le fabrique à partir de votre propre jeu, en 30 secondes environ | Le jeu tourne directement, sans passer par `7th.exe`. L'ancien moteur reste disponible |
 | Mémoire vidéo | Sur les cartes de moins de 19,5 Go, la mémoire gardée vide par le moteur est plafonnée et rendue après un délai | Moins de VRAM gaspillée pendant les longues sessions |
 | Processeur | Les attentes du moteur (carte graphique, génération d'images, limiteur, manette) dorment au lieu de tourner à vide | Moins de travail inutile pour le processeur |
 | Images par seconde | Le moteur prépare les images sur ses propres threads dès le début de la partie | Départ direct dans le mode rapide. Le gain en FPS n'est pas chiffré séparément (voir plus bas) |
@@ -32,6 +33,18 @@ interface is in French. GPL-3.0. No game files are included.*
 | Mode en ligne | Facultatif : un monde ouvert à plusieurs, avec personnages, niveaux, groupes, activités, boutiques, véhicules, logements et téléphone | Le launcher installe ses fichiers seulement si vous l'activez |
 | DLSS 5 | L'option Neural Rendering du launcher cherche le fichier signé par NVIDIA dans vos jeux installés et le copie | Pas de fichier à chercher vous-même. Il n'est pas fourni : sans jeu qui l'utilise, l'option reste indisponible |
 | Launcher | Presets, réglages expliqués en français, mods, logs et historique des réglages | Tout au même endroit |
+
+### Le nouveau moteur
+
+- **Rien à faire.** Au premier lancement, le launcher le fabrique sur votre PC à partir de votre copie
+  du jeu. Ce programme n'est pas dans le téléchargement, et vos fichiers du jeu ne sont pas modifiés.
+- **Les shaders se préparent à nouveau**, car ce moteur a son propre cache. Comptez environ 20 minutes
+  la première fois.
+- **Revenir à l'ancien moteur :** Réglages, Démarrage et labo, puis coupez « Nouveau moteur ». Le
+  launcher y revient aussi tout seul si le nouveau moteur plante dès sa première partie, ou si votre
+  version du jeu n'est pas la 1.0.2.1.
+- **Il est récent.** Il n'a tourné que sur un seul PC (RTX 5070 Ti). La génération d'images, les mods et les
+  cartes AMD et Intel n'ont pas été essayés avec lui. L'écume peut clignoter sur les petits plans d'eau.
 
 ### Ce qui est mesuré, et ce qui ne l'est pas
 
@@ -46,6 +59,8 @@ interface is in French. GPL-3.0. No game files are included.*
   optimisation. Elle y est depuis la 0.9.9.1, mais les fichiers publiés n'ont pas été
   mesurés. Aucun gain
   n'est annoncé face à la 0.9.0 d'origine.
+- **Nouveau moteur.** Un seul passage de benchmark sur notre PC a donné 43,0 images par seconde contre 38,7
+  avec l'ancien, sur une version d'essai. Les fichiers publiés n'ont pas été mesurés.
 - **Processeur.** Le changement porte sur les attentes. Son effet n'a pas été
   chiffré.
 
@@ -70,7 +85,21 @@ voit marcher et conduire les autres joueurs, et on peut monter à plusieurs dans
 un véhicule. Les joueurs proches partagent les mêmes passants ; `/pnj` dans le
 chat coupe ce partage s'il pose problème.
 
-**Nouveau dans la 0.9.9.2 :**
+**Nouveau dans la 0.9.9.3 :**
+
+- **Premier départ :** un nouveau personnage choisit son point de départ parmi sept lieux, sur une
+  carte. Ensuite, il revient là où vous l'avez laissé.
+- **Immobilier :** une appli du téléphone pour acheter, louer et visiter des logements, avec des portes
+  qui se ferment à clé.
+- **Intérieurs :** ceux de la ville sont ouverts, sauf là où il y a quelque chose à voler.
+- **Jusqu'à 512 joueurs :** le serveur en accepte 512 au lieu de 32. Il montre à chacun les 64 plus proches,
+  son groupe d'abord. Testé avec des joueurs simulés.
+- **Couleurs :** la peinture d'un véhicule est visible chez les autres.
+- **Éditeur d'intérieurs (administrateurs) :** plusieurs sols dans une même pièce, motifs qui tournent,
+  une seule barrière entre l'escalier et la mezzanine.
+- **Discord :** votre profil indique si vous êtes en mode histoire ou en ligne, avec le nombre de joueurs.
+
+**Depuis la 0.9.9.2 :**
 
 - **Police :** elle ne vient que pour un braquage et la poursuite qui suit.
 - **Véhicules de valeur :** leur traceur GPS n'alerte plus la police.
@@ -159,7 +188,7 @@ administrateurs du serveur. Un joueur les visite, les achète et les utilise.
 ## Installation
 
 1. Sur la page [Releases](https://github.com/Dohko-sw/7th/releases),
-   téléchargez `7th-0.9.9.2-windows-x64.zip`.
+   téléchargez `7th-0.9.9.3-windows-x64.zip`.
 2. Dézippez-le dans un dossier à lui, par exemple `C:\Jeux\7th`. Évitez
    `Program Files` : le launcher écrit à côté de lui.
 3. Ouvrez `7th-launcher.exe`. Au premier lancement, il vous demande :
@@ -167,16 +196,16 @@ administrateurs du serveur. Un joueur les visite, les achète et les utilise.
      `Bink2Scarlett.dll` ;
    - **une sauvegarde à importer**, si vous en avez une : le dossier `data` ou
      `saves` d'une ancienne installation, ou un `.zip` ;
-   - **la préparation des shaders**, recommandée. Elle prend plusieurs minutes
+   - **la préparation des shaders**, recommandée. Elle peut prendre 20 minutes
      et évite de les attendre au premier lancement du jeu.
-4. Jouez. Ces questions ne reviennent plus. Pour changer une réponse :
+4. Jouez. La première fois, le launcher fabrique d'abord le nouveau moteur, en 30 secondes environ. Ces questions ne reviennent plus. Pour changer une réponse :
    Outils, puis « Refaire la configuration ».
 
 Vos fichiers du jeu ne sont ni copiés ni modifiés, et la sauvegarde d'origine
 reste à sa place.
 
 Vous avez la 0.9.6 ou une version plus récente ? Le launcher vous propose la mise à jour. Depuis
-la 0.9.5, dézippez la 0.9.9.2 par-dessus : vos réglages et vos sauvegardes restent en place.
+la 0.9.5, dézippez la 0.9.9.3 par-dessus : vos réglages et vos sauvegardes restent en place.
 
 Windows peut afficher « Windows a protégé votre ordinateur », car les
 exécutables ne sont pas signés. Vérifiez d'abord que votre téléchargement est
@@ -184,7 +213,7 @@ intact : dans PowerShell, cette commande doit donner la même valeur que
 `SHA256SUMS.txt`, publié avec la release.
 
 ```powershell
-Get-FileHash .\7th-0.9.9.2-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\7th-0.9.9.3-windows-x64.zip -Algorithm SHA256
 ```
 
 **Prérequis :** Windows 11 64 bits et une carte compatible DirectX 12 Ultimate.

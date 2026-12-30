@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use seventh_house::edit::{Pointer, Yard, YardDo, YardStep};
 use seventh_house::page::{ArenaSays, BaseSays, HomeForm, Mode, Push as Tells};
-use seventh_house::talk::{self, Owner, Site};
+use seventh_house::talk::{self, Leaf, Owner, Site};
 
 use super::calls::For;
 use super::page::{self, desk, Desk};
@@ -18,6 +18,9 @@ use std::sync::atomic::Ordering;
 /// The body is brought under the camera once it is this far from it.
 const FOLLOWS_M: f32 = 12.0;
 const FOLLOWS_EVERY_MS: u64 = 250;
+/// The doors of the world are looked for this far around, and this often.
+const DOORS_M: f32 = 120.0;
+const DOORS_EVERY_MS: u64 = 1_000;
 
 pub(super) struct Works {
     pub yard: Yard,
@@ -27,6 +30,7 @@ pub(super) struct Works {
     from: [f32; 4],
     body: [f32; 3],
     body_at: u64,
+    doors_at: u64,
     pub said: Option<Tells>,
     /// To be left at the next frame.
     pub over: bool,
@@ -45,6 +49,8 @@ impl Homes {
             id: h.id,
             name: h.name.clone(),
             price: h.price,
+            rent: h.rent,
+            sale: !h.rent_only,
             place: whereabouts(xyz(h.door)),
             group: h.group.clone(),
             owned: h.owner != Owner::Free,
@@ -91,6 +97,8 @@ impl Homes {
                     base: h.base,
                     tier: h.tier,
                     tiers: tiers(),
+                    rent: h.rent,
+                    sale: !h.rent_only,
                     shells,
                 };
                 self.show_photo(h.id, h.photo, now, d);
@@ -100,13 +108,14 @@ impl Homes {
                 let base = shell.is_none();
                 let shell = shell.or(shells.first().map(|s| s.id)).unwrap_or(0);
                 let (name, about, place) = (String::new(), String::new(), whereabouts(xyz(here)));
-                let form = HomeForm { id: 0, shell, name, about, price: 0, place, owned: false, base, tier: 1, tiers: tiers(), shells };
+                let form = HomeForm { id: 0, shell, name, about, price: 0, place, owned: false, base, tier: 1, tiers: tiers(), rent: 0, sale: true, shells };
                 (form, Yard::new([here[0], here[1], here[2], from[3]], None, &Site::default()), here)
             }
         };
         tracing::info!("online: homes: the outside of base {} is drawn at {:.0?}", home.id, xyz(at));
         let mut yard = yard;
-        if !home.base {
+        // A house of the map is its grounds first.
+        if !home.base && home.shell != talk::NO_SHELL {
             // It has no grounds, most of the time: what is left to place is its garage and its parking.
             yard.command(YardDo::Step { step: if home.id == 0 { YardStep::Door } else { YardStep::Garage } });
         }
@@ -126,7 +135,7 @@ impl Homes {
     /// The world is looked at from above from now on, to draw this.
     pub(super) fn work(&mut self, yard: Yard, from: [f32; 4], arena: Option<ArenaSays>, d: &mut Desk) {
         let mode = if arena.is_some() { Mode::Arena } else { Mode::Site };
-        let works = Works { yard, arena, from, body: xyz(from), body_at: 0, said: None, over: false };
+        let works = Works { yard, arena, from, body: xyz(from), body_at: 0, doors_at: 0, said: None, over: false };
         d.push(&works.says());
         self.works = Some(works);
         self.point = None;
@@ -200,6 +209,11 @@ impl Homes {
         if now >= w.body_at && near(to, w.body) > FOLLOWS_M {
             (w.body, w.body_at) = (to, now + FOLLOWS_EVERY_MS);
             g.set_coords_no_offset(ped, [to[0], to[1], to[2] + BODY_M]);
+        }
+        if now >= w.doors_at && w.arena.is_none() {
+            w.doors_at = now + DOORS_EVERY_MS;
+            let doors: Vec<Leaf> = g.map_doors(to, DOORS_M).unwrap_or_default().iter().map(|d| Leaf { id: d.id, at: d.at }).collect();
+            w.yard.know(&doors);
         }
         d.overlay = (!shooting).then(|| Arc::new(w.yard.overlay()));
         let says = w.says();

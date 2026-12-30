@@ -1,16 +1,19 @@
-//! What is cut in the ceiling of a storey, or in its floor to make a mezzanine of it: where it can
-//! be, how it is drawn, and how its corners are pulled.
+//! What is cut in the ceiling of a storey, or in its floor to make a mezzanine of it, and the parts
+//! of its floor in another finish: where they can be, how they are drawn, and how their corners are
+//! pulled.
 
 use super::body::Sizes;
 use super::closed::{Closed, closed};
 use super::geo::{self, P, p};
+use super::change::Dab;
 use super::graph::Why;
 use super::hand::{Grip, Handle, Hold};
 use super::{Editor, Mods, Thing, overlay, place, stairs};
 use crate::catalogue::{self, Place};
-use crate::hollow::{CORNERS, Hollow, holds};
-use crate::page::{Cut, Set, Tool};
-use crate::plan::{Item, MOST_HOLLOWS, Plan, SLAB};
+use crate::finish::{BARE_FLOOR, BARE_CEILING};
+use crate::hollow::{CORNERS, Hollow, Layer, holds};
+use crate::page::{Cut, Face, Set, Tool};
+use crate::plan::{Coat, Item, MOST_HOLLOWS, MOST_ZONES, Plan, SLAB};
 
 const TOUCH: f64 = 2.0;
 /// The shortest side of one that is drawn.
@@ -31,7 +34,9 @@ pub fn rises(house: &Plan, at: usize, height: i32) -> (i32, i32) {
     ((crate::hollow::HEADROOM - height).clamp(*crate::hollow::RISES.start(), 0), most)
 }
 
-/// Each is in one room, off the walls, the stairs and the others; nothing stands on a void.
+/// Each cut is in one room, off the walls and the others; nothing stands on a void, nor do stairs.
+/// Those that come up can come up through it. A part of a floor is only drawn on it: it can go
+/// anywhere.
 pub fn fit(house: &Plan, sizes: &Sizes) -> Result<(), Why> {
     for n in 0..house.storeys() {
         let own = |f: fn(&crate::plan::Storey) -> &Vec<Hollow>, ground: &Vec<Hollow>| if n == 0 { ground.is_empty() } else { f(&house.above[n - 1]).is_empty() };
@@ -40,10 +45,10 @@ pub fn fit(house: &Plan, sizes: &Sizes) -> Result<(), Why> {
         }
         let Some(f) = house.storey(n) else { break };
         let rooms = closed(&f.walls);
-        for void in [true, false] {
-            let all: Vec<Vec<Vec<P>>> = f.hollows(void).iter().map(Hollow::pieces).collect();
+        for layer in [Layer::Void, Layer::Ceiling] {
+            let all: Vec<Vec<Vec<P>>> = f.hollows(layer).iter().map(Hollow::pieces).collect();
             for (i, one) in all.iter().enumerate() {
-                if !rooms.iter().any(|c| c.has(f.hollows(void)[i].inside())) {
+                if !rooms.iter().any(|c| c.has(f.hollows(layer)[i].inside())) {
                     return Err(OUT);
                 }
                 if f.walls.iter().any(|w| meets(one, &place::foot(w))) {
@@ -53,8 +58,8 @@ pub fn fit(house: &Plan, sizes: &Sizes) -> Result<(), Why> {
                     return Err("deux découpes se chevauchent");
                 }
             }
-            if void {
-                let of_stairs = f.stairs.iter().map(|s| s.corners(stairs::rise(&f))).chain(house.wells(n));
+            if layer == Layer::Void {
+                let of_stairs = f.stairs.iter().map(|s| s.corners(stairs::rise(&f)));
                 if of_stairs.into_iter().any(|s| all.iter().any(|v| meets(v, &s))) {
                     return Err("un escalier est là");
                 }
@@ -80,9 +85,9 @@ pub fn fit(house: &Plan, sizes: &Sizes) -> Result<(), Why> {
     Ok(())
 }
 
-/// A corner near `q`: on the faces of the walls it is near, level with the corners of `others`, else
-/// on the grid.
-pub fn corner(plan: &Plan, room: Option<&Closed>, others: &[P], q: P, grid: i32, near: f64) -> P {
+/// A corner near `q`: on the faces of the walls it is near and along the `wells` of stairs, level
+/// with the corners of `others`, else on the grid.
+pub fn corner(plan: &Plan, room: Option<&Closed>, wells: &[[P; 4]], others: &[P], q: P, grid: i32, near: f64) -> P {
     let mut at = [geo::snap(q[0], grid), geo::snap(q[1], grid)];
     for k in 0..2 {
         let level = others.iter().map(|o| o[k]).filter(|v| (v - q[k]).abs() <= near * 0.5);
@@ -101,6 +106,10 @@ pub fn corner(plan: &Plan, room: Option<&Closed>, others: &[P], q: P, grid: i32,
         let beside = s > -near && s < f64::from(w.length()) + near;
         (beside && off < near && off > -BEHIND).then_some((off.abs(), face, n))
     }).collect();
+    faces.extend(wells.iter().flat_map(sides).filter_map(|(a, b, n)| {
+        let (s, off) = (geo::along(a, b, q).0, geo::dot(geo::sub(q, a), n));
+        (s > -near && s < geo::far(a, b) + near && off.abs() < near).then_some((off.abs(), a, n))
+    }));
     faces.sort_by(|a, b| a.0.total_cmp(&b.0));
     if let Some(&(_, a, n)) = faces.first() {
         at = geo::sub(at, geo::mul(n, geo::dot(geo::sub(at, a), n)));
@@ -109,6 +118,14 @@ pub fn corner(plan: &Plan, room: Option<&Closed>, others: &[P], q: P, grid: i32,
         }
     }
     at
+}
+
+/// The sides of what stairs come up through, and which way is out of each.
+fn sides(well: &[P; 4]) -> [(P, P, P); 4] {
+    [0, 1, 2, 3].map(|i| {
+        let (a, b) = (well[i], well[(i + 1) % 4]);
+        (a, b, geo::mul(geo::left(geo::unit(geo::sub(b, a))), -1.0))
+    })
 }
 
 /// From a corner to the one across it, its sides along `u`: turning to the left.
@@ -166,7 +183,7 @@ impl Editor {
         (self.hover, self.knob) = (None, None);
         // Only what is of what one sees stays selected.
         let seen = |t: &Thing| match *t {
-            Thing::Hollow { void, .. } => void != on,
+            Thing::Hollow { layer, .. } => (layer == Layer::Ceiling) == on,
             Thing::Room(_) | Thing::Light(_) => true,
             _ => !on,
         };
@@ -178,9 +195,8 @@ impl Editor {
 
     /// Whether a tool is for the ceiling, for the floor, or for both.
     pub(super) fn tool_looks(&self, tool: Tool) -> Option<bool> {
-        use crate::page::Face;
         match tool {
-            Tool::Hollow { void, .. } => Some(!void),
+            Tool::Hollow { layer, .. } => Some(layer == Layer::Ceiling),
             Tool::Paint { on, .. } => match on {
                 Face::Ceiling => Some(true),
                 Face::Floor | Face::Leaf | Face::Frame => Some(false),
@@ -196,45 +212,63 @@ impl Editor {
         self.closed.iter().find(|c| c.has(q))
     }
 
+    /// What the corners of a mezzanine's hole go along: that of the stairs that come up.
+    fn along_stairs(&self, layer: Layer) -> Vec<[P; 4]> {
+        if layer == Layer::Void { self.house.wells(self.at) } else { Vec::new() }
+    }
+
+    /// What the corners of a part of the floor are level with: those of the others.
+    fn level_with(&self, layer: Layer, but: Option<usize>) -> Vec<P> {
+        let all = self.plan.hollows(layer).iter().enumerate().filter(|(i, _)| layer == Layer::Zone && Some(*i) != but);
+        all.flat_map(|(_, h)| h.points.iter().map(|q| p(*q))).collect()
+    }
+
     /// Where one that is drawn starts from.
     pub(super) fn hollow_from(&self, q: P, mods: Mods) -> P {
-        if mods.alt { p(geo::whole(q)) } else { corner(&self.plan, self.room_at(q), &[], q, self.grid, self.near()) }
+        let Tool::Hollow { layer, .. } = self.tool else { return q };
+        if mods.alt { p(geo::whole(q)) } else { corner(&self.plan, self.room_at(q), &self.along_stairs(layer), &self.level_with(layer, None), q, self.grid, self.near()) }
     }
 
     /// The storey with what would be cut from there to there.
     pub(super) fn cut_out(&mut self, from: P, q: P, mods: Mods) -> Result<Plan, Why> {
-        let Tool::Hollow { void, cut, up, finish } = self.tool else { return Err(OUT) };
+        let Tool::Hollow { layer, cut, up, finish, turn } = self.tool else { return Err(OUT) };
         let middle = geo::mul(geo::add(from, q), 0.5);
         let room = self.room_at(middle).or_else(|| self.room_at(from)).ok_or(OUT)?;
-        let to = if mods.alt { p(geo::whole(q)) } else { corner(&self.plan, Some(room), &[], q, self.grid, self.near()) };
+        let to = if mods.alt { p(geo::whole(q)) } else { corner(&self.plan, Some(room), &self.along_stairs(layer), &self.level_with(layer, None), q, self.grid, self.near()) };
         // Along the wall it starts from.
         let near = room.sides.iter().map(|&(i, _)| &self.plan.walls[i]).min_by(|a, b| geo::away(p(a.a), p(a.b), from).total_cmp(&geo::away(p(b.a), p(b.b), from)));
         let u = near.map_or([1.0, 0.0], |w| geo::unit(geo::sub(p(w.b), p(w.a))));
         let r = rectangle(from, to, u);
         if geo::far(r[0], r[1]) < SMALLEST || geo::far(r[1], r[2]) < SMALLEST {
-            return Err("cette découpe est trop petite");
+            return Err(if layer == Layer::Zone { "cette zone est trop petite" } else { "cette découpe est trop petite" });
         }
         let count = |s: &Plan| s.ceilings.len() + s.voids.len() + s.above.iter().map(|s| s.ceilings.len() + s.voids.len()).sum::<usize>();
-        if count(&self.house) >= MOST_HOLLOWS {
+        if layer != Layer::Zone && count(&self.house) >= MOST_HOLLOWS {
             return Err("il y a déjà assez de découpes");
         }
+        let zones = self.house.zones.len() + self.house.above.iter().map(|s| s.zones.len()).sum::<usize>();
+        if layer == Layer::Zone && zones >= MOST_ZONES {
+            return Err("il y a déjà assez de zones de sol");
+        }
         let (least, most) = rises(&self.house, self.at, self.plan.height);
-        let h = Hollow { up: if void { 0 } else { up.clamp(least, most) }, finish, ..shaped(r, cut) };
+        let up = if layer == Layer::Ceiling { up.clamp(least, most) } else { 0 };
+        let finish = if layer == Layer::Zone { finish.or(Some(BARE_FLOOR)) } else { finish };
+        let h = Hollow { up, finish, turn: if layer == Layer::Void { 0 } else { turn }, ..shaped(r, cut) };
         self.tried = Some(h.clone());
         self.measure = Some(format!("{} × {}", overlay::metres(geo::far(r[0], r[1])), overlay::metres(geo::far(r[1], r[2]))));
         h.check()?;
         let mut new = self.plan.clone();
-        new.hollows_mut(void).push(h);
+        new.hollows_mut(layer).push(h);
         Ok(self.rehung(new))
     }
 
-    pub(super) fn hollow(&self, void: bool, i: usize) -> Option<&Hollow> {
-        self.plan.hollows(void).get(i)
+    pub(super) fn hollow(&self, layer: Layer, i: usize) -> Option<&Hollow> {
+        self.plan.hollows(layer).get(i)
     }
 
     /// Its corners, and between two of them where another one can be pulled out.
-    pub(super) fn knobs(&self, void: bool, i: usize) -> Vec<Handle> {
-        let Some(h) = self.hollow(void, i) else { return Vec::new() };
+    pub(super) fn knobs(&self, layer: Layer, i: usize) -> Vec<Handle> {
+        let Some(h) = self.hollow(layer, i) else { return Vec::new() };
         let n = h.points.len();
         let z = self.plane();
         let handle = |grip: Grip, q: P| Handle { grip, at: [q[0], q[1], z], way: [0.0, 1.0], size: self.size_at(q) };
@@ -251,8 +285,8 @@ impl Editor {
     }
 
     /// Its corner goes where the pointer is; one there was not comes out of the side it is on.
-    pub(super) fn pull_knob(&mut self, void: bool, index: usize, knob: usize, new: bool, q: P, mods: Mods) {
-        let Some(was) = self.hollow(void, index) else { return };
+    pub(super) fn pull_knob(&mut self, layer: Layer, index: usize, knob: usize, new: bool, q: P, mods: Mods) {
+        let Some(was) = self.hollow(layer, index) else { return };
         let mut h = was.clone();
         if new {
             h.add(knob, geo::whole(q));
@@ -261,21 +295,24 @@ impl Editor {
         let n = h.points.len();
         let beside = [p(h.points[(k + n - 1) % n]), p(h.points[(k + 1) % n])];
         let room = self.room_at(was.inside());
-        let to = if mods.alt { p(geo::whole(q)) } else { corner(&self.plan, room, &beside, q, self.grid, self.near()) };
+        let to = if mods.alt { p(geo::whole(q)) } else {
+            let others: Vec<P> = beside.into_iter().chain(self.level_with(layer, Some(index))).collect();
+            corner(&self.plan, room, &self.along_stairs(layer), &others, q, self.grid, self.near())
+        };
         h.points[k] = geo::whole(to);
         self.measure = Some(beside.map(|b| overlay::metres(geo::far(b, to))).join(" · "));
         (self.knob, self.tried) = (Some(k), Some(h.clone()));
         let made = h.check().map(|()| {
             let mut plan = self.plan.clone();
-            plan.hollows_mut(void)[index] = h;
+            plan.hollows_mut(layer)[index] = h;
             self.rehung(plan)
         });
         self.would(made);
     }
 
     /// All of it, by so much: against a wall it comes near of.
-    pub(super) fn move_hollow(&mut self, void: bool, index: usize, moved: P, mods: Mods) {
-        let Some(was) = self.hollow(void, index) else { return };
+    pub(super) fn move_hollow(&mut self, layer: Layer, index: usize, moved: P, mods: Mods) {
+        let Some(was) = self.hollow(layer, index) else { return };
         let grid = self.step_of(mods);
         let mut by = [geo::snap(moved[0], grid), geo::snap(moved[1], grid)];
         let room = self.room_at(geo::add(was.inside(), moved)).or_else(|| self.room_at(was.inside()));
@@ -291,28 +328,53 @@ impl Editor {
                     by = geo::sub(by, geo::mul(n, least));
                 }
             }
+            for (a, b, n) in self.along_stairs(layer).iter().flat_map(sides) {
+                let at = |f: fn(f64, f64) -> f64, from: f64, u: P| was.points.iter().map(|q| geo::dot(geo::sub(geo::add(p(*q), by), a), u)).fold(from, f);
+                let (least, u) = (at(f64::min, f64::MAX, n), geo::unit(geo::sub(b, a)));
+                let beside = at(f64::min, f64::MAX, u) < geo::far(a, b) && at(f64::max, f64::MIN, u) > 0.0;
+                if beside && least.abs() < near {
+                    by = geo::sub(by, geo::mul(n, least));
+                }
+            }
         }
         let mut new = self.plan.clone();
-        for q in &mut new.hollows_mut(void)[index].points {
+        for q in &mut new.hollows_mut(layer)[index].points {
             *q = geo::whole(geo::add(p(*q), by));
         }
-        self.tried = Some(new.hollows(void)[index].clone());
-        let made = new.hollows(void)[index].check().map(|()| self.rehung(new));
+        self.tried = Some(new.hollows(layer)[index].clone());
+        let made = new.hollows(layer)[index].check().map(|()| self.rehung(new));
         self.would(made);
     }
 
+    /// The finish one shows: its own, else that of what is around it.
+    pub(super) fn coat_of(&self, plan: &Plan, layer: Layer, h: &Hollow) -> Coat {
+        if let Some(finish) = h.finish {
+            return Coat { finish, turn: h.turn };
+        }
+        let room = self.closed.iter().position(|c| c.has(h.inside())).and_then(|r| plan.rooms.get(r));
+        match layer {
+            Layer::Void => Coat { finish: h.rail(&self.house.coming(self.at)).unwrap_or(crate::finish::FRAME), turn: 0 },
+            Layer::Zone => Coat { finish: BARE_FLOOR, turn: h.turn },
+            Layer::Ceiling => room.map_or(Coat { finish: BARE_CEILING, turn: 0 }, |r| Coat { finish: r.ceiling, turn: r.ceiling_turn }),
+        }
+    }
+
     /// Another height, finish or roundness of it.
-    pub(super) fn hollow_as(&self, void: bool, index: usize, set: Set) -> Result<Plan, String> {
+    pub(super) fn hollow_as(&self, layer: Layer, index: usize, set: Set) -> Result<Plan, String> {
         let mut new = self.plan.clone();
-        let h = new.hollows_mut(void).get_mut(index).ok_or("rien à changer ici")?;
+        let own = self.hollow(layer, index).map(|h| self.coat_of(&self.plan, layer, h)).unwrap_or_default();
+        let h = new.hollows_mut(layer).get_mut(index).ok_or("rien à changer ici")?;
         match set {
             Set::Round { to } => h.set_round(self.knob.filter(|k| *k < h.points.len()), to),
-            Set::Rise { to } if !void => {
+            Set::Rise { to } if layer == Layer::Ceiling => {
                 let (least, most) = rises(&self.house, self.at, self.plan.height);
                 h.up = to.clamp(least, most);
             }
-            Set::Ceiling { finish } if !void => h.finish = Some(finish),
-            Set::Frame { finish } if void => h.finish = Some(finish),
+            Set::Ceiling { finish } if layer == Layer::Ceiling => Dab::finish(finish).on_hollow(h, own),
+            Set::Floor { finish } if layer == Layer::Zone => Dab::finish(finish).on_hollow(h, own),
+            Set::Way { on: Face::Ceiling, to } if layer == Layer::Ceiling => Dab::way(to).on_hollow(h, own),
+            Set::Way { on: Face::Floor, to } if layer == Layer::Zone => Dab::way(to).on_hollow(h, own),
+            Set::Frame { finish } if layer == Layer::Void => h.finish = Some(finish),
             _ => return Err("rien à changer ici".into()),
         }
         h.check()?;
@@ -341,8 +403,8 @@ impl Editor {
     }
 
     /// The same one beside it, where there is room.
-    pub(super) fn copy_hollow(&mut self, void: bool, index: usize) {
-        let Some(was) = self.hollow(void, index).cloned() else { return };
+    pub(super) fn copy_hollow(&mut self, layer: Layer, index: usize) {
+        let Some(was) = self.hollow(layer, index).cloned() else { return };
         let size = [0, 1].map(|k| {
             let all = || was.points.iter().map(|q| q[k]);
             all().max().unwrap_or(0) - all().min().unwrap_or(0) + 10
@@ -352,12 +414,12 @@ impl Editor {
             let mut h = was.clone();
             h.points.iter_mut().for_each(|q| *q = [q[0] + by[0], q[1] + by[1]]);
             let mut new = self.plan.clone();
-            new.hollows_mut(void).push(h);
+            new.hollows_mut(layer).push(h);
             let new = self.rehung(new);
             match self.allowed(&new) {
                 Ok(_) => {
                     self.keep(new);
-                    self.chosen = Some(Thing::Hollow { void, index: self.plan.hollows(void).len() - 1 });
+                    self.chosen = Some(Thing::Hollow { layer, index: self.plan.hollows(layer).len() - 1 });
                     return;
                 }
                 Err(w) => why = Some(w),
@@ -367,9 +429,9 @@ impl Editor {
     }
 
     /// Takes the corner that is picked out of it.
-    pub(super) fn without_knob(&mut self, void: bool, index: usize, knob: usize) {
+    pub(super) fn without_knob(&mut self, layer: Layer, index: usize, knob: usize) {
         let mut new = self.plan.clone();
-        let Some(h) = new.hollows_mut(void).get_mut(index) else { return };
+        let Some(h) = new.hollows_mut(layer).get_mut(index) else { return };
         if h.points.len() <= *CORNERS.start() {
             self.refused = Some("il faut au moins trois coins".into());
             return;

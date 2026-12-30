@@ -482,7 +482,7 @@ pub fn world_to_screen(cam: &CameraPose, world: [f32; 3]) -> Option<(f32, f32)> 
 
 /// The connection badge's text and colour: `players` are all those on the server, me included,
 /// `max` how many it takes, once it said so.
-pub fn badge(state: &ConnState, rtt_ms: Option<u64>, players: usize, max: Option<u8>, socket_error: Option<&str>) -> (String, Rgba) {
+pub fn badge(state: &ConnState, rtt_ms: Option<u64>, players: usize, max: Option<u16>, socket_error: Option<&str>) -> (String, Rgba) {
     match state {
         ConnState::Welcomed { .. } => {
             let ping = rtt_ms.map_or("- ms".to_string(), |r| format!("{r} ms"));

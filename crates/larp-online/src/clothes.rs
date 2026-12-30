@@ -162,12 +162,13 @@ pub struct Clothes {
 pub(crate) struct Held(usize);
 
 /// Whether the title's function is there: its own code, or the engine's faster lock put in its
-/// place after the start (`LARP_TTAS_SPINFIX`: a jump over the entry, traps over the rest of it).
-/// That one takes the same lock.
+/// place after the start (`LARP_TTAS_SPINFIX`: a jump over the entry, traps over the rest of it) or,
+/// in the converted game, by the conversion. That one takes the same lock.
 fn has_site(base: usize, s: &Site) -> bool {
     let at = base + s.rva;
     same(at, s.bytes)
         || (s.rva == LOCK && same(at, &[0xE9]) && (5..s.bytes.len()).all(|i| read::<u8>(at + i) == Some(0xCC)))
+        || (s.rva == LOCK && crate::engine::taken_over(base, s.rva, s.bytes))
 }
 
 impl Held {

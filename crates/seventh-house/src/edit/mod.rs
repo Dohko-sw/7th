@@ -58,7 +58,7 @@ pub use yard::{Do as YardDo, Step as YardStep, View as YardView, Yard, GARAGE_RI
 
 use crate::page::{Do, Face, Set, Tool, Walls};
 use crate::plan::{FLIGHTS, HEIGHTS, Item, Light, Opening, Plan, Stair, Stash};
-use crate::hollow::Hollow;
+use crate::hollow::{Hollow, Layer};
 use crate::uses::Use;
 use walls::Mark;
 
@@ -82,7 +82,7 @@ pub enum Thing {
     Stair(usize),
     Stash(usize),
     /// Cut in the floor, or in the ceiling.
-    Hollow { void: bool, index: usize },
+    Hollow { layer: Layer, index: usize },
 }
 
 /// What the player does with the pointer, this frame.
@@ -126,6 +126,11 @@ pub enum Held {
     Stair { index: Option<usize>, stair: Stair },
     /// So is this.
     Stash { index: Option<usize>, stash: Stash },
+}
+
+/// A turn the plan can hold.
+fn whole_turn(turn: i32) -> i32 {
+    geo::round_turn(f64::from(turn)).round() as i32
 }
 
 /// Virtual keys.
@@ -203,7 +208,7 @@ pub struct Editor {
     /// The finish of the stairs in hand.
     steps: u8,
     /// What was painted last, and with what: the pot is taken up again as it was.
-    pot: (Face, u8),
+    pot: (Face, u8, i32),
     /// How the next door stands open.
     swing: Option<u8>,
     /// The editor's own light is on.
@@ -328,7 +333,7 @@ impl Editor {
             by_hand: false,
             lift: 0,
             steps: graph::BARE_FLOOR,
-            pot: (Face::Wall, 2),
+            pot: (Face::Wall, 2, 0),
             swing: Some(0),
             lit: true,
             last: Pointer::default(),
@@ -519,7 +524,7 @@ impl Editor {
             Thing::Entry => true,
             Thing::Stair(i) => i < p.stairs.len(),
             Thing::Stash(i) => i < p.stashes.len(),
-            Thing::Hollow { void, index } => index < p.hollows(void).len(),
+            Thing::Hollow { layer, index } => index < p.hollows(layer).len(),
         });
         self.lower();
     }
@@ -602,7 +607,7 @@ impl Editor {
     /// A key just pressed; whether it did something. Escape that lets go of nothing says `false`:
     /// the player wants out.
     pub fn key(&mut self, key: u8, mods: Mods) -> bool {
-        let by = if self.turns_stairs() && !mods.alt { 90 } else { 15 };
+        let by = if mods.alt { 15 } else if self.turns_stairs() { 90 } else if self.turns_finish() { 45 } else { 15 };
         let by = if mods.shift { -by } else { by };
         match key {
             vk::ESCAPE => return self.cancel(),
@@ -616,7 +621,7 @@ impl Editor {
             b'H' => self.take(Tool::Select),
             b'B' => self.take(Tool::Wall),
             b'N' => self.take(Tool::Room { is: Use::Other }),
-            b'P' => self.take(Tool::Paint { on: self.pot.0, finish: self.pot.1 }),
+            b'P' => self.take(Tool::Paint { on: self.pot.0, finish: self.pot.1, turn: self.pot.2 }),
             b'L' => self.command(Do::Lit { on: !self.lit }),
             b'K' => self.take(Tool::Remove),
             b'X' => self.take(Tool::Cut),
@@ -649,8 +654,8 @@ impl Editor {
             Do::Delete => {
                 if let Some(corner) = self.corner {
                     self.join(corner);
-                } else if let (Some(Thing::Hollow { void, index }), Some(knob)) = (self.chosen, self.knob) {
-                    self.without_knob(void, index, knob);
+                } else if let (Some(Thing::Hollow { layer, index }), Some(knob)) = (self.chosen, self.knob) {
+                    self.without_knob(layer, index, knob);
                 } else if let Some(t) = self.chosen {
                     self.take_away(t);
                 }
@@ -666,7 +671,7 @@ impl Editor {
                 let new = match (self.chosen, set) {
                     (Some(Thing::Item(i)), Set::Turn { to }) => Ok(self.turned(i, to, !live)),
                     (Some(Thing::Stair(i)), set) => self.stair_as(i, set),
-                    (Some(Thing::Hollow { void, index }), set) if !matches!(set, Set::Height { .. }) => self.hollow_as(void, index, set),
+                    (Some(Thing::Hollow { layer, index }), set) if !matches!(set, Set::Height { .. }) => self.hollow_as(layer, index, set),
                     _ => change::set(&self.plan, &self.closed, &self.sizes, self.chosen, set).map_err(String::from),
                 };
                 match new.and_then(|n| self.allowed(&n).map(|h| (n, h))) {
@@ -744,16 +749,16 @@ impl Editor {
                 let known = |f: Option<u8>| f.filter(|f| *f < crate::plan::FINISHES);
                 Tool::Opening { hole, style, wide: wide.clamp(40, 600), high, sill: sill.clamp(0, 500), leaf: known(leaf), frame: known(frame) }
             }
-            Tool::Paint { on, finish } => {
-                self.pot = (on, finish.min(crate::plan::FINISHES - 1));
-                Tool::Paint { on, finish: self.pot.1 }
+            Tool::Paint { on, finish, turn } => {
+                self.pot = (on, finish.min(crate::plan::FINISHES - 1), whole_turn(turn));
+                Tool::Paint { on, finish: self.pot.1, turn: self.pot.2 }
             }
             Tool::Stair { flight, wide } => Tool::Stair { flight, wide: wide.clamp(*FLIGHTS.start(), *FLIGHTS.end()) },
-            Tool::Hollow { void: true, .. } if self.at == 0 => {
+            Tool::Hollow { layer: Layer::Void, .. } if self.at == 0 => {
                 self.refused = Some("une mezzanine se fait à l'étage : ajoute un étage, puis trace le vide".into());
                 Tool::Select
             }
-            Tool::Hollow { void, cut, up, finish } => Tool::Hollow { void, cut, up, finish: finish.filter(|f| *f < crate::plan::FINISHES) },
+            Tool::Hollow { layer, cut, up, finish, turn } => Tool::Hollow { layer, cut, up, finish: finish.filter(|f| *f < crate::plan::FINISHES), turn: whole_turn(turn) },
             Tool::Entry if self.at > 0 => {
                 self.refused = Some("on arrive toujours au rez-de-chaussée".into());
                 Tool::Select
@@ -821,7 +826,7 @@ impl Editor {
                 (self.turn, self.steps) = (s.turn, s.finish);
             }
             Some(Thing::Stash(_)) => self.take(Tool::Stash),
-            Some(Thing::Hollow { void, index }) => self.copy_hollow(void, index),
+            Some(Thing::Hollow { layer, index }) => self.copy_hollow(layer, index),
             _ => self.refused = Some("choisis un meuble, une ouverture, une lumière ou un escalier".into()),
         }
     }

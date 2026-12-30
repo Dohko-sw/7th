@@ -5,13 +5,13 @@ type Piece = { next: number; of: number; data: string }
 const known = new Map<number, Promise<string>>()
 
 /** Comes in pieces; kept until the page is closed. */
-function photo(id: number): Promise<string> {
+function photo(id: number, route: string): Promise<string> {
   let p = known.get(id)
   if (!p) {
     p = (async () => {
       const bytes: string[] = []
       for (let at = 0, of = 1; at < of; ) {
-        const piece = await ask<Piece>('crew.photo', { id, at })
+        const piece = await ask<Piece>(route, { id, at })
         if (piece.next <= at) break
         bytes.push(atob(piece.data))
         ;({ next: at, of } = piece)
@@ -29,13 +29,13 @@ function photo(id: number): Promise<string> {
 import { ref, watch } from 'vue'
 import { House } from 'lucide-vue-next'
 
-const props = defineProps<{ id: number; has: boolean }>()
+const props = defineProps<{ id: number; has: boolean; route?: string }>()
 const src = ref('')
 watch(
   () => props.id,
   (id) => {
     src.value = ''
-    if (props.has) void photo(id).then((s) => id === props.id && (src.value = s), () => {})
+    if (props.has) void photo(id, props.route ?? 'crew.photo').then((s) => id === props.id && (src.value = s), () => {})
   },
   { immediate: true },
 )

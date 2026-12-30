@@ -76,10 +76,43 @@ fn a_door_the_game_keeps_locked_is_opened_by_the_group() {
     let me = r.g.player.unwrap();
     r.g.coords.insert(me, [30.0, 10.2, 10.0]);
     r.frames(60);
-    assert_eq!(desk().offer.as_deref(), Some("Ouvrir à clé"));
+    // It is open for everyone, and theirs to lock.
+    assert_eq!(r.g.bolted, [(3, Some(false))]);
+    r.g.map_doors[2].flags = 0;
+    r.frames(60);
+    assert_eq!(desk().offer.as_deref(), Some("Fermer à clé"));
     r.g.coords.insert(me, [30.0, 14.0, 10.0]);
     r.frames(2);
     assert_eq!(desk().offer, None);
+}
+
+#[test]
+fn what_the_game_keeps_closed_is_open_but_where_there_is_something_to_rob() {
+    let mut r = Run::new(false);
+    let shut = MapDoor::LOCKED | MapDoor::STILL;
+    let bank = [-722.3, -176.6, 5.1];
+    r.g.map_doors = vec![MapDoor { flags: shut, ..door(7, -660.0, -176.0) }, MapDoor { id: 8, at: bank, flags: shut }, door(9, -655.0, -176.0)];
+    let me = r.g.player.unwrap();
+    r.g.coords.insert(me, [-665.0, -176.0, 6.0]);
+    r.push(&Push::Homes(vec![]));
+    r.frames(60);
+    assert_eq!(r.g.bolted, [(7, Some(false))], "no home is near, and none is needed");
+    let me = r.g.player;
+    r.h.leave(&mut r.g, me);
+    assert_eq!(r.g.bolted[1..], [(7, None)]);
+}
+
+#[test]
+fn a_house_of_the_map_is_told_at_its_door_and_has_no_way_in_of_ours() {
+    let mut r = Run::new(false);
+    let me = r.g.player.unwrap();
+    r.g.coords.insert(me, [1.0, 0.0, 10.0]);
+    r.push(&Push::Homes(vec![Home { shell: talk::NO_SHELL, rent: 90, rent_only: true, ..home(Owner::Free) }]));
+    r.frames(3);
+    assert_eq!(desk().offer.as_deref(), Some("Loft, à louer"));
+    r.push(&Push::Homes(vec![Home { shell: talk::NO_SHELL, unlocked: true, ..home(Owner::Me) }]));
+    r.frames(3);
+    assert!(!desk().change, "its doors are locked one by one");
 }
 
 #[test]

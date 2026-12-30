@@ -250,6 +250,8 @@ pub mod id {
     pub const GIVE_WEAPON_TO_PED: Id = id(0xF6B9_0B9A_3B4F_8493, "_GIVE_WEAPON_TO_PED_BY_DESCRIPTOR", 10);
     /// `(ped, h weapon)` -> h, 0 for one that takes none.
     pub const GET_PED_AMMO_TYPE: Id = id(0xCD94_608B_8015_2C74, "GET_PED_AMMO_TYPE_FROM_WEAPON", 3);
+    /// `(f x, f y)` -> f, of the whole map without loading it: see [`crate::relief`]
+    pub const GET_APPROX_HEIGHT: Id = id(0x1275_4704_D63D_B404, "GET_APPROX_HEIGHT_FOR_POINT", 2);
     /// `(v from, ptr height, ptr normal)`
     pub const GET_GROUND_Z: Id = id(0x9CE6_1954_D5D6_3565, "GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD", 4);
     /// `(v from, v to, i what hides, e not this one, i options)` -> a handle, 0 or less: none
@@ -569,7 +571,7 @@ const STILL: [u32; 15] = [
 ];
 
 /// Every command, for the check at install.
-pub const ALL: [Id; 254] = [
+pub const ALL: [Id; 255] = [
     id::SHOOT_TRIGGER_AT_COORDS,
     id::SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER,
     id::SET_VEHICLE_IS_STOLEN,
@@ -824,6 +826,7 @@ pub const ALL: [Id; 254] = [
     id::GET_GROUND_Z,
     id::SIGHT_TEST,
     id::SIGHT_RESULT,
+    id::GET_APPROX_HEIGHT,
 ];
 
 /// The names of the commands `has` does not know.
@@ -1063,6 +1066,10 @@ pub trait Game {
     /// Health up by `part` of the most the ped may have.
     fn heal(&mut self, ped: Entity, part: f32);
     fn repair(&mut self, vehicle: Entity);
+    /// The coarse height of the map, loaded or not.
+    fn far_height(&mut self, _x: f32, _y: f32) -> Option<f32> {
+        None
+    }
     /// The height of the ground under a place, if any is loaded.
     fn ground(&mut self, from: [f32; 3]) -> Option<f32>;
     /// Whether nothing stands between two places; `None`: it cannot be told.
@@ -2134,6 +2141,10 @@ impl Game for GameNatives {
         found.filter(|f| *f && z.is_finite() && z.abs() >= 0.1).map(|_| z)
     }
 
+    fn far_height(&mut self, x: f32, y: f32) -> Option<f32> {
+        self.call(&id::GET_APPROX_HEIGHT, &[f32_cell(x), f32_cell(y)]).map(|r| f32::from_bits(r[0] as u32))
+    }
+
     fn sees(&mut self, from: [f32; 3], to: [f32; 3]) -> Option<bool> {
         // The map, vehicles, people, objects and glass; what one walks through hides nothing.
         const HIDES: u64 = 1 | 2 | 4 | 8 | 16;
@@ -2950,7 +2961,7 @@ mod tests {
         assert_eq!(id::GET_IS_LOADING_SCREEN_ACTIVE.hash, larp_weather::game::id::GET_IS_LOADING_SCREEN_ACTIVE);
         assert_eq!(id::IS_SCREEN_FADED_OUT.hash, larp_weather::game::id::IS_SCREEN_FADED_OUT);
         assert_eq!(id::GET_GAME_TIMER.hash, larp_weather::game::id::GET_GAME_TIMER);
-        assert_eq!(ALL.len(), 254);
+        assert_eq!(ALL.len(), 255);
         assert_eq!(PHONE_ACTION, crate::clothes::joaat("input_", "phone"));
         // As FasterMP has seen them work: jump, enter, attack, aim, strike, grapple.
         assert_eq!(STILL[4..10], [0xD9D0_E1C0, 0xCEFD_9220, 0x07CE_1E61, 0xF84F_A74F, 0xB2F3_77E8, 0x2277_FAE9]);

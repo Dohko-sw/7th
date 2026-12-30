@@ -26,6 +26,9 @@ pub(crate) mod warp;
 pub(crate) use warp::install as install_warp;
 
 pub(crate) const PLAYER_PED_ID: Native = Native { rva: 0x4504480, cells: 0 };
+/// The build the online mode and the Discord presence know (`larp_game`'s 1.0.2.1), by its BLAKE3.
+pub const BUILD_1021_BLAKE3: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
+
 pub(super) const DOES_ENTITY_EXIST: Native = Native { rva: 0x3C07510, cells: 2 };
 const GET_VEHICLE_PED_IS_USING: Native = Native { rva: 0x4BF5050, cells: 3 };
 pub(super) const GET_ENTITY_COORDS: Native = Native { rva: 0x3C09D00, cells: 3 };
@@ -79,20 +82,20 @@ pub struct WeatherState {
 }
 
 #[repr(C)]
-struct NativeContext {
-    args: *mut u64,
-    ret: *mut u64,
-    argc: i32,
+pub(crate) struct NativeContext {
+    pub(crate) args: *mut u64,
+    pub(crate) ret: *mut u64,
+    pub(crate) argc: i32,
     retc: i32,
 }
 
 #[repr(align(16))]
-struct Cells([u64; 8]);
+struct Cells([u64; 16]);
 
-type NativeFn = unsafe extern "system" fn(*mut c_void);
+pub(crate) type NativeFn = unsafe extern "system" fn(*mut c_void);
 
 pub(crate) unsafe fn call_native(base: usize, native: Native, args: &[u64]) -> Option<[u64; 4]> {
-    if base == 0 || native.cells != args.len() || args.len() > 8 {
+    if base == 0 || native.cells != args.len() || args.len() > 16 {
         return None;
     }
     let addr = if native.rva == PLAYER_PED_ID.rva {
@@ -103,9 +106,9 @@ pub(crate) unsafe fn call_native(base: usize, native: Native, args: &[u64]) -> O
     if addr == 0 {
         return None;
     }
-    let mut in_cells = Cells([0; 8]);
+    let mut in_cells = Cells([0; 16]);
     in_cells.0[..args.len()].copy_from_slice(args);
-    let mut out_cells = Cells([0; 8]);
+    let mut out_cells = Cells([0; 16]);
     let mut ctx = NativeContext {
         args: in_cells.0.as_mut_ptr(),
         ret: out_cells.0.as_mut_ptr(),
@@ -274,6 +277,19 @@ unsafe fn step_route(ctx: *mut c_void) {
     if crate::bench_route::wants_tick() && unsafe { is_script_call(ctx) } {
         crate::bench_route::on_script_tick(TITLE_BASE.load(Ordering::Acquire));
     }
+    if crate::online::active() {
+        if unsafe { is_script_call(ctx) } {
+            crate::online::on_script_tick();
+        }
+    } else if crate::doing::active() && unsafe { is_script_call(ctx) } {
+        crate::doing::on_script_tick();
+    }
+}
+
+/// The address that runs `PLAYER_PED_ID` as it was (the baked continuation), or 0 when the script
+/// tick is not bound. For the online client's own calls of the command.
+pub(crate) fn original_player_ped_id() -> usize {
+    if DETOUR_INSTALLED.load(Ordering::Acquire) { ORIG_PLAYER_PED_ID.load(Ordering::Acquire) } else { 0 }
 }
 
 pub(crate) unsafe extern "system" fn player_ped_id_detour(ctx: *mut c_void) {
@@ -351,6 +367,10 @@ fn standalone_mod_loaded() -> bool {
 }
 
 pub(crate) fn ped_detour_allowed(deferred_mods: &crate::mods::DeferredMods) -> bool {
+    // The online client ticks from this hook, whatever else is asked.
+    if crate::online::wanted() {
+        return true;
+    }
     // Bench mode depends only on the keys, including when the values are empty.
     let bench_mode = larp_gpu::overlay::ingame::bench_mode(
         std::env::vars_os()
@@ -705,8 +725,8 @@ mod tests {
     }
 
     fn script_calls_player_ped_id(argc: i32) {
-        let mut args = Cells([0; 8]);
-        let mut ret = Cells([0; 8]);
+        let mut args = Cells([0; 16]);
+        let mut ret = Cells([0; 16]);
         let mut ctx = NativeContext { args: args.0.as_mut_ptr(), ret: ret.0.as_mut_ptr(), argc, retc: 4 };
         unsafe { player_ped_id_detour((&raw mut ctx).cast()) };
     }
@@ -762,6 +782,19 @@ mod tests {
         ORIG_PLAYER_PED_ID.store(0, Ordering::Release);
         TITLE_BASE.store(0, Ordering::Release);
         std::fs::remove_file(path).unwrap();
+    }
+
+    /// The library once had an empty online mode in place of the real one, and said nothing of it.
+    #[test]
+    fn the_native_startup_has_the_online_mode_and_the_presence() {
+        let run = include_str!("run.rs");
+        let at = |what: &str| run.find(what).unwrap_or_else(|| panic!("{what} is not called"));
+        let bound = at("v2.initialize(&image");
+        assert!(bound < at("crate::online::install(") && at("crate::online::install(") < at("crate::doing::install("));
+        assert!(at("crate::doing::install(") < at("\n    start();\n"));
+        let lib = include_str!("../lib.rs");
+        assert!(lib.contains("#[cfg(feature = \"online\")]\nmod online;"));
+        assert_eq!(original_player_ped_id(), 0, "no tick before the baked hook is bound");
     }
 
     #[test]

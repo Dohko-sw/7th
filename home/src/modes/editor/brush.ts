@@ -9,17 +9,28 @@ export const brush = reactive({ tab: 'furniture' as Tab, of: 'wall' as Face, cho
 
 /** The finish last taken for each surface: going from one to the other gives it back. */
 const last = reactive({ wall: 2, floor: 18, ceiling: 1, leaf: 16, frame: 1 })
-const surface = (of: Face): Exclude<Face, 'walls'> => (of === 'walls' ? 'wall' : of)
+/** Which way each goes, in degrees to the left. */
+export const way = reactive({ wall: 0, floor: 0, ceiling: 0, leaf: 0, frame: 0 })
+export const surface = (of: Face): Exclude<Face, 'walls'> => (of === 'walls' ? 'wall' : of)
 /** The pot in hand, for that surface; with this finish, or its last one. */
 export function pot(of: Face, finish = last[surface(of)]): void {
   last[surface(of)] = finish
   ;[brush.of, brush.chosen] = [of, false]
-  take({ kind: 'paint', on: of, finish })
+  take({ kind: 'paint', on: of, finish, turn: way[surface(of)] })
 }
 /** The game took it up by itself: the pot's key, the eyedropper. */
-export function potted(of: Face, finish: number): void {
-  last[surface(of)] = finish
+export function potted(of: Face, finish: number, turn: number): void {
+  ;[last[surface(of)], way[surface(of)]] = [finish, turn]
   ;[brush.tab, brush.of, brush.chosen] = ['finishes', of, false]
+}
+
+/** A part of the floor in the pot's finish, its picture turned as the pot's: drawn, not poured. */
+export const zone = reactive({ cut: 'square' as Cut })
+export function lay(to: { cut?: Cut; finish?: number } = {}): void {
+  if (to.cut) zone.cut = to.cut
+  if (to.finish !== undefined) last.floor = to.finish
+  ;[brush.of, brush.chosen] = ['floor', false]
+  take({ kind: 'hollow', layer: 'zone', cut: zone.cut, finish: last.floor, turn: way.floor })
 }
 
 /** What the next doors and windows are made of. */

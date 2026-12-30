@@ -525,8 +525,12 @@ pub fn run(
     crate::audio_cmd_ring::start(image.base());
     crate::rain::install(&rva_hash_hex, image.base(), image.info().size_of_image as usize, true);
     crate::pc_binds::install(&rva_hash_hex, image.base());
+    crate::online::install(&rva_hash_hex, image.base());
+    crate::doing::install(&rva_hash_hex, image.base());
     crate::phone_exposure::install(&rva_hash_hex, image.base());
     crate::frustum::install(&rva_hash_hex, image.base());
+    crate::aim_vignette::install(&rva_hash_hex, image.base());
+    crate::sunshadow::install(image.base(), image.info().size_of_image as usize);
     crate::loading_guard::install(image.base());
     observe_frames(trace_jobs);
     larp_hle::modules::lifecycle::log_at_exit(larp_hle::hal_bridge::log_exit_summary);

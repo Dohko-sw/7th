@@ -66,6 +66,8 @@ launcher draws a few hundred rectangles. `rfd` for the folder picker.
   (see `docs/dohko-changes.md`), each with its default and a "défaut" state
   that removes the key, plus free-form extra overrides. Saving writes the
   same `lmb.toml` as the Réglages screen.
+- **New engine**: made from the player's own game before the first start (`native_beside.rs`), with a
+  switch in Réglages, Démarrage et labo. See `docs/dohko-changes.md`.
 - **Benchmark**: the native benchmark's launcher side (`docs/benchmark.md`,
   section 6), described in its own section below.
 - **Logs**: tail of `logs/play.log.err` with a level filter, the parsed

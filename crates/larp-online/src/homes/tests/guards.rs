@@ -31,7 +31,7 @@ struct Yard {
 impl Yard {
     /// The guards of the first tier, all of them this game's to make.
     fn new(foe: bool) -> Yard {
-        let site = Site { zone: vec![[0.0, 0.0, 10.0], [40.0, 0.0, 10.0], [40.0, 30.0, 10.0], [0.0, 30.0, 10.0]], garage: None, exit: None, spots: vec![] };
+        let site = Site { zone: vec![[0.0, 0.0, 10.0], [40.0, 0.0, 10.0], [40.0, 30.0, 10.0], [0.0, 30.0, 10.0]], garage: None, exit: None, spots: vec![], doors: vec![] };
         let home = Home { id: BASE, door: DOOR, name: "Le Dépôt".into(), group: Some("Nord".into()), base: true, site: Some(site), ..super::home(Owner::Other) };
         let mut g = FakeGame::in_world();
         g.ground = Some(10.0);

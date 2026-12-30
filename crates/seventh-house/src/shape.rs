@@ -9,7 +9,7 @@ use std::hash::{DefaultHasher, Hasher};
 
 use crate::finish::{self, BARE_CEILING, BARE_FLOOR, FRAME, LEAF, STEEL};
 use crate::hollow::Hollow;
-use crate::plan::{Hole, Plan, SLAB};
+use crate::plan::{Coat, Hole, Plan, SLAB};
 use crate::rooms::{self, along, far, left, sub, Corner as Meet, Cut, Graph, Rooms, Way, P2};
 
 mod stairs;
@@ -166,6 +166,8 @@ struct Build {
     base: f64,
     /// What is added now is under the storey one is on.
     grey: bool,
+    /// The sine and the cosine of how much the pictures are turned now.
+    turned: Option<(f64, f64)>,
 }
 
 fn less(a: P3, b: P3) -> P3 {
@@ -203,7 +205,22 @@ fn cut_off(p: &[P3], f: impl Fn(P3) -> f64) -> Vec<P3> {
     out
 }
 
+/// Where a picture turned to the left, for who looks at it, is at a place. Down is above 0.
+fn spun(turned: Option<(f64, f64)>, [u, v]: [f64; 2]) -> [f64; 2] {
+    turned.map_or([u, v], |(sin, cos)| [u * cos - v * sin, v * cos + u * sin])
+}
+
 impl Build {
+    /// The finish of what is added next, turned as it is there: until the next one, or [`Build::straight`].
+    fn wear(&mut self, coat: Coat) -> Skin {
+        self.turned = (coat.turn != 0).then(|| f64::from(coat.turn).to_radians().sin_cos());
+        Skin::Finish(coat.finish)
+    }
+
+    fn straight(&mut self) {
+        self.turned = None;
+    }
+
     fn part(&mut self, skin: Skin, room: usize) -> &mut Part {
         let skin = match skin {
             Skin::Finish(id) if self.grey => Skin::Grey(finish::tone(id)),
@@ -295,12 +312,12 @@ impl Build {
     /// The same whose sides have more corners: heights, going up.
     #[allow(clippy::too_many_arguments)]
     fn column(&mut self, skin: Skin, a: P2, b: P2, first: &[f64], second: &[f64], normal: P2, from: f64) {
-        let (d, s) = (rooms::unit(sub(b, a)), skin.scale());
+        let (d, s, turned) = (rooms::unit(sub(b, a)), skin.scale(), self.turned);
         // To the right for who looks at it.
         let way = if d[0] * normal[1] - d[1] * normal[0] > 0.0 { -1.0 } else { 1.0 };
         let uv = move |p: P3| {
             let t = (p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1];
-            [way * (from + t) * s, -p[2] * s]
+            spun(turned, [way * (from + t) * s, -p[2] * s])
         };
         let n = up(normal, 0.0);
         if first.len() == 2 && second.len() == 2 {
@@ -323,10 +340,10 @@ impl Build {
 
     /// A level face, seen from above or from below.
     fn level(&mut self, skin: Skin, p: &[P2], z: f64, above: bool) {
-        let s = skin.scale();
+        let (s, turned) = (skin.scale(), self.turned);
         let side = if above { -1.0 } else { 1.0 };
         let p: Vec<P3> = p.iter().map(|p| up(*p, z)).collect();
-        self.flat(skin, &p, [0.0, 0.0, if above { 1.0 } else { -1.0 }], |p| [p[0] * s, side * p[1] * s]);
+        self.flat(skin, &p, [0.0, 0.0, if above { 1.0 } else { -1.0 }], |p| spun(turned, [p[0] * s, side * p[1] * s]));
     }
 
     /// A box along a wall: `t` along it, `o` to its left, `z` up.
@@ -474,18 +491,21 @@ fn made(plan: &Plan, storey: Option<usize>, down: &[bool], open: bool, from_unde
         if !hidden {
             let down = if n == on.unwrap_or(0) && down.len() == l.plan.walls.len() { down } else { &[] };
             l.draw(b, down, open || under, !under && (open || down.contains(&true)), [&wells[n], &wells[n + 1]]);
+            let voids: Vec<wells::Well> = l.plan.voids.iter().flat_map(Hollow::pieces).collect();
             for w in plan.wells(n) {
-                wells::edges(b, &w);
+                wells::edges(b, &w, &voids);
             }
             if n > 0 && (open || on.is_some()) {
                 l.band(b);
             }
         }
         for h in &l.plan.voids {
-            wells::void(b, l, h, &mut solids);
+            let near: Vec<&stairs::Laid> = coming.iter().filter(|s| l.together(s.middle(), h.inside())).collect();
+            wells::void(b, l, h, h.rail(&plan.coming(n)).unwrap_or(FRAME), &near, &mut solids);
         }
         for s in &coming {
-            s.guard(b, l, &mut solids);
+            let near = l.plan.voids.iter().filter(|h| l.together(s.middle(), h.inside()));
+            s.guard(b, l, &near.flat_map(Hollow::pieces).collect::<Vec<_>>(), &mut solids);
         }
         for s in &laid {
             s.draw(b, l, &mut solids);
@@ -568,7 +588,7 @@ impl Level {
             // A wall that goes over it, from below.
             for (e, edge) in g.edges.iter().enumerate() {
                 for p in footprint(g, &self.plain, e) {
-                    fan(b, Skin::Finish(edge.left), &wells::within(&p, w), 0.0, false);
+                    fan(b, Skin::Finish(edge.left.finish), &wells::within(&p, w), 0.0, false);
                 }
             }
         }
@@ -668,7 +688,7 @@ fn walls(b: &mut Build, g: &Graph, all: &[Side], cuts: &[Vec<Cut>], tall: &[f64]
         let edge = &g.edges[w / 2];
         let (back, len, d) = (w % 2 == 1, g.length(w), g.heading(w));
         let normal = left(d);
-        let skin = Skin::Finish(if back { edge.right } else { edge.left });
+        let skin = b.wear(if back { edge.right } else { edge.left });
         // Where a point of the way is along the whole wall, counted on this way.
         let from = |t: f64| if back { t - len - edge.from } else { t + edge.from };
         if let Some((p, q)) = side.cap {
@@ -701,6 +721,7 @@ fn walls(b: &mut Build, g: &Graph, all: &[Side], cuts: &[Vec<Cut>], tall: &[f64]
             b.column(skin, side.at(d, at), side.last, &edges, &[0.0, h], normal, from(at));
         }
     }
+    b.straight();
 }
 
 fn skirting(b: &mut Build, g: &Graph, w: Way, wall: &Side, out: &Side, cuts: &[Cut]) {
@@ -741,11 +762,12 @@ fn opening(b: &mut Build, plan: &Plan, g: &Graph, e: usize, c: &Cut, inner: bool
     let (o, half) = (&plan.openings[c.opening], edge.half);
     let l = left(d);
     let p = |t: f64, o: f64| along(along(at, d, t), l, o);
-    let skins = match o.kind {
+    let coats = match o.kind {
         Hole::Arch => [edge.left, edge.right],
-        Hole::Door | Hole::Window => [o.frame.unwrap_or(FRAME); 2],
-    }.map(Skin::Finish);
-    for (skin, out) in [(skins[0], half), (skins[1], -half)] {
+        Hole::Door | Hole::Window => [Coat { finish: o.frame.unwrap_or(FRAME), turn: 0 }; 2],
+    };
+    for (coat, out) in [(coats[0], half), (coats[1], -half)] {
+        let skin = b.wear(coat);
         b.upright(skin, p(c.from, 0.0), p(c.from, out), [c.sill, c.top], d, 0.0);
         b.upright(skin, p(c.to, 0.0), p(c.to, out), [c.sill, c.top], [-d[0], -d[1]], 0.0);
         let flat = [p(c.from, 0.0), p(c.to, 0.0), p(c.to, out), p(c.from, out)];
@@ -756,6 +778,7 @@ fn opening(b: &mut Build, plan: &Plan, g: &Graph, e: usize, c: &Cut, inner: bool
             b.level(skin, &flat, c.top, false);
         }
     }
+    b.straight();
     let frame = Skin::Finish(o.frame.unwrap_or(FRAME));
     let wood = Skin::Finish(o.leaf.unwrap_or(LEAF));
     let mut block = |skin, t, o, z| b.block(skin, at, d, t, o, z);
@@ -948,35 +971,37 @@ fn leaf(block: &mut impl FnMut(Skin, [f64; 2], [f64; 2], [f64; 2]), wood: Skin, 
 
 fn floors(b: &mut Build, l: &Level, ceilings: bool, wells: [&[wells::Well]; 2]) {
     let (plan, rooms, h) = (&l.plan, &l.rooms, l.h);
-    let mut chosen = vec![(BARE_FLOOR, BARE_CEILING); rooms.all.len()];
+    let (bare, over) = (Coat { finish: BARE_FLOOR, turn: 0 }, Coat { finish: BARE_CEILING, turn: 0 });
+    let mut chosen = vec![(bare, over); rooms.all.len()];
     for r in plan.rooms.iter().rev() {
         if let Some(i) = rooms.holding([r.at[0] as f32, r.at[1] as f32]) {
-            chosen[i] = (r.floor, r.ceiling);
+            chosen[i] = (Coat { finish: r.floor, turn: r.floor_turn }, Coat { finish: r.ceiling, turn: r.ceiling_turn });
         }
     }
     // Where the ceiling is at another height, it is not at this one.
     let cut: Vec<wells::Well> = if ceilings { wells[1].iter().cloned().chain(plan.ceilings.iter().flat_map(Hollow::pieces)).collect() } else { Vec::new() };
     for c in plan.ceilings.iter().filter(|_| ceilings) {
-        let own = rooms.find(c.inside()).map_or(BARE_CEILING, |i| chosen[i].1);
+        let own = rooms.find(c.inside()).map_or(over, |i| chosen[i].1);
         wells::recess(b, c, own, h);
     }
+    let zones: Vec<(Coat, Vec<wells::Well>)> = plan.zones.iter().map(|z| (Coat { finish: z.finish.unwrap_or(BARE_FLOOR), turn: z.turn }, z.pieces())).collect();
     for (room, (floor, ceiling)) in rooms.all.iter().zip(chosen) {
-        let all = rooms::floor(room);
-        let all: Vec<&[P2]> = all.iter().map(|t| &t[..]).collect();
-        wells::cover(b, Skin::Finish(floor), &all, wells[0], 0.0, true);
+        let all: Vec<Vec<P2>> = rooms::floor(room).iter().map(|t| t.to_vec()).collect();
         if ceilings {
-            wells::cover(b, Skin::Finish(ceiling), &all, &cut, h, false);
+            wells::cover(b, all.iter().map(|t| (ceiling, t.clone())).collect(), &cut, h, false);
         }
+        wells::cover(b, wells::zoned(floor, all, &zones), wells[0], 0.0, true);
     }
     if rooms.all.is_empty() {
         // Walls being drawn: something to stand on all the same.
         let (low, high) = extent(&rooms.graph);
-        let all = [low, [high[0], low[1]], high, [low[0], high[1]]];
-        wells::cover(b, Skin::Finish(BARE_FLOOR), &[&all], wells[0], 0.0, true);
+        let all = vec![low, [high[0], low[1]], high, [low[0], high[1]]];
         if ceilings {
-            wells::cover(b, Skin::Finish(BARE_CEILING), &[&all], &cut, h, false);
+            wells::cover(b, vec![(over, all.clone())], &cut, h, false);
         }
+        wells::cover(b, vec![(bare, all)], wells[0], 0.0, true);
     }
+    b.straight();
 }
 
 /// The walls as boxes, less the openings one goes through.
@@ -1055,7 +1080,7 @@ mod tests {
     }
 
     fn wall(a: [i32; 2], b: [i32; 2], thick: i32) -> Wall {
-        Wall { a, b, thick, left: 3, right: 12 }
+        Wall { a, b, thick, left: 3, right: 12, ..Default::default() }
     }
 
     fn hole(wall: usize, kind: Hole, style: u8, at: i32, wide: i32, sill: i32, high: i32) -> Opening {
@@ -1126,8 +1151,8 @@ mod tests {
         let mut walls = Vec::new();
         for i in 0..80 {
             let at = -2_900 + i * 73;
-            walls.push(Wall { a: [at, -3_000], b: [at, 3_000], thick: 10, left: (i % 32) as u8, right: 5 });
-            walls.push(Wall { a: [-3_000, at], b: [3_000, at], thick: 12, left: 7, right: (i % 32) as u8 });
+            walls.push(Wall { a: [at, -3_000], b: [at, 3_000], thick: 10, left: (i % 32) as u8, right: 5, ..Default::default() });
+            walls.push(Wall { a: [-3_000, at], b: [3_000, at], thick: 12, left: 7, right: (i % 32) as u8, ..Default::default() });
         }
         let opening = |i: usize| hole(i, Hole::Window, 3, 3_000, 40, 60, 100);
         Plan { height: 600, openings: (0..MOST_OPENINGS).map(opening).collect(), walls, ..Plan::default() }
@@ -1197,7 +1222,7 @@ mod tests {
                 let step = if d.roll() < 0.7 { 50.0 } else { 1.0 };
                 [0, 1].map(|_| ((d.within(-600.0, 600.0) / step).round() * step) as i32)
             };
-            let w = Wall { a: end(&p), b: end(&p), thick: d.within(8.0, 50.0) as i32, left: 1, right: 4 };
+            let w = Wall { a: end(&p), b: end(&p), thick: d.within(8.0, 50.0) as i32, left: 1, right: 4, ..Default::default() };
             if w.length() >= 20.0 {
                 p.walls.push(w);
             }
@@ -1376,7 +1401,7 @@ mod tests {
     #[test]
     fn each_room_has_the_floor_that_was_chosen_for_it() {
         let mut p = square(&[wall([0, -400], [0, 400], 10)], &[]);
-        p.rooms = vec![Room { at: [-200, 0], floor: 23, ceiling: 15, is: Default::default() }, Room { at: [900, 0], floor: 25, ceiling: 25, is: Default::default() }];
+        p.rooms = vec![Room { at: [-200, 0], floor: 23, ceiling: 15, ..Default::default() }, Room { at: [900, 0], floor: 25, ceiling: 25, ..Default::default() }];
         let s = build(&p);
         let area = |skin| -> f64 {
             let parts = s.parts.iter().filter(|p| p.skin == skin);
@@ -1501,5 +1526,123 @@ mod tests {
         let marks = |s: Shape| s.parts.iter().map(Part::mark).collect::<Vec<_>>();
         assert_eq!(marks(build_as(&p, &[true], false)), marks(build(&p)));
         assert_eq!(marks(build_as(&p, &[false; 4], false)), marks(build(&p)));
+    }
+
+    /// The faces of finishes one stands on at a point of the ground floor, and how their picture goes
+    /// there: how much its right goes east and north, in repeats per centimetre.
+    fn under_foot(s: &Shape, q: P2) -> Vec<(u8, P2)> {
+        let mut out = Vec::new();
+        for part in &s.parts {
+            let Skin::Finish(id) = part.skin else { continue };
+            for f in &part.faces {
+                let c = f.map(|i| part.corners[i as usize]);
+                if c.iter().any(|c| c.normal[2] < 0.5 || c.at[2].abs() > 1e-4) {
+                    continue;
+                }
+                let at = c.map(|c| [f64::from(c.at[0]) * 100.0, f64::from(c.at[1]) * 100.0]);
+                let turns = [0, 1, 2].map(|i| rooms::cross(sub(at[(i + 1) % 3], at[i]), sub(q, at[i])));
+                if turns.iter().all(|t| *t > 0.0) || turns.iter().all(|t| *t < 0.0) {
+                    let (a, b) = (sub(at[1], at[0]), sub(at[2], at[0]));
+                    let [u, v] = [1, 2].map(|i| f64::from(c[i].uv[0] - c[0].uv[0]));
+                    let whole = rooms::cross(a, b);
+                    out.push((id, [(u * b[1] - v * a[1]) / whole, (v * a[0] - u * b[0]) / whole]));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_floor_in_several_finishes_is_whole_and_the_last_one_shows() {
+        use crate::hollow::Hollow;
+        let zone = |points: &[[i32; 2]], round: i32, finish: u8, turn: i32| {
+            let mut h = Hollow { points: points.to_vec(), finish: Some(finish), turn, ..Hollow::default() };
+            h.set_round(None, round);
+            h.check().unwrap();
+            h
+        };
+        let l = [[-300, -300], [200, -300], [200, 0], [0, 0], [0, 250], [-300, 250]];
+        let mut p = Plan { zones: vec![
+            zone(&[[-392, -392], [0, -392], [0, 0], [-392, 0]], 0, 20, 0),
+            zone(&l, 90, 25, 90),
+            // Over the walls, and past them.
+            zone(&[[100, 100], [600, 100], [600, 600], [100, 600]], 0, 30, 30),
+            zone(&[[-80, -80], [80, -80], [80, 80], [-80, 80]], 1_500, 33, 45),
+        ], ..Plan::default() };
+        p.walls.push(Wall { a: [0, -400], b: [0, 400], thick: 12, ..Wall::default() });
+        p.rooms[0].at = [-200, 0];
+        p.rooms.push(Room { at: [200, 0], floor: 18, floor_turn: -90, ..Room::default() });
+        p.check().unwrap();
+        let s = build(&p);
+        sound("zones", &s);
+        closed("zones", &p, &s, 200);
+        let mut d = Dice(0x20E5);
+        let mut each = std::collections::HashSet::new();
+        for _ in 0..2_000 {
+            let q = [d.within(-385.0, 385.0), d.within(-385.0, 385.0)];
+            if q[0].abs() < 8.0 || p.zones.iter().any(|z| {
+                let r = z.outline();
+                (0..r.len()).any(|i| {
+                    let (a, b) = (r[i], r[(i + 1) % r.len()]);
+                    let d = rooms::unit(sub(b, a));
+                    let t = { let v = sub(q, a); (v[0] * d[0] + v[1] * d[1]).clamp(0.0, far(a, b)) };
+                    far(q, along(a, d, t)) < 0.5
+                })
+            }) {
+                continue;
+            }
+            let own = &p.rooms[usize::from(q[0] > 0.0)];
+            let over = p.zones.iter().rev().find(|z| crate::hollow::holds(&z.outline(), q));
+            let (finish, turn) = over.map_or((own.floor, own.floor_turn), |z| (z.finish.unwrap(), z.turn));
+            let there = under_foot(&s, q);
+            // On the line between two faces, none.
+            if there.is_empty() {
+                continue;
+            }
+            assert_eq!((there.len(), there[0].0), (1, finish), "at {q:?}");
+            let (sin, cos) = f64::from(turn).to_radians().sin_cos();
+            let scale = Skin::Finish(finish).scale();
+            let [east, north] = there[0].1.map(|v| v / scale);
+            assert!((east - cos).abs() < 0.02 && (north - sin).abs() < 0.02, "at {q:?}: {east} {north}, turned {turn}");
+            each.insert((finish, turn));
+        }
+        assert_eq!(each.len(), 6);
+    }
+
+    #[test]
+    fn the_picture_of_a_wall_and_of_a_ceiling_is_turned_as_one_sees_it() {
+        let mut p = Plan::default();
+        let i = p.walls.iter().position(|w| w.a[1] == 400 && w.b[1] == 400).unwrap();
+        let left = p.walls[i].a[0] > p.walls[i].b[0];
+        p.walls[i].wear(left, Coat { finish: 7, turn: 90 });
+        (p.rooms[0].ceiling, p.rooms[0].ceiling_turn) = (9, 90);
+        let s = build(&p);
+        sound("turned", &s);
+        // What its right goes along: up on a wall; from under the ceiling, with the east to one's
+        // right, the south is up.
+        for (finish, way) in [(7, [0.0, 0.0, 1.0]), (9, [0.0, -1.0, 0.0])] {
+            let part = s.parts.iter().find(|p| p.skin == Skin::Finish(finish)).unwrap();
+            let f = part.faces[0].map(|i| part.corners[i as usize]);
+            for (a, b) in [(f[0], f[1]), (f[1], f[2])] {
+                let go: f64 = (0..3).map(|k| f64::from(b.at[k] - a.at[k]) * 100.0 * way[k]).sum();
+                let u = f64::from(b.uv[0] - a.uv[0]) / Skin::Finish(finish).scale();
+                assert!((u - go).abs() < 0.5, "{finish}: {u} for {go}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_plan_of_before_has_no_new_word_and_one_of_now_is_read_back() {
+        let was = String::from_utf8(Plan::default().write()).unwrap();
+        assert!(!was.contains("turn\":0") && !was.contains("zones") && !was.contains("_turn"), "{was}");
+        let mut p = Plan::default();
+        p.walls[0].left_turn = 45;
+        p.rooms[0].floor_turn = -90;
+        p.zones = vec![crate::hollow::Hollow { points: vec![[0, 0], [100, 0], [100, 100]], finish: Some(20), turn: 15, ..Default::default() }];
+        assert_eq!(Plan::read(&p.write()), Ok(p.clone()));
+        p.zones[0].turn = 4_000;
+        assert!(p.check().is_err());
+        p.zones = vec![crate::hollow::Hollow { points: vec![[0, 0], [100, 0], [100, 100]], ..Default::default() }; crate::plan::MOST_ZONES + 1];
+        assert!(p.check().is_err());
     }
 }

@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::blob;
 use crate::pose::{self, Bones, FromServer};
+use crate::small::{self, Names};
+use crate::world::Whereabouts;
 use crate::{newer16, ClockSync, Item, Moved, Msg, Pose, RelRecv, RelSend, Timeline, VERSION};
 
 /// An entity of someone else's, as this client knows it.
@@ -53,6 +55,13 @@ pub struct Client {
     pub relays_bones: bool,
     /// Those received, for the caller to take.
     pub bones: Vec<(u16, Bones)>,
+    /// A game from before [`crate::small`], for the tests.
+    pub older: bool,
+    /// Who else is in the world and where, if the server says it that way; `places_new` when some of it
+    /// is new, for the caller to take back.
+    pub names: BTreeMap<u16, String>,
+    pub places: BTreeMap<u16, [f32; 3]>,
+    pub places_new: bool,
     asked_bones: Option<u64>,
     asm: blob::Asm,
     my_nodes: HashMap<(u16, u8), (u16, Vec<u8>)>,
@@ -89,6 +98,10 @@ impl Client {
             reads_bones: false,
             relays_bones: false,
             bones: Vec::new(),
+            older: false,
+            names: BTreeMap::new(),
+            places: BTreeMap::new(),
+            places_new: false,
             asked_bones: None,
             asm: blob::Asm::default(),
             my_nodes: HashMap::new(),
@@ -102,6 +115,13 @@ impl Client {
     }
 
     pub fn on_datagram(&mut self, b: &[u8], now: u64) {
+        for part in small::parts(b) {
+            self.on_message(part, now);
+        }
+    }
+
+    /// One message of a datagram ([`small::parts`]).
+    pub fn on_message(&mut self, b: &[u8], now: u64) {
         match pose::from_server(b).filter(|_| self.reads_bones && self.id.is_some()) {
             Some(FromServer::Relays) => return self.relays_bones = true,
             Some(FromServer::Of(net, bones)) => {
@@ -111,6 +131,18 @@ impl Client {
                 return;
             }
             None => {}
+        }
+        if let Some(moved) = small::moves(b) {
+            for Moved { net, t, pose } in moved {
+                if let Some(r) = self.remotes.get_mut(&net) {
+                    r.timeline.push(t, pose);
+                }
+            }
+            return;
+        }
+        if let Some(places) = small::read_places(b) {
+            self.places.extend(places);
+            return self.places_new = true;
         }
         let Some(m) = Msg::decode(b) else { return };
         match m {
@@ -127,13 +159,6 @@ impl Client {
             }
             Msg::Refuse { reason } => self.refused = Some(reason),
             Msg::Pong { t, server_ms } => self.clock.on_pong(t, server_ms, now),
-            Msg::Snapshot { moved, .. } => {
-                for Moved { net, t, pose } in moved {
-                    if let Some(r) = self.remotes.get_mut(&net) {
-                        r.timeline.push(t, pose);
-                    }
-                }
-            }
             Msg::Ack { upto, mask } => self.tx.on_ack(upto, mask),
             Msg::Rel { seq, item } => {
                 for it in self.rx.on_rel(seq, item) {
@@ -187,14 +212,38 @@ impl Client {
             }
             Item::Event { net, t, event, data } => self.events.push((net, t, event, data)),
             Item::Blob { kind, more, data } => {
-                if let Some(b) = self.asm.push(kind, more, &data) {
-                    self.blobs.push(b);
+                match self.asm.push(kind, more, &data) {
+                    Some((blob::KIND_NAMES, body)) => self.on_names(&body),
+                    Some(b) => self.blobs.push(b),
+                    None => {}
                 }
             }
             Item::Claim { .. } | Item::Report { .. } | Item::Take { .. } | Item::Give { .. } => {}
             Item::Spawn { pos, heading } => self.spawn = Some([pos[0], pos[1], pos[2], heading]),
             Item::Chat { from, text } => self.chat.push((from, text)),
         }
+    }
+
+    fn on_names(&mut self, body: &[u8]) {
+        let Some(said) = Names::decode(body) else { return };
+        if said.all {
+            self.names.clear();
+        }
+        for (net, name) in said.names {
+            if name.is_empty() {
+                self.names.remove(&net);
+                self.places.remove(&net);
+            } else {
+                self.names.insert(net, name);
+            }
+        }
+        self.places_new = true;
+    }
+
+    /// Where the others are, however far, as far as the server said it with [`crate::small`].
+    pub fn whereabouts(&self) -> Vec<Whereabouts> {
+        let of = |(&net, name): (&u16, &String)| Some(Whereabouts { net, name: name.clone(), pos: *self.places.get(&net)? });
+        self.names.iter().filter(|n| Some(*n.0) != self.id).filter_map(of).collect()
     }
 
     /// Say something to everyone (the server relays it with my id).
@@ -309,9 +358,14 @@ impl Client {
                 self.pings += 1;
             }
             // Again and again: one may be lost.
-            if self.reads_bones && self.asked_bones.is_none_or(|t| now.saturating_sub(t) >= READS_EVERY_MS) {
-                self.out.push(pose::reads());
+            if self.asked_bones.is_none_or(|t| now.saturating_sub(t) >= READS_EVERY_MS) {
                 self.asked_bones = Some(now);
+                if self.reads_bones {
+                    self.out.push(pose::reads());
+                }
+                if !self.older {
+                    self.out.push(small::reads());
+                }
             }
             for m in self.tx.due(now, 32) {
                 self.out.push(m.encode());

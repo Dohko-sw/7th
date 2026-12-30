@@ -39,7 +39,7 @@ use super::mesh_batch::INLINE_COUNTS;
 use crate::pc_bindless::emit::{Fact, Fallback};
 use telemetry::{CbvSource, CopySite, Failure, Site};
 use direct::{ListRecordSpan, MAT_COUNTS, Quiet, SlotUse, Used, UsedRoom, Wanted};
-pub(crate) use native::{FLUSH_WORDS as NATIVE_FLUSH_WORDS, FrozenTables, NativeState, native_free_horizon, native_free_ticket, native_view_tracker};
+pub(crate) use native::{FLUSH_WORDS as NATIVE_FLUSH_WORDS, native_flush_recordable, record_native_flush, FrozenTables, NativeState, native_free_horizon, native_free_ticket, native_view_tracker};
 
 const INLINE_WORDS: usize = PC_INLINE_CONST_DWORDS as usize;
 const PC_HEAP: u64 = 1 << 63;
@@ -1353,6 +1353,12 @@ fn fallback_samplers() -> Option<&'static ID3D12DescriptorHeap> {
     .as_ref()
 }
 
+/// The host heap behind a title view heap, with the identity heap that mirrors it.
+fn identity_of(heap: usize) -> Option<(&'static HostHeap, &'static IdentityHeap)> {
+    let host = (heap != 0).then(|| crate::descriptor::heap(heap as This))?.host()?;
+    Some((host, host.identity()?))
+}
+
 impl State {
     pub(super) fn prepare_pc_point(&mut self, list: &HostList, compute: bool) {
         let Some(rec) = self.pc.as_deref_mut() else { return };
@@ -1367,9 +1373,7 @@ impl State {
     }
 
     fn pc_heap(&self) -> Option<(&'static HostHeap, &'static IdentityHeap)> {
-        let heap = self.heaps[0];
-        let host = (heap != 0).then(|| crate::descriptor::heap(heap as This))?.host()?;
-        Some((host, host.identity()?))
+        identity_of(self.heaps[0])
     }
 
     pub(super) fn pc_heaps_bound(&self) -> bool {

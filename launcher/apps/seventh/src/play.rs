@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use larp_launcher::{
     discover::Hardware,
     launch::{self, OnlineLaunch, PrewarmProgress},
+    native_beside,
     preflight::{self, CrashDiagnosis},
 };
 use std::{
@@ -115,7 +116,9 @@ impl Launch {
             self.next_read = now + Duration::from_millis(125);
             if let Some(p) = launch::read_prewarm_progress(root) {
                 let ready = p.phase == "window_ready";
-                self.listed = self.listed.max(p.total);
+                if p.phase != native_beside::PHASE {
+                    self.listed = self.listed.max(p.total);
+                }
                 self.progress = Some(p);
                 if ready && !self.hidden {
                     self.hidden = true;
@@ -142,6 +145,9 @@ impl Launch {
     }
 
     pub fn phase(&self) -> String {
+        if self.progress.as_ref().is_some_and(|p| p.phase == native_beside::PHASE) {
+            return "Fabrication du nouveau moteur à partir de ton jeu : une seule fois, environ 30 secondes".into();
+        }
         if self.preload {
             return match self.progress.as_ref().map(|p| p.phase.as_str()) {
                 None | Some("") | Some("starting") => {
@@ -226,9 +232,11 @@ pub struct EngineStamp {
 
 const PREPARED_FILE: &str = "logs/cache-prepare.json";
 
-/// The installed engine's stamp, `None` when `bin\7th.exe` is not there.
+/// The installed engine's stamp, `None` when it is not there: `bin\7th.exe`, or
+/// the native one beside it when that is what starts (its cache is another).
 pub fn engine_stamp(root: &Path) -> Option<EngineStamp> {
-    let meta = fs::metadata(root.join("bin/7th.exe")).ok()?;
+    let hosted = root.join("bin/7th.exe");
+    let meta = fs::metadata(if native_beside::expected(root) { native_beside::library(root) } else { hosted }).ok()?;
     let modified_unix = meta
         .modified()
         .ok()?

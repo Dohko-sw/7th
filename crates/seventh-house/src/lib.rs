@@ -6,6 +6,7 @@ pub mod act;
 pub mod base64;
 pub mod catalogue;
 pub mod edit;
+pub mod estate;
 pub mod finish;
 pub mod guards;
 pub mod dealer;

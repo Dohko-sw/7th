@@ -12,7 +12,7 @@ pub const NO_STAIRS: &str = "place d'abord un escalier";
 fn over(below: &Plan, rooms: &[Closed]) -> Plan {
     let looks = |w: usize| [true, false].map(|l| rooms.iter().any(|c| c.sides.contains(&(w, l))));
     let walls = below.walls.iter().enumerate().filter(|(i, _)| looks(*i)[0] != looks(*i)[1]).map(|(_, w)| *w).collect();
-    let mut new = Plan { walls, openings: Vec::new(), rooms: Vec::new(), items: Vec::new(), lights: Vec::new(), stairs: Vec::new(), stashes: Vec::new(), ceilings: Vec::new(), voids: Vec::new(), ..below.clone() };
+    let mut new = Plan { walls, openings: Vec::new(), rooms: Vec::new(), items: Vec::new(), lights: Vec::new(), stairs: Vec::new(), stashes: Vec::new(), ceilings: Vec::new(), voids: Vec::new(), zones: Vec::new(), ..below.clone() };
     graph::merge(&mut new, &[]);
     let rooms = graph::settle(below, &mut new);
     if let Some(c) = rooms.iter().max_by(|a, b| a.area.total_cmp(&b.area)) {

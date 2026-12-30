@@ -51,7 +51,7 @@ const LAMPS: [([i32; 3], u8, [u8; 3]); 6] = [
 fn plan(mut size: impl FnMut(u64) -> Option<([f32; 3], [f32; 3])>) -> Plan {
     let c = [[-EAST, SOUTH], [EAST, SOUTH], [EAST, NORTH], [-EAST, NORTH]];
     // White, and pearl grey behind them: dark hair and white clothes both show against it.
-    let wall = |i: usize| Wall { a: c[i], b: c[(i + 1) % 4], thick: THICK, left: if i == 2 { 4 } else { 1 }, right: 0 };
+    let wall = |i: usize| Wall { a: c[i], b: c[(i + 1) % 4], thick: THICK, left: if i == 2 { 4 } else { 1 }, right: 0, ..Default::default() };
     let item = |(model, x, off, turn): (&str, i32, i32, i32)| {
         let model = key(model);
         let (low, high) = size(model).unwrap_or(([0.0; 3], [0.0, 0.45, 0.0]));
@@ -62,7 +62,7 @@ fn plan(mut size: impl FnMut(u64) -> Option<([f32; 3], [f32; 3])>) -> Plan {
         height: HEIGHT,
         walls: (0..4).map(wall).collect(),
         openings: Vec::new(),
-        rooms: vec![Room { at: [0, 0], floor: 20, ceiling: 1, is: Default::default() }],
+        rooms: vec![Room { at: [0, 0], floor: 20, ceiling: 1, ..Default::default() }],
         items: FURNITURE.into_iter().map(item).collect(),
         lights: LAMPS.iter().map(|&(at, power, colour)| Light { at, colour, power, reach: 900 }).collect(),
         entry: [0, 0],

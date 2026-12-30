@@ -1238,3 +1238,24 @@ Moteur D (a9d1e1d) : C, plus le moteur en ligne 61cd1d4, plus trois propositions
 ### 19 h 37 : moteur D, un passage
 
 38,7 i/s, 6,7 % de temps d'image en moins que la base (moyenne de quatre passages), 25,5 i/s pour le 1 % le plus lent, une image de plus de 50 ms, 7351 Mo de mémoire vidéo, aucune erreur au journal du jeu. Même niveau que C : les trois propositions de larp-more-better n'apportent rien de visible. Un seul passage, à la demande de l'utilisateur. Les options n'ont pas été essayées.
+
+### 30/12 : correction de la mesure de C et D
+
+La base O était compilée avec `--release` (LTO légère), C et D avec `--profile dist` (LTO complète, une seule unité). Les 38,7 contre 36,3 i/s mélangent donc le code et la compilation, et la part de chacun n'est pas mesurée. Le gain du mode « nos threads » (10 à 26 % de temps d'image selon la scène, première série) ne dépend pas de cela : il compare les deux modes à l'intérieur des mêmes passages. Règle pour la suite : comparer deux moteurs compilés avec le même profil.
+
+## 30/12, 17 h 30 : moteur natif, première version plus rapide que D
+
+Le jeu est converti une fois en `larp.exe` + `larp_hal.dll` + `larp_runtime.dll` (même principe que le mode natif de larp-more-better 0.9.0 et de Tequila 1.0.0), dans `C:\Game\7th-native`, à part du jeu installé. Un run par version, sans génération d'images, profil `dist` partout.
+
+| version | i/s | 1 % bas | images > 50 ms | processeur | carte |
+|---|---|---|---|---|---|
+| D (installé, référence `20261229-183723`) | 38,7 | 25,5 | 1 | 24,7 ms | 17,8 ms |
+| natif, traduction par le jeu (`20261230-154857`) | 34,1 | 22,5 | 3 | 28,0 ms | 18,5 ms |
+| natif 5ee9657, réglage auto (`20261230-161449`) | 40,3 | 23,9 | 1 | 23,4 ms | 17,9 ms |
+| natif 5ee9657, 8 threads fixes (`20261230-161820`) | 43,0 | 25,7 | 0 | 21,8 ms | 17,0 ms |
+
+Cause de la lenteur d'origine : chaque `flush_roots` et chaque lot de mailles faisait attendre le thread du jeu jusqu'à la fin de la traduction (`thin::for_external`). Les deux sont maintenant des commandes de la liste (`NATIVE_FLUSH`, `MESH_BATCH`), avec les valeurs lues au moment de l'appel.
+
+Tests : 17 échecs dans `pc_native`, `mesh_producer` et `lazy_spare_tests` avant et après, les mêmes ; la suite native passe aussi par le nouveau chemin avec `LARP_TEST_RECORDED_FLUSH=1`. Images vues dans six scènes sur sept.
+
+Ce qui reste : 7,5 ms par image à attendre nos threads à la soumission (occupés à moitié : c'est l'enchaînement des listes, pas leur nombre) ; un lot de mailles refusé une fois par lancement (`Dropped`, déjà là avant ce changement avec la traduction différée) ; pas de mode en ligne ; paquets de textures (65 Go) non faits.

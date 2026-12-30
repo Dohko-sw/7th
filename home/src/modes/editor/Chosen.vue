@@ -32,7 +32,7 @@ const title = computed(() => {
     case 'stash':
       return 'Point de stockage'
     case 'hollow':
-      return it.value.void ? 'Vide de la mezzanine' : 'Découpe du plafond'
+      return { void: 'Vide de la mezzanine', ceiling: 'Découpe du plafond', zone: 'Zone de sol' }[it.value.layer]
   }
   return 'Logement'
 })
@@ -58,20 +58,20 @@ const about = computed(() => {
 })
 const good = computed(() => (it.value?.kind === 'item' ? byKey.value.get(it.value.model)?.good_for : null))
 /** The finishes of what is selected, each changed from the shelf below. */
-const faces = computed((): { face: Face; label: string; finish: number | null }[] => {
+const faces = computed((): { face: Face; label: string; finish: number | null; way?: number }[] => {
   const c = it.value
-  if (c?.kind === 'wall') return [{ face: 'wall', label: 'Ce côté', finish: c.finish }]
+  if (c?.kind === 'wall') return [{ face: 'wall', label: 'Ce côté', finish: c.finish, way: c.way }]
   if (c?.kind === 'stair') return [{ face: 'floor', label: 'Revêtement', finish: c.finish }]
-  if (c?.kind === 'hollow') return [{ face: c.void ? 'frame' : 'ceiling', label: c.void ? 'Garde-corps' : 'Revêtement', finish: c.finish }]
+  if (c?.kind === 'hollow') return [{ face: { void: 'frame', ceiling: 'ceiling', zone: 'floor' }[c.layer] as Face, label: c.layer === 'void' ? 'Garde-corps' : 'Revêtement', finish: c.finish, way: c.layer === 'void' ? undefined : c.way }]
   if (c?.kind === 'opening') {
     const around = { face: 'frame' as Face, label: 'Cadre', finish: c.frame }
     return c.hole === 'door' ? [{ face: 'leaf', label: 'Revêtement', finish: c.leaf }, around] : c.hole === 'window' ? [around] : []
   }
   if (c?.kind !== 'room') return []
   return [
-    { face: 'walls', label: 'Murs', finish: c.walls },
-    { face: 'floor', label: 'Sol', finish: c.floor },
-    { face: 'ceiling', label: 'Plafond', finish: c.ceiling },
+    { face: 'walls', label: 'Murs', finish: c.walls, way: c.ways[2] },
+    { face: 'floor', label: 'Sol', finish: c.floor, way: c.ways[0] },
+    { face: 'ceiling', label: 'Plafond', finish: c.ceiling, way: c.ways[1] },
   ]
 })
 const same = (hole: Hole) => stock.value.openings.filter((o) => o.hole === hole)
@@ -109,10 +109,10 @@ const twice = computed(() => it.value && ['item', 'light', 'opening', 'stash', '
       <ul v-if="faces.length" class="faces">
         <li v-for="f in faces" :key="f.face">
           <button :class="{ on: brush.of === f.face && brush.chosen }" @click="((brush.of = f.face), (brush.chosen = true), (brush.tab = 'finishes'))">
-            <img v-if="f.finish !== null && stock.finishes[f.finish]" :src="stock.finishes[f.finish].picture" alt="" />
-            <i v-else />
+            <span class="look"><img v-if="f.finish !== null && stock.finishes[f.finish]" :src="stock.finishes[f.finish].picture" :style="{ rotate: `${-(f.way ?? 0)}deg` }" alt="" /></span>
             <span><small class="soft">{{ f.label }}</small>{{ f.finish === null ? 'Plusieurs' : stock.finishes[f.finish]?.name }}</span>
           </button>
+          <button v-if="f.way !== undefined" class="button square" title="Tourner le motif" @click="set({ what: 'way', on: f.face, to: f.way + 45 })"><RotateCcw size="1.25rem" /></button>
         </li>
       </ul>
 
@@ -181,7 +181,7 @@ const twice = computed(() => it.value && ['item', 'light', 'opening', 'stash', '
       </template>
 
       <template v-else-if="it?.kind === 'hollow'">
-        <Slide v-if="!it.void" label="Hauteur" :value="it.up" :min="it.least" :max="it.most" :step="5" :says="level" @set="(to, live) => set({ what: 'rise', to }, live)" />
+        <Slide v-if="it.layer === 'ceiling'" label="Hauteur" :value="it.up" :min="it.least" :max="it.most" :step="5" :says="level" @set="(to, live) => set({ what: 'rise', to }, live)" />
         <Slide :label="it.corner === null ? 'Arrondi des coins' : 'Arrondi de ce coin'" :value="Math.min(it.round, 400)" :min="0" :max="400" :step="5" :says="cm" @set="(to, live) => set({ what: 'round', to }, live)" />
         <p class="soft">Tire un rond pour déplacer un coin, un petit rond pour en ajouter un.</p>
       </template>
@@ -256,7 +256,12 @@ header {
 .star.on svg {
   fill: currentColor;
 }
-.faces button {
+.faces li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.faces li > button:first-child {
   display: flex;
   align-items: center;
   gap: 0.75rem;
@@ -266,16 +271,24 @@ header {
   font-weight: 600;
   text-align: left;
 }
-.faces button:hover,
+.faces li > button:first-child:hover,
 .faces button.on {
   background: var(--over);
 }
-.faces img,
-.faces i {
+.look {
+  flex: none;
+  overflow: hidden;
   width: 2.75rem;
   height: 2.75rem;
   border-radius: 0.5rem;
   background: linear-gradient(135deg, #e8eefb 50%, #3a5fa8 50%);
+}
+/* Turned, it still fills its frame. */
+.look img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  scale: 1.45;
 }
 small {
   display: block;

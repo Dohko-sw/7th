@@ -16,16 +16,18 @@ use seventh_proto::condition::Condition;
 use seventh_proto::tdiff;
 use seventh_proto::client::Client;
 use seventh_proto::pose::Bones;
-use seventh_proto::blob::{KIND_ANSWER, KIND_CHARACTER, KIND_DEED, KIND_DUES, KIND_GROUP, KIND_HOME, KIND_HOME_SAYS, KIND_LEVEL, KIND_PHONE, KIND_PHONE_SAYS, KIND_ROSTER, KIND_SKY, KIND_THINGS, KIND_THINGS_SAYS, KIND_WHERE};
+use seventh_proto::blob::{KIND_ANSWER, KIND_CHARACTER, KIND_DEED, KIND_DUES, KIND_GROUP, KIND_HOME, KIND_HOME_SAYS, KIND_LEVEL, KIND_PHONE, KIND_PHONE_SAYS, KIND_ROSTER, KIND_SKY, KIND_STARTS, KIND_THINGS, KIND_THINGS_SAYS, KIND_WHERE};
+use seventh_proto::small;
 use seventh_proto::world::{Sky, Whereabouts, decode_where};
 use seventh_proto::fight::{EVENT_HIT, Hit};
 use seventh_proto::group::Party;
 use seventh_proto::level::{Deed, Gain, Why, level_of};
 use seventh_proto::phone::{Call, Dues, Says};
 use seventh_proto::roster::{Answer, Ask, Entry, Manner, Roster};
+use seventh_proto::starts::Starts;
 use seventh_proto::things;
 use seventh_proto::{
-    ENTITY_PLAYER, EVENT_ENTER_VEHICLE, EVENT_LEAVE_VEHICLE, EVENT_SHOOT, Look, Model, Msg, NODE_APPEARANCE, NODE_CONDITION, NODE_HEALTH, NODE_IDENTITY, NODE_LEVEL, NODE_MANNER, NODE_MODEL, NODE_VEHICLE, NODE_WEAPON, Pose, ServerInfo,
+    ENTITY_PLAYER, EVENT_ENTER_VEHICLE, EVENT_LEAVE_VEHICLE, EVENT_SHOOT, Look, Model, NODE_APPEARANCE, NODE_CONDITION, NODE_HEALTH, NODE_IDENTITY, NODE_LEVEL, NODE_MANNER, NODE_MODEL, NODE_VEHICLE, NODE_WEAPON, Pose, ServerInfo,
     Timeline, info_request, read_health, read_shot, read_vehicle, read_weapon,
 };
 
@@ -172,13 +174,15 @@ pub struct Shared {
     /// Local time of the last datagram received.
     pub last_rx: u64,
     /// Players on the server and how many it takes, from its last INFO answer.
-    pub count: Option<(u8, u8)>,
+    pub count: Option<(u16, u16)>,
     /// Where the server lets players in, from the same answer.
     pub place: Option<[f32; 4]>,
     /// Joined with an account: its characters are chosen in the game.
     pub account: bool,
     /// The account's characters, once the server sent them.
     pub roster: Option<Arc<Roster>>,
+    /// Which of them never played, and where they may begin; empty: a server that does not ask.
+    pub starts: Arc<Starts>,
     pub answer: Option<Answer>,
     /// The answer to the last look or amount of money sent to be saved.
     pub saved: Option<Answer>,
@@ -303,6 +307,7 @@ impl Shared {
             place: None,
             account: false,
             roster: None,
+            starts: Arc::default(),
             answer: None,
             saved: None,
             playing: None,
@@ -447,16 +452,25 @@ impl Session {
         self.asked.clear();
     }
 
-    /// Feeds one datagram and notes whose poses it carried.
-    fn on_datagram(&mut self, b: &[u8], now: u64) {
-        if let Some(Msg::Snapshot { moved, .. }) = Msg::decode(b) {
-            for m in &moved {
-                self.last_rx.insert(m.net, now);
-                let of = self.client.remotes.get(&m.net).filter(|r| r.kind == ENTITY_PLAYER);
-                let new = of.is_some_and(|r| r.timeline.last_t().is_none_or(|t| tdiff(m.t, t) > 0));
-                if let Some(t) = self.client.server_now(now).filter(|_| new) {
-                    self.late.1.push(tdiff(t, m.t).max(0) as u32);
-                }
+    /// Feeds one datagram and notes whose poses it carried. Whether there was anything in it but
+    /// bones, and whether there were bones.
+    fn on_datagram(&mut self, b: &[u8], now: u64) -> (bool, bool) {
+        let (mut more, mut bones) = (false, false);
+        for part in small::parts(b) {
+            let bone = is_bones(part);
+            (more, bones) = (more | !bone, bones | bone);
+            self.on_message(part, now);
+        }
+        (more, bones)
+    }
+
+    fn on_message(&mut self, b: &[u8], now: u64) {
+        for m in small::moves(b).iter().flatten() {
+            self.last_rx.insert(m.net, now);
+            let of = self.client.remotes.get(&m.net).filter(|r| r.kind == ENTITY_PLAYER);
+            let new = of.is_some_and(|r| r.timeline.last_t().is_none_or(|t| tdiff(m.t, t) > 0));
+            if let Some(t) = self.client.server_now(now).filter(|_| new) {
+                self.late.1.push(tdiff(t, m.t).max(0) as u32);
             }
         }
         if now.saturating_sub(self.late.0) >= LATE_EVERY_MS {
@@ -474,7 +488,7 @@ impl Session {
                 );
             }
         }
-        self.client.on_datagram(b, now);
+        self.client.on_message(b, now);
     }
 
     /// The bones that came: they come most often, and nothing else is copied for them.
@@ -598,6 +612,7 @@ impl Session {
         shared.chat_seq = self.chat_seq;
         if !shared.state.is_welcomed() {
             shared.roster = None;
+            shared.starts = Arc::default();
             shared.answer = None;
             shared.party = None;
             shared.dues.clear();
@@ -606,9 +621,13 @@ impl Session {
             shared.things = None;
             shared.heist = None;
         }
+        if std::mem::take(&mut self.client.places_new) && shared.state.is_welcomed() {
+            shared.places = Arc::new(self.client.whereabouts());
+        }
         for (kind, body) in std::mem::take(&mut self.client.blobs) {
             match kind {
                 KIND_ROSTER => self.on_roster(shared, &body),
+                KIND_STARTS => shared.starts = Arc::new(Starts::decode(&body).unwrap_or_default()),
                 KIND_ANSWER => self.on_answer(shared, &body),
                 KIND_LEVEL => on_level(shared, &body, now),
                 KIND_SKY => shared.sky = Sky::decode(&body).or(shared.sky),
@@ -674,7 +693,7 @@ impl Session {
             tracing::info!("online: the server says no: {why}");
         }
         match (ask, &answer.result) {
-            (Ask::Play { id }, Ok(_)) => {
+            (Ask::Play { id } | Ask::PlayAt { id, .. }, Ok(_)) => {
                 shared.playing = shared.roster.as_ref().and_then(|r| r.characters.iter().find(|c| c.id == id)).cloned();
                 self.playing = shared.playing.as_ref().map(|c| c.id);
                 // The server said them before this answer.
@@ -684,7 +703,7 @@ impl Session {
                     tracing::info!("online: in the world as {:?}", c.name);
                 }
             }
-            (Ask::Play { .. }, Err(_)) | (Ask::Leave, Ok(_)) => {
+            (Ask::Play { .. } | Ask::PlayAt { .. }, Err(_)) | (Ask::Leave, Ok(_)) => {
                 self.playing = None;
                 shared.playing = None;
                 shared.party = None;
@@ -928,11 +947,9 @@ fn run(server: &str, name: &str, token: &[u8], rx: Receiver<Outgoing>, shared: A
                         }
                     }
                     Ok(n) => {
-                        let bone = is_bones(&buf[..n]);
-                        bones |= bone;
-                        received |= !bone;
                         last_rx = now;
-                        session.on_datagram(&buf[..n], now);
+                        let (more, bone) = session.on_datagram(&buf[..n], now);
+                        (received, bones) = (received | more, bones | bone);
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                     // ICMP port unreachable surfaces here on Windows: the server is not up yet.
@@ -997,6 +1014,7 @@ fn run(server: &str, name: &str, token: &[u8], rx: Receiver<Outgoing>, shared: A
 #[cfg(test)]
 mod tests {
     use super::*;
+    use seventh_proto::Msg;
     use seventh_proto::blob::split;
     use seventh_proto::Item;
 
@@ -1080,10 +1098,14 @@ mod tests {
         let mut sh = Shared { account: true, ..Shared::new("Joueur") };
         let mut seq = 0;
         welcome(&mut s, 100);
+        let place = seventh_proto::starts::Start { name: "La plage".into(), ..Default::default() };
+        let starts = Starts { fresh: vec![4], places: vec![place] };
+        send(&mut s, &mut seq, KIND_STARTS, &starts.encode());
         send(&mut s, &mut seq, KIND_ROSTER, &roster.encode());
         s.publish(&mut sh, 110, on.clone());
+        assert_eq!(*sh.starts, starts);
         assert!(sh.choosing() && sh.roster.as_deref() == Some(&roster));
-        s.ask(1, Ask::Play { id: 4 });
+        s.ask(1, Ask::PlayAt { id: 4, at: 0 });
         send(&mut s, &mut seq, KIND_ANSWER, &Answer { ask: 1, result: Ok(4) }.encode());
         s.publish(&mut sh, 120, on.clone());
         assert!(!sh.choosing() && sh.playing.as_ref() == Some(&roster.characters[0]));
@@ -1193,7 +1215,7 @@ mod tests {
             let Ok((n, from)) = server.recv_from(&mut buf) else { continue };
             let b = &buf[..n];
             if let Some(t) = seventh_proto::read_info_request(b) {
-                let info = ServerInfo { t, version: seventh_proto::VERSION, name: "7th".into(), players: 5, max: 32, spawn: Some([0.0; 4]) };
+                let info = ServerInfo { t, version: seventh_proto::VERSION, name: "7th".into(), players: 305, max: 512, spawn: Some([0.0; 4]) };
                 let answer = info.encode();
                 assert!(answer.len() <= n, "the server would not answer: {} > {n}", answer.len());
                 // The WELCOME is published at the end of the turn that asked.
@@ -1203,7 +1225,7 @@ mod tests {
                 }
                 let heard = shared.lock().unwrap().last_rx;
                 server.send_to(&answer, from).unwrap();
-                while shared.lock().unwrap().count != Some((5, 32)) {
+                while shared.lock().unwrap().count != Some((305, 512)) {
                     assert!(begin.elapsed() < Duration::from_secs(10), "no count");
                     std::thread::sleep(Duration::from_millis(5));
                 }

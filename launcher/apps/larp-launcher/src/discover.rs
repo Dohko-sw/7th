@@ -1654,7 +1654,7 @@ fn prefer_zen(ini: &Map<String>, process: Option<String>, detected: bool) -> boo
     resolve_cpu_variant_choice(ovr.as_deref(), probed, true, false, false).1 == "znver5"
 }
 
-fn open_read_guard(path: &Path) -> Result<(fs::File, String)> {
+pub(crate) fn open_read_guard(path: &Path) -> Result<(fs::File, String)> {
     clean(path)?;
     ensure!(path.is_file(), "Missing {}", path.display());
     let mut options = fs::OpenOptions::new();

@@ -10,7 +10,7 @@ use super::geo::{self, P};
 use super::overlay::{Fill, Label, Line, Overlay, Tint};
 use super::ray::Ray;
 use super::{vk, Mods, Pointer, FAST};
-use crate::talk::{Site, CORNERS, MOST_SPOTS};
+use crate::talk::{Leaf, Site, CORNERS, MOST_DOORS, MOST_SPOTS};
 
 /// The circle of the garage, in metres; and where a vehicle comes out or is parked, wide and long.
 pub const GARAGE_RING_M: f32 = 2.5;
@@ -20,6 +20,8 @@ const VEHICLE_CM: [f64; 2] = [220.0, 500.0];
 const LEVEL: f64 = 220.0;
 /// A corner's post, and the fence between two.
 const POST: f64 = 220.0;
+/// How high the post of a door of the world is.
+const DOOR_CM: f64 = 200.0;
 /// Over the ground, for a line to be seen on it.
 const OVER: f64 = 12.0;
 /// What is so near the pointer is taken, in parts of the camera's distance.
@@ -43,6 +45,8 @@ const WALL: f64 = 60.0;
 pub enum Step {
     #[default]
     Zone,
+    /// The doors of the world that whoever lives there locks and opens.
+    Doors,
     Door,
     Garage,
     Exit,
@@ -107,6 +111,8 @@ pub enum Do {
     Delete,
     /// All that this step placed.
     Clear,
+    /// Every door of the grounds.
+    All,
     /// The thing of this step, in degrees to the left.
     Turn { by: i32 },
     Centre,
@@ -121,6 +127,9 @@ pub struct View {
     pub closed: bool,
     /// Of the grounds, in square metres.
     pub area: i64,
+    /// Doors of the world on the grounds, and how many of them are picked.
+    pub found: usize,
+    pub keys: usize,
     pub door: bool,
     pub garage: bool,
     pub exit: bool,
@@ -149,6 +158,8 @@ pub(super) struct Drawn {
     pub closed: bool,
     /// Those of each kind.
     pub spots: Vec<Vec<Spot>>,
+    /// The doors that are picked, where they are in the world.
+    doors: Vec<Leaf>,
 }
 
 /// What the pointer has.
@@ -169,6 +180,8 @@ pub struct Yard {
     origin: [f64; 3],
     /// What there is to place.
     kinds: &'static [Kind],
+    /// The doors of the world that were seen so far.
+    known: Vec<Leaf>,
     step: Step,
     pub(super) now: Drawn,
     kept: Drawn,
@@ -226,7 +239,11 @@ impl Yard {
     pub fn new(at: [f32; 4], door: Option<[f32; 4]>, site: &Site) -> Yard {
         let mut places = [door, site.garage, site.exit].map(|p| p.into_iter().collect()).to_vec();
         places.push(site.spots.clone());
-        Yard::with(at, &BASE, &site.zone, places)
+        let mut y = Yard::with(at, &BASE, &site.zone, places);
+        y.now.doors = site.doors.clone();
+        y.know(&site.doors);
+        y.is_kept();
+        y
     }
 
     /// The places of each kind are in the kinds' order.
@@ -236,6 +253,7 @@ impl Yard {
             camera: Camera::outside(f64::from(at[3]).to_degrees()),
             origin,
             kinds,
+            known: vec![],
             step: Step::Zone,
             now: Drawn::default(),
             kept: Drawn::default(),
@@ -253,6 +271,7 @@ impl Yard {
             zone: zone.iter().map(|c| y.of_world(*c)).collect(),
             closed: !zone.is_empty(),
             spots: places.into_iter().map(|all| all.into_iter().map(spot).collect()).collect(),
+            doors: vec![],
         };
         y.kept = y.now.clone();
         y
@@ -299,7 +318,42 @@ impl Yard {
     }
 
     pub fn site(&self) -> Site {
-        Site { zone: self.zone(), garage: self.places(GARAGE).pop(), exit: self.places(EXIT).pop(), spots: self.places(SPOTS) }
+        let mut site = Site { zone: self.zone(), garage: self.places(GARAGE).pop(), exit: self.places(EXIT).pop(), spots: self.places(SPOTS), doors: vec![] };
+        // The grounds may have changed since they were picked.
+        site.doors = self.now.doors.iter().filter(|d| site.has_door(d.at)).copied().collect();
+        site
+    }
+
+    /// Doors of the world that are loaded, whether on the grounds or not.
+    pub fn know(&mut self, doors: &[Leaf]) {
+        for d in doors {
+            if !self.known.iter().any(|k| k.id == d.id) {
+                self.known.push(*d);
+            }
+        }
+    }
+
+    /// Those on the grounds, and whether each is picked.
+    fn doors(&self) -> Vec<(Leaf, bool)> {
+        let site = Site { zone: self.zone(), ..Site::default() };
+        self.known.iter().filter(|d| site.has_door(d.at)).map(|d| (*d, self.now.doors.iter().any(|p| p.id == d.id))).collect()
+    }
+
+    /// The one the pointer is on.
+    fn door_under(&self, ray: Ray) -> Option<Leaf> {
+        let wide = (self.camera.distance() * TAKES * 1.4).max(50.0);
+        let off = |d: &Leaf| {
+            let foot = self.of_world(d.at);
+            let from = |h: f64| {
+                let to = [foot[0] - ray.from[0], foot[1] - ray.from[1], foot[2] + h - ray.from[2]];
+                let long: f64 = (0..3).map(|k| ray.way[k] * ray.way[k]).sum();
+                let t = (0..3).map(|k| to[k] * ray.way[k]).sum::<f64>() / long;
+                (0..3).map(|k| (to[k] - ray.way[k] * t).powi(2)).sum::<f64>().sqrt()
+            };
+            (0..=4).map(|i| from(f64::from(i) * DOOR_CM * 0.25)).fold(f64::INFINITY, f64::min)
+        };
+        let all = self.doors().into_iter().map(|(d, _)| (off(&d), d)).filter(|(far, _)| *far <= wide);
+        all.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, d)| d)
     }
 
     pub(super) fn not_closed(&self) -> Option<String> {
@@ -350,7 +404,10 @@ impl Yard {
 
     pub fn view(&self) -> View {
         let has = |kind: usize| !self.now.spots[kind].is_empty();
+        let doors = self.doors();
         View {
+            found: doors.len(),
+            keys: doors.iter().filter(|d| d.1).count(),
             step: self.step,
             corners: self.now.zone.len(),
             closed: self.now.closed,
@@ -404,6 +461,7 @@ impl Yard {
     pub fn command(&mut self, what: Do) {
         self.let_go();
         let kind = self.kind();
+        let step = self.step;
         let picked = self.picked(kind.map_or(self.now.zone.len(), |k| self.now.spots[k].len()));
         match what {
             Do::Step { step } => (self.step, self.chosen) = (step, None),
@@ -418,7 +476,7 @@ impl Yard {
                 self.chosen = None;
                 self.change(|d| match (kind, picked) {
                     (Some(k), Some(i)) => drop(d.spots[k].remove(i)),
-                    (None, Some(i)) => {
+                    (None, Some(i)) if step == Step::Zone => {
                         d.zone.remove(i);
                         d.closed &= d.zone.len() >= *CORNERS.start();
                     }
@@ -427,8 +485,13 @@ impl Yard {
             }
             Do::Clear => self.change(|d| match kind {
                 Some(k) => d.spots[k].clear(),
+                None if step == Step::Doors => d.doors.clear(),
                 None => (d.zone, d.closed) = (vec![], false),
             }),
+            Do::All => {
+                let all = self.doors().into_iter().map(|d| d.0).take(MOST_DOORS).collect();
+                self.change(|d| d.doors = all);
+            }
             Do::Turn { by } => {
                 if let (Some(k), Some(i)) = (kind.filter(|k| self.kinds[*k].turns), picked) {
                     self.change(|d| {
@@ -644,6 +707,15 @@ impl Yard {
                 self.held = Some(if kind.turns { Held::Turning(i) } else { Held::Spot(i, [0.0; 3]) });
                 self.chosen = (kind.most > 1).then_some(i);
             }
+        } else if self.step == Step::Doors {
+            if let Some(door) = self.last.ray.and_then(|r| self.door_under(r)) {
+                let all = &mut self.now.doors;
+                match all.iter().position(|d| d.id == door.id) {
+                    Some(i) => drop(all.remove(i)),
+                    None if all.len() < MOST_DOORS => all.push(door),
+                    None => {}
+                }
+            }
         } else if self.step == Step::Zone {
             let n = self.now.zone.len();
             let at = (0..n).find(|&i| self.near(self.now.zone[i], q));
@@ -708,6 +780,23 @@ impl Yard {
             }
         }
         let mut labels = vec![];
+        if self.step == Step::Doors {
+            let over = self.last.ray.and_then(|r| self.door_under(r));
+            for (d, picked) in self.doors() {
+                let under = over.is_some_and(|o| o.id == d.id);
+                let tint = if picked { Tint::Chosen } else if under { Tint::Held } else { Tint::Hover };
+                let foot = self.of_world(d.at);
+                line(up(foot, 0.0), up(foot, DOOR_CM), tint, if picked || under { 7.0 } else { 4.0 });
+                let ring = |a: u32| {
+                    let a = f64::from(a) * std::f64::consts::TAU / 16.0;
+                    up([foot[0] + a.cos() * 45.0, foot[1] + a.sin() * 45.0, foot[2]], OVER)
+                };
+                fills.push(Fill { points: (0..16).map(ring).collect(), tint, strong: if picked { 0.55 } else { 0.2 } });
+                if picked || under {
+                    labels.push(Label { at: up(foot, DOOR_CM + 30.0), text: if picked { "À clé".into() } else { "Porte".into() }, tint });
+                }
+            }
+        }
         let on = self.kind();
         // One more, where the pointer is.
         let ghost = on.zip(self.hover).filter(|(k, at)| {
@@ -781,6 +870,40 @@ impl Yard {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    #[test]
+    fn the_doors_of_the_grounds_are_picked_with_a_click() {
+        let mut h = Hands::new();
+        let [x, y, z] = [AT[0], AT[1], AT[2]];
+        let door = |id: u64, dx: f32, dy: f32| Leaf { id, at: [x + dx, y + dy, z + dx * 0.1] };
+        let zone = vec![[x - 9.0, y - 9.0, z], [x + 9.0, y - 9.0, z], [x + 9.0, y + 9.0, z], [x - 9.0, y + 9.0, z]];
+        h.0 = Yard::new(AT, Some(AT), &Site { zone, ..Site::default() });
+        h.0.know(&[door(1, 0.0, 0.0), door(2, 5.0, 0.0), door(3, 60.0, 0.0)]);
+        h.0.know(&[door(2, 5.0, 0.0)]);
+        h.0.command(Do::Step { step: Step::Doors });
+        assert_eq!((h.0.view().found, h.0.view().keys), (2, 0));
+        h.click(x + 5.0, y);
+        assert_eq!(h.0.site().doors, [door(2, 5.0, 0.0)]);
+        assert!(h.0.overlay().labels.iter().any(|l| l.text == "À clé"));
+        assert!(h.0.is_dirty());
+        // Beside every door nothing happens, and the grounds stay as they are.
+        h.click(x - 6.0, y - 6.0);
+        h.0.command(Do::Delete);
+        assert_eq!((h.0.view().keys, h.0.view().corners), (1, 4));
+        h.click(x + 5.0, y);
+        assert_eq!(h.0.view().keys, 0);
+        h.0.command(Do::All);
+        assert_eq!(h.0.site().doors.len(), 2);
+        h.0.command(Do::Clear);
+        assert_eq!((h.0.view().keys, h.0.view().closed), (0, true));
+        h.0.command(Do::Undo);
+        // Drawn again, the grounds do not have them any more.
+        let kept = Yard::new(AT, Some(AT), &h.0.site());
+        assert_eq!((kept.view().keys, kept.is_dirty()), (2, false));
+        h.0.command(Do::Step { step: Step::Zone });
+        h.0.command(Do::Clear);
+        assert!(h.0.site().doors.is_empty());
+    }
 
     const AT: [f32; 4] = [1_000.0, -500.0, 12.0, 0.0];
     const ASPECT: f32 = 16.0 / 9.0;

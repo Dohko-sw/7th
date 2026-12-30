@@ -66,7 +66,7 @@ fn a_map_is_drawn_kept_changed_and_deleted() {
     r.page(3, save("  "));
     assert!(r.out.is_empty() && r.told().contains("le nom a de"));
     // The page of a base has nothing to do with it.
-    r.page(4, FromPage::HomeSave { id: 0, shell: 7, name: "X".into(), about: String::new(), price: 1, here: false, base: true, tier: None });
+    r.page(4, FromPage::HomeSave { id: 0, shell: 7, name: "X".into(), about: String::new(), price: 1, here: false, base: true, tier: None, rent: None, sale: None });
     assert!(r.out.is_empty());
     // Far away the body follows the camera.
     desk().hands.held = vec![b'Z'];

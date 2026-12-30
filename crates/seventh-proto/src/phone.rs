@@ -10,7 +10,7 @@ use crate::blob::{put_str, take_str};
 use crate::roster::{take, take_i64};
 
 /// The longest body of a call, in bytes.
-pub const MOST_CALL: usize = 3_000;
+pub const MOST_CALL: usize = 5_000;
 
 /// What the administrators' panel asks goes by the phone's lane, under routes that start with
 /// `admin.`, and has numbers from here on; one the server says by itself has this very number:

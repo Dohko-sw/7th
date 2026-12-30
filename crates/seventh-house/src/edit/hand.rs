@@ -7,10 +7,12 @@ use super::pick::{Hit, Spot, Without};
 use super::place::{self, MANY_STASHES, FULL_WALL, OUT};
 use super::walls::wall;
 use super::closed::closed;
+use super::change::Dab;
 use super::{Draft, Editor, Held, InHand, Looks, Mods, Pointer, Ray, STILL, Thing, change, overlay, stairs};
 use crate::catalogue::{self, Place};
 use crate::page::{Face, Set, Tool};
-use crate::plan::{SWINGS, Hole, Item, Light, MOST_STASHES, Opening, Plan, Stair, Stash, Wall};
+use crate::hollow::Layer;
+use crate::plan::{SWINGS, Coat, Hole, Item, Light, MOST_STASHES, Opening, Plan, Stair, Stash, Wall};
 use crate::uses::{LOOKS, Use, about};
 
 /// Where a wall lamp or a picture goes when the pointer does not say.
@@ -50,8 +52,8 @@ pub enum Hold {
     /// What is cut out, from corner to corner.
     DrawHollow { from: P },
     /// A corner of what is cut out; `new`: one that comes out of the side after that corner.
-    Knob { void: bool, index: usize, knob: usize, new: bool, at: [f32; 2] },
-    MoveHollow { void: bool, index: usize, from: P },
+    Knob { layer: Layer, index: usize, knob: usize, new: bool, at: [f32; 2] },
+    MoveHollow { layer: Layer, index: usize, from: P },
     /// What is in hand goes there when the button is let go; the pointer turns it until then,
     /// about its middle.
     Put { at: P, middle: P },
@@ -114,8 +116,8 @@ impl Editor {
         if self.tool != Tool::Select || !matches!(self.hold, Hold::No) {
             return all;
         }
-        if let Some(Thing::Hollow { void, index }) = self.chosen {
-            return self.knobs(void, index);
+        if let Some(Thing::Hollow { layer, index }) = self.chosen {
+            return self.knobs(layer, index);
         }
         if self.under && !matches!(self.chosen, Some(Thing::Item(_) | Thing::Light(_))) {
             return all;
@@ -309,7 +311,7 @@ impl Editor {
             Spot::Entry => Thing::Entry,
             Spot::Stair(i) => Thing::Stair(i),
             Spot::Stash(i) => Thing::Stash(i),
-            Spot::Hollow { void, index } => Thing::Hollow { void, index },
+            Spot::Hollow { layer, index } => Thing::Hollow { layer, index },
             Spot::Floor { room } => Thing::Room(room?),
         })
     }
@@ -358,13 +360,14 @@ impl Editor {
             let kind = self.plan.openings.get(i)?.kind;
             return (kind == Hole::Door || kind == Hole::Window && on == Face::Frame).then_some(Thing::Opening(i));
         }
-        let hit = self.hit(ray, Without { items: true, openings: true, stairs: on != Face::Floor, hollows: on != Face::Ceiling, ..Without::default() })?;
+        let hit = self.hit(ray, Without { items: true, openings: true, stairs: on != Face::Floor, hollows: !matches!(on, Face::Ceiling | Face::Floor), ..Without::default() })?;
         let room = |side: (usize, bool)| self.closed.iter().position(|c| c.sides.contains(&side)).map(Thing::Room);
         match (hit.spot, on) {
             (Spot::Wall { wall, left, .. }, Face::Wall) => Some(Thing::Wall { wall, left }),
             (Spot::Wall { wall, left, .. }, _) => room((wall, left)),
             (Spot::Stair(i), Face::Floor) => Some(Thing::Stair(i)),
-            (Spot::Hollow { void: false, index }, Face::Ceiling) => Some(Thing::Hollow { void: false, index }),
+            (Spot::Hollow { layer: Layer::Void, .. }, _) => None,
+            (Spot::Hollow { layer, index }, Face::Ceiling | Face::Floor) => Some(Thing::Hollow { layer, index }),
             (Spot::Floor { room }, Face::Walls | Face::Floor | Face::Ceiling) => room.map(Thing::Room),
             _ => None,
         }
@@ -735,20 +738,18 @@ impl Editor {
                 self.duplicate();
             }
             Spot::Stash(_) => self.take(Tool::Stash),
-            Spot::Hollow { void: false, index } => {
-                let own = self.scene().room(plan.ceilings[index].inside()).and_then(|r| plan.rooms.get(r));
-                if let Some(finish) = plan.ceilings[index].finish.or(own.map(|r| r.ceiling)) {
-                    self.take(Tool::Paint { on: Face::Ceiling, finish });
-                }
+            Spot::Hollow { layer: layer @ (Layer::Ceiling | Layer::Zone), index } => {
+                let Coat { finish, turn } = self.coat_of(plan, layer, &plan.hollows(layer)[index]);
+                self.take(Tool::Paint { on: if layer == Layer::Zone { Face::Floor } else { Face::Ceiling }, finish, turn });
             }
             Spot::Wall { wall, left, .. } => {
-                let w = &plan.walls[wall];
-                self.take(Tool::Paint { on: Face::Wall, finish: if left { w.left } else { w.right } });
+                let Coat { finish, turn } = plan.walls[wall].coat(left);
+                self.take(Tool::Paint { on: Face::Wall, finish, turn });
             }
             Spot::Floor { room: Some(r) } => {
                 let of = if self.under { Face::Ceiling } else { Face::Floor };
-                if let Some(finish) = plan.rooms.get(r).map(|r| if self.under { r.ceiling } else { r.floor }) {
-                    self.take(Tool::Paint { on: of, finish });
+                if let Some((finish, turn)) = plan.rooms.get(r).map(|r| if self.under { (r.ceiling, r.ceiling_turn) } else { (r.floor, r.floor_turn) }) {
+                    self.take(Tool::Paint { on: of, finish, turn });
                 }
             }
             _ => {}
@@ -764,10 +765,10 @@ impl Editor {
                 self.corner = Some(*corner);
                 Hold::Corner { corner: *corner, to: *corner, z: h.at[2], at: now.at }
             }
-            (Grip::Knob(knob) | Grip::Between(knob), Some(Thing::Hollow { void, index })) => {
+            (Grip::Knob(knob) | Grip::Between(knob), Some(Thing::Hollow { layer, index })) => {
                 let new = matches!(h.grip, Grip::Between(_));
                 self.knob = Some(*knob).filter(|_| !new);
-                Hold::Knob { void, index, knob: *knob, new, at: now.at }
+                Hold::Knob { layer, index, knob: *knob, new, at: now.at }
             }
             (Grip::MoveRoom(room), _) => Hold::MoveRoom { room: *room, from: level(0.0).unwrap_or([h.at[0], h.at[1]]), by: [0; 2] },
             (Grip::Turn, Some(Thing::Item(index))) => Hold::TurnItem { index },
@@ -803,15 +804,16 @@ impl Editor {
     }
 
     fn stroke(&mut self, ray: &Ray, mods: Mods) {
-        let Tool::Paint { on, finish } = self.tool else { return };
+        let Tool::Paint { on, finish, turn } = self.tool else { return };
+        let dab = Dab { finish: Some(finish), turn: Some(turn) };
         self.hover = self.painted(ray, on, mods);
         let on = if on == Face::Wall && mods.shift { Face::Walls } else { on };
         let mut new = self.draft.as_ref().map_or(&self.plan, |d| &d.floor).clone();
         let (side, room) = match self.hover {
             Some(Thing::Wall { wall, left }) => (Some((wall, left)), None),
             Some(Thing::Room(r)) => (None, Some(r)),
-            Some(Thing::Hollow { void: false, index }) => {
-                new.ceilings[index].finish = Some(finish);
+            Some(Thing::Hollow { layer, index }) => {
+                dab.on_hollow(&mut new.hollows_mut(layer)[index], Coat::default());
                 return self.would(Ok(new));
             }
             Some(Thing::Stair(i)) => {
@@ -826,7 +828,7 @@ impl Editor {
             }
             _ => return,
         };
-        if change::paint(&mut new, &self.closed, on, finish, side, room).is_ok() {
+        if change::paint(&mut new, &self.closed, on, dab, side, room).is_ok() {
             self.would(Ok(new));
         }
     }
@@ -862,7 +864,7 @@ impl Editor {
                     Thing::Stash(index) => Hold::MoveStash { index, grab: geo::sub(p(self.plan.stashes[index].at), hit), z },
                     Thing::Entry => Hold::MoveEntry { grab: geo::sub(p(self.plan.entry), hit) },
                     Thing::Wall { wall, .. } => Hold::Pull { run: vec![wall], by: 0.0, from: floor.unwrap_or(hit), z: 0.0 },
-                    Thing::Hollow { void, index } => Hold::MoveHollow { void, index, from: hit },
+                    Thing::Hollow { layer, index } => Hold::MoveHollow { layer, index, from: hit },
                     Thing::Room(_) => Hold::Still,
                 };
                 self.drag(ray, now);
@@ -890,15 +892,15 @@ impl Editor {
                 let made = self.cut_out(from, q, mods);
                 self.would(made);
             }
-            Hold::Knob { void, index, knob, new, at } => {
+            Hold::Knob { layer, index, knob, new, at } => {
                 let still = self.tried.is_none() && (now.at[0] - at[0]).hypot(now.at[1] - at[1]) < STILL;
                 if let (false, Some(q)) = (still, floor) {
-                    self.pull_knob(void, index, knob, new, q, mods);
+                    self.pull_knob(layer, index, knob, new, q, mods);
                 }
             }
-            Hold::MoveHollow { void, index, from } => {
+            Hold::MoveHollow { layer, index, from } => {
                 if let Some(q) = floor {
-                    self.move_hollow(void, index, geo::sub(q, from), mods);
+                    self.move_hollow(layer, index, geo::sub(q, from), mods);
                 }
             }
             Hold::MoveRoom { room, from, .. } => {
@@ -1212,10 +1214,10 @@ impl Editor {
             Hold::Corner { to, .. } if self.chosen.is_some() => self.corner = Some(to),
             Hold::Knob { knob, new, .. } if tried.is_some() => self.knob = Some(if new { knob + 1 } else { knob }),
             Hold::DrawHollow { .. } => {
-                let Tool::Hollow { void, .. } = self.tool else { return };
+                let Tool::Hollow { layer, .. } = self.tool else { return };
                 if !now.mods.shift {
                     self.take(Tool::Select);
-                    self.chosen = Some(Thing::Hollow { void, index: self.plan.hollows(void).len() - 1 });
+                    self.chosen = Some(Thing::Hollow { layer, index: self.plan.hollows(layer).len() - 1 });
                 }
             }
             _ => {}
@@ -1315,6 +1317,7 @@ impl Editor {
                     Err(why) => self.refused = Some(why),
                 }
             }
+            (Hold::No, ..) if self.turns_finish() => self.turn_finish(by),
             (Hold::No, _, Some(Thing::Stair(i))) => {
                 let new = self.stair_as(i, Set::Turn { to: turned(self.plan.stairs[i].turn) });
                 match new.and_then(|n| self.allowed(&n).map(|_| n)) {
@@ -1342,6 +1345,37 @@ impl Editor {
     }
 
     /// Whether what a key turns now is stairs.
+    /// Whether what is selected or in hand has a finish whose picture can be turned.
+    pub(super) fn turns_finish(&self) -> bool {
+        matches!((self.tool, self.chosen), (Tool::Paint { .. } | Tool::Hollow { layer: Layer::Zone, .. }, _) | (_, Some(Thing::Wall { .. } | Thing::Room(_) | Thing::Hollow { layer: Layer::Ceiling | Layer::Zone, .. })))
+    }
+
+    /// The picture of a finish the other way: the one in hand, or that of what is selected.
+    fn turn_finish(&mut self, by: i32) {
+        let turned = |t: i32| super::whole_turn(t.saturating_add(by.clamp(-360, 360)));
+        match self.tool {
+            Tool::Paint { on, finish, turn } => {
+                self.pot = (on, finish, turned(turn));
+                self.tool = Tool::Paint { on, finish, turn: self.pot.2 };
+                return;
+            }
+            Tool::Hollow { layer, cut, up, finish, turn } => {
+                self.tool = Tool::Hollow { layer, cut, up, finish, turn: turned(turn) };
+                return;
+            }
+            _ => {}
+        }
+        let Some(t) = self.chosen else { return };
+        let (on, was) = match t {
+            Thing::Wall { wall, left } => (Face::Wall, self.plan.walls[wall].coat(left).turn),
+            Thing::Room(r) if self.under => (Face::Ceiling, self.plan.rooms[r].ceiling_turn),
+            Thing::Room(r) => (Face::Floor, self.plan.rooms[r].floor_turn),
+            Thing::Hollow { layer, index } => (if layer == Layer::Zone { Face::Floor } else { Face::Ceiling }, self.coat_of(&self.plan, layer, &self.plan.hollows(layer)[index]).turn),
+            _ => return,
+        };
+        self.command(crate::page::Do::Set { set: Set::Way { on, to: turned(was) }, live: false });
+    }
+
     pub(super) fn turns_stairs(&self) -> bool {
         matches!(self.tool, Tool::Stair { .. }) || matches!(self.chosen, Some(Thing::Stair(_)))
     }

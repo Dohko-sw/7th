@@ -1,6 +1,7 @@
 //! The doors of the game's own world on the grounds of a home or of a base: who lives there, and
 //! everyone of the group, turns their key. The server says which are locked, and every game keeps
-//! them so around its player.
+//! them so around its player. Every other door the game keeps locked is open online, for all the
+//! interiors of the map to be walked into, but where there is something to rob.
 
 use std::collections::BTreeMap;
 
@@ -11,6 +12,7 @@ use seventh_house::page::Mode;
 
 use super::page::Desk;
 use super::{Homes, BODY_M};
+use crate::atlas::Kind;
 use crate::natives::{Entity, Game, MapDoor};
 
 const LOOK_EVERY_MS: u64 = 700;
@@ -20,6 +22,8 @@ const KEPT_M: f32 = 90.0;
 const REACH_M: f32 = 2.2;
 /// The other leaf of a door has its hinges this near.
 const PAIR_M: f32 = 3.0;
+/// How far around such a place.
+const ROBBED_M: f32 = 30.0;
 /// Where the game undoes it, it is not said again and again.
 const AGAIN_MS: u64 = 2_000;
 const ANSWER_MS: u64 = 2_000;
@@ -33,6 +37,12 @@ pub(super) struct Locks {
     held: BTreeMap<u64, (bool, u64)>,
     /// A key was turned: until the server answers, or this.
     wait: u64,
+}
+
+/// The doors of a bank or a jeweller's stay as the game has them: a robbery opens them.
+fn is_robbed(at: [f32; 3]) -> bool {
+    let robbed = crate::atlas_places::PLACES.iter().filter(|p| matches!(p.0, Kind::Bank | Kind::Jeweller));
+    robbed.flat_map(|p| p.1).any(|q| flat(*q, at) < ROBBED_M)
 }
 
 fn flat(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -55,13 +65,11 @@ impl Locks {
             site.is_some_and(|s| s.holds(pos) || s.zone.iter().any(|c| flat(*c, pos) < KEPT_M))
         };
         let homes: Vec<&Home> = homes.iter().filter(near).collect();
-        if homes.is_empty() && self.held.is_empty() {
-            self.seen.clear();
-            return;
-        }
         self.seen = g.map_doors(pos, KEPT_M).unwrap_or_default();
         for door in &self.seen {
             let to = homes.iter().flat_map(|h| &h.doors).find(|d| d.id == door.id).map(|d| d.on);
+            let shut = self.held.get(&door.id).map_or(door.is_locked(), |h| !h.0);
+            let to = to.or((shut && !is_robbed(door.at)).then_some(false));
             match (to, self.held.get(&door.id)) {
                 (None, None) => {}
                 (None, Some(_)) => {

@@ -707,7 +707,7 @@ mod tests {
     /// A room with a wall across it, `n` from the middle, and a window in that wall.
     fn across(n: i32, window: Option<i32>) -> Plan {
         let mut p = Plan::default();
-        p.walls.push(Wall { a: [-300, n], b: [300, n], thick: 10, left: 3, right: 2 });
+        p.walls.push(Wall { a: [-300, n], b: [300, n], thick: 10, left: 3, right: 2, ..Default::default() });
         p.openings.extend(window.map(|at| Opening { wall: 4, kind: Hole::Window, style: 1, at, wide: 120, sill: 90, high: 120, ..Opening::default() }));
         p
     }
@@ -897,7 +897,7 @@ mod tests {
             let mut draft = across(n, window);
             r.drag(&draft, 8);
             assert!(places(&seen(&r)) == of(&draft), "{n} {window:?} {:?}", r.s.live.short);
-            draft.walls.push(Wall { a: [0, n], b: [0, 380], thick: 12, left: 3, right: 3 });
+            draft.walls.push(Wall { a: [0, n], b: [0, 380], thick: 12, left: 3, right: 3, ..Default::default() });
             r.drag(&draft, 8);
             assert!(places(&seen(&r)) == of(&draft), "{n} {window:?} {:?}", r.s.live.short);
         }
@@ -949,7 +949,7 @@ mod tests {
         // One of its own walls is down, not the ground's.
         r.s.show_as(&house(250), AT, &on(&[true, false, false, false, false]));
         let mut more = house(280);
-        more.above[0].walls.push(Wall { a: [0, 280], b: [0, 380], thick: 10, left: 1, right: 1 });
+        more.above[0].walls.push(Wall { a: [0, 280], b: [0, 380], thick: 10, left: 1, right: 1, ..Default::default() });
         r.s.live(Some(&more), AT, &on(&[true, false, false, false, false]));
         assert_eq!(r.s.live.show.as_ref().unwrap().view.down, [true, false, false, false, false, false]);
     }
@@ -970,7 +970,7 @@ mod tests {
         let mut r = Run::editor(&Plan::default());
         let mut big = Plan::default();
         for i in 0..60 {
-            big.walls.push(Wall { a: [-350, -390 + i * 13], b: [350, -390 + i * 13], thick: 8, left: 0, right: 0 });
+            big.walls.push(Wall { a: [-350, -390 + i * 13], b: [350, -390 + i * 13], thick: 8, left: 0, right: 0, ..Default::default() });
         }
         r.frame(Some(&big));
         r.drag(&big, 3);
@@ -1096,13 +1096,13 @@ mod tests {
         for i in 0..=8 {
             for j in 0..8 {
                 let (at, from) = (i * 400 - 1_600, j * 400 - 1_600);
-                p.walls.push(Wall { a: [at, from], b: [at, from + 400], thick: 15, left: (i % 8) as u8, right: 5 });
-                p.walls.push(Wall { a: [from, at], b: [from + 400, at], thick: 15, left: 7, right: (j % 8) as u8 });
+                p.walls.push(Wall { a: [at, from], b: [at, from + 400], thick: 15, left: (i % 8) as u8, right: 5, ..Default::default() });
+                p.walls.push(Wall { a: [from, at], b: [from + 400, at], thick: 15, left: 7, right: (j % 8) as u8, ..Default::default() });
             }
         }
         for i in 0..16 {
             let [x, y] = [i % 4, i / 4].map(|v| v * 800 - 1_600);
-            p.walls.push(Wall { a: [x + 200, y], b: [x + 200, y + 250], thick: 10, left: 1, right: 1 });
+            p.walls.push(Wall { a: [x + 200, y], b: [x + 200, y + 250], thick: 10, left: 1, right: 1, ..Default::default() });
         }
         for i in 0..80 {
             let kind = [Hole::Door, Hole::Window, Hole::Arch][i % 3];

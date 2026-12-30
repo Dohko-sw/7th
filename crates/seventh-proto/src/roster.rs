@@ -57,6 +57,8 @@ pub enum Ask {
     Delete { id: i64 },
     /// Into the world as this one; the server then says where (SPAWN).
     Play { id: i64 },
+    /// The same for one that never played, and at which of the places it begins ([`crate::starts`]).
+    PlayAt { id: i64, at: u8 },
     /// Back out of the world, to the menu.
     Leave,
     /// What the character being played has now; in it are the [`crate::phone::Dues`] up to `due`.
@@ -106,6 +108,7 @@ const GROUP_REPLY: u8 = 11;
 const GROUP_LEAVE: u8 = 12;
 const GROUP_EXCLUDE: u8 = 13;
 const GROUP_PROMOTE: u8 = 14;
+const PLAY_AT: u8 = 15;
 
 fn put_look(v: &mut Vec<u8>, look: &Look) {
     let b = look.encode();
@@ -184,6 +187,10 @@ impl Ask {
             }
             Ask::Delete { id } => with_id(&mut v, DELETE, *id),
             Ask::Play { id } => with_id(&mut v, PLAY, *id),
+            Ask::PlayAt { id, at } => {
+                with_id(&mut v, PLAY_AT, *id);
+                v.push(*at);
+            }
             Ask::Leave => v.push(LEAVE),
             Ask::Money { id, money, due } => {
                 with_id(&mut v, MONEY, *id);
@@ -231,6 +238,7 @@ impl Ask {
             CHANGE => Ask::Change { id: take_i64(&mut b)?, look: take_look(&mut b)? },
             DELETE => Ask::Delete { id: take_i64(&mut b)? },
             PLAY => Ask::Play { id: take_i64(&mut b)? },
+            PLAY_AT => Ask::PlayAt { id: take_i64(&mut b)?, at: take(&mut b, 1)?[0] },
             LEAVE => Ask::Leave,
             MONEY => Ask::Money { id: take_i64(&mut b)?, money: take_i64(&mut b)?, due: take_i64(&mut b)? },
             MANNER => Ask::Manner { id: take_i64(&mut b)?, manner: Manner::decode(take(&mut b, 8)?)? },
@@ -292,6 +300,7 @@ mod tests {
             Ask::Change { id: 3, look },
             Ask::Delete { id: -1 },
             Ask::Play { id: i64::MAX },
+            Ask::PlayAt { id: 8, at: 6 },
             Ask::Leave,
             Ask::Money { id: 3, money: MOST_MONEY, due: 12 },
             Ask::Manner { id: 3, manner: Manner { walk: 0xE4DF_46D5, mood: 1 } },

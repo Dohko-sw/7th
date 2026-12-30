@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch, type Component } from 'vue'
-import { CarFront, ContactRound, Landmark, MessageCircle, Swords, UsersRound, Wifi } from 'lucide-vue-next'
+import { Building2, CarFront, ContactRound, Landmark, MessageCircle, Swords, UsersRound, Wifi } from 'lucide-vue-next'
 import { SkyApp, SkyProvider } from '@/ui'
 import frame from '@/assets/img/frames/black.webp'
 import logo from '@/assets/logo-7th.png'
@@ -12,6 +12,7 @@ import Bank from './apps/Bank.vue'
 import Group from './apps/Group.vue'
 import Activities from './apps/Activities.vue'
 import Cars from './apps/Cars.vue'
+import Estate from './apps/Estate.vue'
 
 const APPS: { id: AppId; name: string; icon: Component; page: Component }[] = [
   { id: 'contacts', name: 'Contacts', icon: ContactRound, page: Contacts },
@@ -20,6 +21,7 @@ const APPS: { id: AppId; name: string; icon: Component; page: Component }[] = [
   { id: 'group', name: 'Groupe', icon: UsersRound, page: Group },
   { id: 'activities', name: 'Activités', icon: Swords, page: Activities },
   { id: 'cars', name: 'Concession', icon: CarFront, page: Cars },
+  { id: 'estate', name: 'Immobilier', icon: Building2, page: Estate },
 ]
 const app = computed(() => APPS.find((a) => a.id === state.app))
 const count = (id: AppId): number => (id === 'messages' ? unread() : id === 'group' ? state.invites.length : 0)

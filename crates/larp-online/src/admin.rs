@@ -395,7 +395,7 @@ impl Panel {
                 return (b.name.clone(), b.until.as_ref().map_or("Définitif".into(), |u| format!("Jusqu'au {}", day(u))));
             }
             Row::Homes(Wish::Shells) => "Créer et placer",
-            Row::Homes(Wish::Bases) => "Bases, garages et parkings",
+            Row::Homes(Wish::Bases) => "Maisons, bases et garages",
             Row::Homes(Wish::Admins) => "Administrateurs",
             Row::Homes(Wish::Arenas) => "Activités",
             Row::Homes(Wish::Cars) => {

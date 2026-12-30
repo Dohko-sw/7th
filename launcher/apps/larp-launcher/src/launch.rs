@@ -283,6 +283,7 @@ fn is_game_process(name: &std::ffi::OsStr) -> bool {
         name.to_string_lossy().to_ascii_lowercase().as_str(),
         "larp.exe"
             | "7th.exe"
+            | native_beside::EXE
             | "larp-znver5.exe"
             | "larp-alderlake.exe"
             | "larp"
@@ -1286,6 +1287,7 @@ fn prepare(
             vars.insert("LARP_DLSS_NR".into(), "0".into());
         }
 
+        let mut beside_hosted = false;
         let argv = match &native {
             Some(native) => {
                 let cache_dir = frontier::resolved_cache_dir_with_inherited(
@@ -1297,10 +1299,22 @@ fn prepare(
                 native.apply(root, &cfg, &cache_dir, local_pack, &mut vars, &mut warnings)?;
                 Vec::new()
             }
-            None => args_v07(root, &title, &cfg)?,
+            None => {
+                match native_beside::find(root, &title, &cfg.document()) {
+                    Ok(Some(beside)) => {
+                        beside.take_over(&mut r, root, &title, &mut vars)?;
+                        beside_hosted = true;
+                    }
+                    Ok(None) => {}
+                    Err(error) => warnings.push(format!(
+                        "The native version of the game was left aside, 7th.exe starts instead: {error:#}"
+                    )),
+                }
+                if beside_hosted { Vec::new() } else { args_v07(root, &title, &cfg)? }
+            }
         };
         let screen = hw.selected_resolution(&cfg.display.monitor);
-        let slot = if local_pack.is_some() {
+        let slot = if local_pack.is_some() || beside_hosted {
             None
         } else {
             frontier::LaunchSlot::of_with_inherited(
@@ -2130,6 +2144,31 @@ pub fn play_with_mode(
     play_with_flags(root, facts, profile, force_v3, online, preload, false)
 }
 
+/// The native engine, made from the player's own game before the first start that needs it. Whatever goes wrong, the
+/// start goes on with `7th.exe`.
+fn make_native(root: &Path) {
+    let progress = root.join("logs/prewarm-progress.json");
+    let mut told = false;
+    let result = resolved_root(root).and_then(|base| {
+        native_beside::renew(&base, &mut |done, total| {
+            told = true;
+            let now = PrewarmProgress { phase: native_beside::PHASE.into(), done, total, ..Default::default() };
+            if let Ok(bytes) = serde_json::to_vec(&now) {
+                let _ = fs::create_dir_all(root.join("logs"));
+                let _ = atomic(&progress, &bytes);
+            }
+        })
+    });
+    if told {
+        let _ = fs::remove_file(&progress);
+    }
+    match result {
+        Ok(true) => launcher_log(root, "native engine: made from the installed game"),
+        Ok(false) => {}
+        Err(error) => launcher_log(root, &format!("native engine: not made, 7th.exe starts instead: {error:#}")),
+    }
+}
+
 /// [`play_with_mode`] with the benchmark flag: `bench` adds the
 /// [`bench_vars`] to the plan and notes it in `launcher.log`.
 pub fn play_with_flags(
@@ -2149,6 +2188,7 @@ pub fn play_with_flags(
     } else {
         None
     };
+    make_native(root);
     let mut plan = prepare(root, profile, force_v3, || {
         play_hardware(facts, || {
             #[cfg(windows)]
@@ -2324,6 +2364,7 @@ pub fn play_with_flags(
             return Err(e);
         }
     };
+    let native = r.exe.file_name().is_some_and(|name| name == native_beside::EXE);
     drop(vars);
     drop(r);
     drop(argv);
@@ -2333,6 +2374,13 @@ pub fn play_with_flags(
     drop(_stash_guard);
     if let Some(job) = backup_job {
         let _ = job.join();
+    }
+    if native {
+        match native_beside::ended(root, code) {
+            Ok(true) => launcher_log(root, "native engine: it has not worked here yet, 7th.exe starts from now on"),
+            Ok(false) => {}
+            Err(error) => launcher_log(root, &format!("native engine: its end was not noted: {error:#}")),
+        }
     }
     session["pending"] = false.into();
     session["exit_code"] = code.into();
@@ -3629,6 +3677,7 @@ mod native_tests {
             "native-vi.EXE",
             "larp.exe",
             "7th.exe",
+            "7th-natif.exe",
             "larp-znver5.exe",
         ] {
             assert!(
@@ -3848,4 +3897,48 @@ mod preload_tests {
         assert!(!vars.contains_key("LARP_BENCH_TESTER"));
         assert!(!format!("{:?}", redacted_vars(&vars)).contains("cle-secrete"));
     }
+}
+
+#[test]
+fn a_converted_game_beside_7th_exe_is_started_with_what_its_command_line_said() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    fs::create_dir_all(root.join("bin"))?;
+    fs::write(root.join("bin/version.json"), br#"{"version":"v0.9.0"}"#)?;
+    fs::write(root.join("bin/7th.exe"), b"engine")?;
+    fs::write(root.join("title.exe"), b"title")?;
+    for name in discover::GAME_FILES {
+        fs::write(root.join(name), [])?;
+    }
+    let sha = |bytes: &[u8]| format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(bytes));
+    let mut outputs = serde_json::Map::new();
+    for name in ["larp.exe", "larp_hal.dll", "larp_runtime.dll"] {
+        let file = if name == "larp.exe" { native_beside::EXE } else { name };
+        fs::write(root.join("bin").join(file), name)?;
+        outputs.insert(name.into(), sha(name.as_bytes()).into());
+    }
+    let manifest = |outputs: &serde_json::Map<String, serde_json::Value>| {
+        serde_json::json!({ "input_sha256": { "title_exe": sha(b"title") }, "output_sha256": outputs }).to_string()
+    };
+    fs::write(root.join("bin/larp-manifest.json"), manifest(&outputs))?;
+    let start = || {
+        prepare(root, None, true, || {
+            Ok(discover::Hardware { vendor: Some(0x1002), ..Default::default() })
+        })
+    };
+    let plan = start()?;
+    assert_eq!(plan.r.exe, plan.base.join("bin").join(native_beside::EXE));
+    assert_eq!(plan.r.launch_target(), LaunchTarget::Hosted, "it runs from the install folder");
+    assert!(plan.argv.is_empty() && plan.slot.is_none());
+    for key in ["LARP_GAME_DIR", "LARP_CONFIG", "LARP_PROGRESS_FILE", "LARP_DATA_DIR", "LARP_CACHE_DIR"] {
+        assert!(Path::new(&plan.vars[key]).is_absolute(), "{key}");
+    }
+    drop(plan);
+
+    outputs.insert("larp_runtime.dll".into(), sha(b"another build").into());
+    fs::write(root.join("bin/larp-manifest.json"), manifest(&outputs))?;
+    let plan = start()?;
+    assert_eq!(plan.r.exe, plan.base.join("bin/7th.exe"));
+    assert!(!plan.argv.is_empty() && plan.warnings.iter().any(|w| w.contains("7th.exe starts instead")));
+    Ok(())
 }

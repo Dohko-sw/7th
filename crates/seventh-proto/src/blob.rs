@@ -48,6 +48,10 @@ pub const KIND_THINGS_SAYS: u8 = 20;
 /// that does not know them leaves them.
 pub const KIND_SKY: u8 = 21;
 pub const KIND_WHERE: u8 = 22;
+/// Server to client: where a character may begin, see `starts`. Left by a game that does not know it.
+pub const KIND_STARTS: u8 = 23;
+/// Server to client: who is in the world, see `small`, for a game that said it reads that.
+pub const KIND_NAMES: u8 = 24;
 
 /// The largest blob a receiver accepts (a resource file, a big event).
 pub const MAX_BLOB: usize = 4 << 20;

@@ -10,6 +10,8 @@ export type Hole = 'door' | 'window' | 'arch'
 export type Flight = 'straight' | 'quarter' | 'half'
 export type Owner = 'free' | 'me' | 'friend' | 'other'
 export type Face = 'wall' | 'walls' | 'floor' | 'ceiling' | 'leaf' | 'frame'
+/** What is drawn: a ceiling at another height, a hole in the floor (a mezzanine), a part of it in another finish. */
+export type Layer = 'ceiling' | 'void' | 'zone'
 /** The form of what is cut out: square, corners cut, corners a little round, round, around a corner. */
 export type Cut = 'square' | 'corners' | 'soft' | 'round' | 'bent'
 export type Walls = 'up' | 'cut' | 'down'
@@ -29,9 +31,10 @@ export type Tool =
   | { kind: 'stair'; flight: Flight; wide: number }
   /** leaf, frame: the finishes it comes with; its usual ones without. */
   | { kind: 'opening'; hole: Hole; style: number; wide: number; high: number; sill: number; leaf?: number; frame?: number }
-  | { kind: 'paint'; on: Face; finish: number }
-  /** void: a hole in the floor one is on, for it to be a mezzanine; else a ceiling so much higher. */
-  | { kind: 'hollow'; void: boolean; cut: Cut; up?: number; finish?: number }
+  /** turn: degrees to the left, for who looks at it. */
+  | { kind: 'paint'; on: Face; finish: number; turn?: number }
+  /** up: of a ceiling. turn: of a zone's finish. */
+  | { kind: 'hollow'; layer: Layer; cut: Cut; up?: number; finish?: number; turn?: number }
   | { kind: 'item'; model: string }
   /** power: 1 to 100. */
   | { kind: 'light'; colour: Rgb; power: number; reach: number }
@@ -39,6 +42,8 @@ export type Tool =
 export type Set =
   | { what: 'height' | 'thick' | 'wide' | 'high' | 'sill' | 'turn' | 'lift' | 'power' | 'reach' | 'round' | 'rise'; to: number }
   | { what: 'wall' | 'floor' | 'ceiling' | 'leaf' | 'frame'; finish: number }
+  /** Which way the picture of a finish goes. */
+  | { what: 'way'; on: Face; to: number }
   /** null: only the door's frame. */
   | { what: 'swing'; to: number | null }
   | { what: 'use'; is: Use }
@@ -62,7 +67,7 @@ export type Do =
   | { do: 'room'; room: number }
 
 export type Chosen =
-  | { kind: 'wall'; long: number; thick: number; finish: number }
+  | { kind: 'wall'; long: number; thick: number; finish: number; way: number }
   | ({ kind: 'room'; room: number } & RoomSays)
   /** inner: between two rooms, where a door can stand open. */
   | { kind: 'opening'; hole: Hole; style: number; wide: number; high: number; sill: number; leaf: number; frame: number; inner: boolean; swing: number | null }
@@ -71,14 +76,15 @@ export type Chosen =
   | { kind: 'entry'; turn: number }
   | { kind: 'stair'; flight: Flight; wide: number; finish: number; turn: number }
   | { kind: 'stash' }
-  /** round: of the corner picked, else the most round one's. least, most: of up. */
+  /** round: of the corner picked, else the most round one's. least, most: of up. way: its finish's turn. */
   | {
-      kind: 'hollow'; void: boolean; up: number; least: number; most: number; finish: number; round: number
+      kind: 'hollow'; layer: Layer; up: number; least: number; most: number; finish: number; way: number; round: number
       corner: number | null; corners: number; area: number
     }
 
-/** walls: their finish when they all have the same. */
-export interface RoomSays { name: string; is: Use; area: number; floor: number; ceiling: number; walls: number | null }
+/** walls: their finish when they all have the same. ways: how much those of the floor, the ceiling
+ * and the walls are turned. */
+export interface RoomSays { name: string; is: Use; area: number; floor: number; ceiling: number; walls: number | null; ways: [number, number, number] }
 export interface Count { is: number; most: number }
 
 export interface View {
@@ -123,6 +129,9 @@ export interface HomeForm {
   /** The tier of reputation it takes, from 1, and what each is called. */
   tier: number
   tiers: string[]
+  /** For a day, 0 when it is not for rent; and whether it is for sale. */
+  rent: number
+  sale: boolean
   shells: ShellCard[]
 }
 export interface Card {
@@ -131,6 +140,13 @@ export interface Card {
   about: string
   price: number
   place: string
+  /** For a day; 0: it is not for rent. */
+  rent: number
+  rent_only: boolean
+  /** Whoever lives there rents it. */
+  rented: boolean
+  /** A house of the map: one walks in. */
+  world: boolean
   owner: Owner
   bank: number
   cash: number
@@ -148,13 +164,18 @@ export interface Card {
   unlocked: boolean
 }
 
+/** The interior of a home that has none of ours: it is a house of the map. */
+export const NO_SHELL = 0
+export const MOST_RENT = 1_000_000
+/** How many days are paid at once. */
+export const TERMS = [1, 3, 7]
 /** What is placed outside a base or a home. */
-export type Step = 'zone' | 'door' | 'garage' | 'exit' | 'spots' | 'sale'
+export type Step = 'zone' | 'doors' | 'door' | 'garage' | 'exit' | 'spots' | 'sale'
 /** What is placed on the map of an activity. */
 export type MapStep = 'zone' | 'defence' | 'attack' | 'loot' | 'outs' | 'settings'
 export type SiteDo =
   | { do: 'step'; step: Step | MapStep }
-  | { do: 'undo' | 'redo' | 'delete' | 'clear' | 'centre' }
+  | { do: 'undo' | 'redo' | 'delete' | 'clear' | 'all' | 'centre' }
   | { do: 'turn'; by: number }
   | { do: 'top'; on: boolean }
 export interface SiteView {
@@ -164,6 +185,9 @@ export interface SiteView {
   closed: boolean
   /** Square metres. */
   area: number
+  /** Doors of the world on the grounds, and how many are picked. */
+  found: number
+  keys: number
   door: boolean
   garage: boolean
   exit: boolean
@@ -183,6 +207,8 @@ export interface Base {
   id: number
   name: string
   price: number
+  rent: number
+  sale: boolean
   place: string
   group: string | null
   owned: boolean
@@ -309,15 +335,16 @@ export interface Asks {
   'shell.delete': [{ id: number }, null]
   'shell.place': [{ id: number }, null]
   'home.photo': [Record<string, never>, null]
-  'home.save': [{ id: number; shell: number; name: string; about: string; price: number; here: boolean; base: boolean; tier?: number }, null]
+  'home.save': [{ id: number; shell: number; name: string; about: string; price: number; here: boolean; base: boolean; tier?: number; rent: number; sale: boolean }, null]
   'home.delete': [{ id: number }, null]
   'home.visit': [{ id: number }, null]
   'home.enter': [{ id: number }, null]
   'home.buy': [{ id: number; card: boolean }, null]
+  'home.rent': [{ id: number; days: number; card: boolean }, null]
   'home.ring': [{ id: number }, null]
   'home.key': [{ id: number; who: string; give: boolean }, null]
   'home.lock': [{ id: number; on: boolean }, null]
-  'site.new': [{ shell?: number }, null]
+  'site.new': [{ shell?: number; house?: boolean }, null]
   'site.open': [{ id: number }, null]
   /** A map is drawn with site.do and site.leave, as a base. */
   'arena.new': [Record<string, never>, null]

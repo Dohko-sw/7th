@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::catalogue::{Category, Place};
+use crate::hollow::Layer;
 use crate::plan::{key, Flight, Hole};
 use crate::edit::{ArenaView, YardDo, YardView};
 use crate::heist::Arena;
@@ -96,7 +97,7 @@ pub enum FromPage {
     /// The home as the form says; `id` 0 is a new one. The client adds the door: where the
     /// administrator stands when `here` (always for a new one), else the one it has.
     #[serde(rename = "home.save")]
-    HomeSave { id: i64, shell: i64, name: String, about: String, price: i64, here: bool, #[serde(default)] base: bool, #[serde(default)] tier: Option<u8> },
+    HomeSave { id: i64, shell: i64, name: String, about: String, price: i64, here: bool, #[serde(default)] base: bool, #[serde(default)] tier: Option<u8>, #[serde(default)] rent: Option<i64>, #[serde(default)] sale: Option<bool> },
     #[serde(rename = "home.delete")]
     HomeDelete { id: i64 },
     /// From a home's card, by an administrator: shows `home_edit`.
@@ -109,6 +110,8 @@ pub enum FromPage {
     /// The player confirmed.
     #[serde(rename = "home.buy")]
     HomeBuy { id: i64, card: bool },
+    #[serde(rename = "home.rent")]
+    HomeRent { id: i64, days: i64, card: bool },
     #[serde(rename = "home.ring")]
     HomeRing { id: i64 },
     /// A double of the keys given to a character, or taken back.
@@ -123,7 +126,7 @@ pub enum FromPage {
     Bases {},
     /// Draws a new base around where the administrator stands, or one there is.
     #[serde(rename = "site.new")]
-    SiteNew { #[serde(default)] shell: Option<i64> },
+    SiteNew { #[serde(default)] shell: Option<i64>, #[serde(default)] house: bool },
     #[serde(rename = "site.open")]
     SiteOpen { id: i64 },
     /// For what is drawn outside: [`crate::edit::Yard::command`]. `home.save` keeps it, `home.photo`
@@ -321,6 +324,9 @@ pub struct HomeForm {
     /// The tier of reputation it takes, from 1, and what each is called.
     pub tier: u8,
     pub tiers: Vec<String>,
+    /// For a day, 0 when it is not for rent; and whether it is for sale.
+    pub rent: i64,
+    pub sale: bool,
     /// Those it can have.
     pub shells: Vec<ShellCard>,
 }
@@ -333,6 +339,13 @@ pub struct Card {
     pub about: String,
     pub price: i64,
     pub place: String,
+    /// For a day; 0: it is not for rent.
+    pub rent: i64,
+    pub rent_only: bool,
+    /// Whoever lives there rents it.
+    pub rented: bool,
+    /// A house of the map: one walks in.
+    pub world: bool,
     pub owner: Owner,
     /// What the player has, on the account and on them.
     pub bank: i64,
@@ -356,6 +369,8 @@ pub struct BaseSays {
     pub id: i64,
     pub name: String,
     pub price: i64,
+    pub rent: i64,
+    pub sale: bool,
     /// Where its door is, in words.
     pub place: String,
     /// The group it is the base of.
@@ -584,15 +599,24 @@ pub enum Tool {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         frame: Option<u8>,
     },
-    Paint { on: Face, finish: u8 },
-    /// `void`: a hole in the floor one is on, for it to be a mezzanine; else a ceiling so much higher.
+    /// `turn`: degrees to the left, for who looks at it.
+    Paint {
+        on: Face,
+        finish: u8,
+        #[serde(default)]
+        turn: i32,
+    },
+    /// A hole in the floor one is on, for it to be a mezzanine; a part of that floor in another
+    /// finish, turned so much; or a ceiling so much higher.
     Hollow {
-        void: bool,
+        layer: Layer,
         cut: Cut,
         #[serde(default)]
         up: i32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         finish: Option<u8>,
+        #[serde(default)]
+        turn: i32,
     },
     Item {
         #[serde(with = "key")]
@@ -692,6 +716,8 @@ pub enum Set {
     Wall { finish: u8 },
     Floor { finish: u8 },
     Ceiling { finish: u8 },
+    /// Which way the picture of a finish goes: degrees to the left.
+    Way { on: Face, to: i32 },
     /// What the room is for.
     Use { is: Use },
     /// Walls, floor and ceiling of the room at once: one of [`LOOKS`].
@@ -722,7 +748,7 @@ pub enum Set {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Chosen {
-    Wall { long: i32, thick: i32, finish: u8 },
+    Wall { long: i32, thick: i32, finish: u8, way: i32 },
     Room { room: usize, #[serde(flatten)] says: RoomSays },
     /// `inner`: between two rooms, where a door can stand open as `swing` says.
     Opening { hole: Hole, style: u8, wide: i32, high: i32, sill: i32, leaf: u8, frame: u8, inner: bool, swing: Option<u8> },
@@ -738,10 +764,12 @@ pub enum Chosen {
     Stair { flight: Flight, wide: i32, finish: u8, turn: i32 },
     Stash,
     /// `round`: of the corner picked (`corner`), else the most round one's. `least`, `most`: of `up`.
-    Hollow { void: bool, up: i32, least: i32, most: i32, finish: u8, round: i32, corner: Option<usize>, corners: usize, area: f32 },
+    /// `way`: how much its finish is turned.
+    Hollow { layer: Layer, up: i32, least: i32, most: i32, finish: u8, way: i32, round: i32, corner: Option<usize>, corners: usize, area: f32 },
 }
 
-/// A closed room. `walls`: their finish when they all have the same. The area in square metres.
+/// A closed room. `walls`: their finish when they all have the same; `ways`: how much the finishes
+/// of its floor, its ceiling and its walls are turned. The area in square metres.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RoomSays {
     /// What it is for, numbered when there are several.
@@ -751,6 +779,7 @@ pub struct RoomSays {
     pub floor: u8,
     pub ceiling: u8,
     pub walls: Option<u8>,
+    pub ways: [i32; 3],
 }
 
 /// A key and what it does now.

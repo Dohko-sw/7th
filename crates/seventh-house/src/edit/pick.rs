@@ -6,7 +6,7 @@ use super::geo::{self, P};
 use super::graph::ends;
 use super::ray::Ray;
 use super::stairs;
-use crate::hollow;
+use crate::hollow::{self, Layer};
 use crate::plan::Plan;
 
 /// How high a wall that is down still is.
@@ -24,7 +24,7 @@ pub enum Spot {
     Stair(usize),
     Stash(usize),
     /// Cut in the floor, or in the ceiling.
-    Hollow { void: bool, index: usize },
+    Hollow { layer: Layer, index: usize },
     /// The floor, and the closed room it is of.
     Floor { room: Option<usize> },
 }
@@ -121,11 +121,14 @@ impl Scene<'_> {
         let z = if self.under { f64::from(self.plan.height) } else { 0.0 };
         let level = (z - ray.from[2]) / ray.way[2];
         if let Some(q) = ray.level(z) {
-            let cut = self.plan.hollows(!self.under).iter().position(|h| hollow::holds(&h.outline(), q));
-            take(level, match cut {
-                Some(index) if !without.hollows => Spot::Hollow { void: !self.under, index },
-                _ => Spot::Floor { room: self.room(q) },
-            });
+            let holds = |h: &hollow::Hollow| hollow::holds(&h.outline(), q);
+            let of = |layer: Layer| {
+                // The last one is over the others.
+                let index = self.plan.hollows(layer).iter().rposition(holds)?;
+                Some(Spot::Hollow { layer, index })
+            };
+            let cut = if without.hollows { None } else if self.under { of(Layer::Ceiling) } else { of(Layer::Void).or_else(|| of(Layer::Zone)) };
+            take(level, cut.unwrap_or_else(|| Spot::Floor { room: self.room(q) }));
         }
         if let Some((t, spot)) = self.wall(ray) {
             let opening = match spot {

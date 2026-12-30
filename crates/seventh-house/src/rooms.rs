@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
-use crate::plan::{Opening, Plan};
+use crate::plan::{Coat, Opening, Plan};
 
 pub type P2 = [f64; 2];
 
@@ -23,8 +23,8 @@ pub struct Edge {
     pub b: usize,
     /// Half its thickness.
     pub half: f64,
-    pub left: u8,
-    pub right: u8,
+    pub left: Coat,
+    pub right: Coat,
     /// The wall it comes from, and where on it the edge starts: same way.
     pub wall: usize,
     pub from: f64,
@@ -244,7 +244,7 @@ impl Graph {
                 }
                 let key = (k[0].min(k[1]), k[0].max(k[1]));
                 let e = *known.entry(key).or_insert_with(|| {
-                    g.edges.push(Edge { a: k[0], b: k[1], half: half[i], left: w.left, right: w.right, wall: i, from, cuts: Vec::new() });
+                    g.edges.push(Edge { a: k[0], b: k[1], half: half[i], left: w.coat(true), right: w.coat(false), wall: i, from, cuts: Vec::new() });
                     g.edges.len() - 1
                 });
                 g.of_wall[i].push((e, g.edges[e].a != k[0]));
@@ -584,7 +584,7 @@ pub(crate) mod tests {
     use crate::plan::{Hole, Wall};
 
     pub(crate) fn walls(list: &[([i32; 2], [i32; 2])]) -> Plan {
-        let wall = |&(a, b): &([i32; 2], [i32; 2])| Wall { a, b, thick: 20, left: 1, right: 2 };
+        let wall = |&(a, b): &([i32; 2], [i32; 2])| Wall { a, b, thick: 20, left: 1, right: 2, ..Default::default() };
         Plan { walls: list.iter().map(wall).collect(), openings: Vec::new(), rooms: Vec::new(), ..Plan::default() }
     }
 

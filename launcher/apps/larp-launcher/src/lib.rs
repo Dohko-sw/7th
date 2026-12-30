@@ -362,6 +362,7 @@ pub mod launch;
 pub mod mfg_unlocker;
 pub mod migrate;
 pub mod mods;
+pub mod native_beside;
 pub mod native_preflight;
 pub mod native_setup;
 pub mod nv_heap;

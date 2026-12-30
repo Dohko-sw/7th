@@ -164,7 +164,10 @@ impl Trip {
             let flat = (p[0] - target[0]).hypot(p[1] - target[1]);
             if (p[2] - target[2]).abs() <= ARRIVE_HEIGHT_M { flat } else { flat.max((p[2] - target[2]).abs()) }
         });
-        if self.tries > 0 && dist.is_some_and(|d| d <= ARRIVE_WITHIN_M) {
+        // Through a ground that was not there yet: put back over it, which is there by now.
+        let falls = self.tries > 0
+            && g.coords(ped).is_some_and(|p| p[2] < target[2] - ARRIVE_WITHIN_M && g.ground([p[0], p[1], p[2] + 0.5]).is_none());
+        if self.tries > 0 && !falls && dist.is_some_and(|d| d <= ARRIVE_WITHIN_M) {
             tracing::info!("online: arrived after {} tr{}", self.tries, if self.tries == 1 { "y" } else { "ies" });
             return Some(true);
         }
@@ -369,6 +372,8 @@ pub struct Machine {
     menu_since: u64,
     /// Chosen, and on the way in since then.
     entering: Option<u64>,
+    /// The map of the menu, once read kept.
+    relief: crate::relief::Relief,
     pub stats: Stats,
     /// Our own last position, for the overlay (distance, players in range).
     pub my_pos: Option<[f32; 3]>,
@@ -436,6 +441,7 @@ impl Machine {
             booth: crate::photo::Booth::new(cfg.photos.clone()),
             menu_since: 0,
             entering: None,
+            relief: Default::default(),
             stats: Stats::default(),
             my_pos: None,
         }
@@ -739,6 +745,7 @@ impl Machine {
                     self.cars.close = nearest.is_some_and(|m| m <= CLOSE_M);
                     out.extend(self.poses.own(g, now, net, ped, dead, nearest).map(Outgoing::Bones));
                     let mut infos = remote_infos(net, now, &self.cars, ENTITY_PLAYER);
+                    nearest_first(&mut infos, self.my_pos);
                     self.poses.clock(now, net, &mut infos);
                     self.peds.posed = infos.iter().map(|i| i.net).filter(|&n| self.poses.moves(n)).collect();
                     self.peds.resting = infos.iter().filter(|i| i.pose.is_some_and(|p| p.vel == [0.0; 3] && self.homes.seats(p.pos))).map(|i| i.net).collect();
@@ -751,7 +758,8 @@ impl Machine {
                     }
                     out.extend(self.arms.step(g, now, net, ped, &self.peds, &self.passers));
                     self.fight.step(g, now, net, ped, dead, &mut self.peds, &mut self.passers, out);
-                    let infos = remote_infos(net, now, &self.cars, ENTITY_PED);
+                    let mut infos = remote_infos(net, now, &self.cars, ENTITY_PED);
+                    nearest_first(&mut infos, self.my_pos);
                     // Those of the street hold nothing.
                     self.passers.aiming = net.weapons.iter().filter(|(_, w)| w.1).map(|(&n, _)| n).collect();
                     self.passers.update(g, now, &infos);
@@ -895,8 +903,14 @@ impl Machine {
         let still = seen.ready && !seen.busy && seen.posed && seen.failed.is_none();
         let who = self.wish.photo_of.as_ref().filter(|(_, look)| still && look.model == seen.model);
         self.booth.step(now, who.map(|(id, look)| (*id, look)), crate::photo::take);
+        // Only a character that never played needs the map.
+        if !net.starts.fresh.is_empty() && !net.starts.places.is_empty() && !self.relief.is_whole() {
+            self.relief.step(|x, y| g.far_height(x, y));
+        }
         let known = Known {
             roster: net.roster.clone(),
+            starts: net.starts.clone(),
+            relief: self.relief.drawing.clone(),
             answer: net.answer.clone(),
             trouble: crate::ui::trouble(&net.state, net.socket_error.as_deref()),
             seen,
@@ -904,7 +918,7 @@ impl Machine {
         };
         self.wish = g.menu(Some(Feed::Choosing(known)));
         if let Some((number, ask)) = self.wish.ask.take() {
-            if let Ask::Play { .. } | Ask::Change { .. } = ask {
+            if let Ask::Play { .. } | Ask::PlayAt { .. } | Ask::Change { .. } = ask {
                 self.saver.forget();
             }
             out.push(Outgoing::Ask { number, ask });
@@ -1204,6 +1218,12 @@ fn players(net: &Shared, now: u64) -> Vec<(u16, [f32; 3])> {
     let Some(t) = net.server_now(now) else { return Vec::new() };
     let others = net.remotes.values().filter(|r| r.kind == ENTITY_PLAYER);
     others.filter_map(|r| Some((r.net, r.timeline.at(t)?.pos))).collect()
+}
+
+/// People are made a few at a time, in this order: with many around, those beside me before all.
+fn nearest_first(all: &mut [RemoteInfo], me: Option<[f32; 3]>) {
+    let Some(me) = me else { return };
+    all.sort_by_cached_key(|r| r.pose.map_or(u32::MAX, |p| (0..3).map(|k| (p.pos[k] - me[k]).powi(2)).sum::<f32>() as u32));
 }
 
 /// The remotes as the ped bookkeeping takes them: the pose at the render time and freshness.
@@ -1765,6 +1785,21 @@ mod tests {
     }
 
     #[test]
+    fn one_who_falls_through_the_ground_is_put_back_and_a_low_ground_is_an_arrival() {
+        let mut g = world(&[]);
+        let me = g.player.unwrap();
+        let mut trip = Trip::to([100.0, 200.0, 30.0, 0.0], 0);
+        assert_eq!(trip.step(&mut g, me, 0), None);
+        g.coords.insert(me, [100.0, 200.0, 12.0]);
+        g.ground = None;
+        assert_eq!((trip.step(&mut g, me, ARRIVE_RETRY_MS), trip.tries), (None, 2));
+        // The place is higher than its ground.
+        g.coords.insert(me, [100.0, 200.0, 12.0]);
+        g.ground = Some(11.0);
+        assert_eq!(trip.step(&mut g, me, 2 * ARRIVE_RETRY_MS), Some(true));
+    }
+
+    #[test]
     fn arrival_alternates_and_gives_up_after_eight_tries() {
         let mut r = Run::new(&[]);
         r.frames(SETTLE);
@@ -1785,6 +1820,8 @@ mod tests {
         for (z, arrives) in [(12.0, true), (-900.0, false)] {
             let mut r = Run::new(&[]);
             r.frames(SETTLE);
+            // Standing on it.
+            r.g.ground = Some(z - 1.0);
             r.g.coords.insert(r.g.player.unwrap(), [101.0, 200.0, z]);
             r.now += ARRIVE_RETRY_MS;
             r.frames(1);
@@ -2120,7 +2157,7 @@ mod tests {
 
         say(3, FromPage::ShellPlace { id: 1 });
         wait("the form", &mut g, &mut m, &mut |_, _| desk().mode() == Mode::HomeEdit);
-        say(4, FromPage::HomeSave { id: 0, shell: 1, name: "Le Phare".into(), about: String::new(), price: 500, here: true, base: false, tier: None });
+        say(4, FromPage::HomeSave { id: 0, shell: 1, name: "Le Phare".into(), about: String::new(), price: 500, here: true, base: false, tier: None, rent: None, sale: None });
         wait("for sale", &mut g, &mut m, &mut |_, _| desk().offer.as_deref() == Some("Le Phare, à vendre"));
         let door = g.coords[&me];
         for (n, buy) in [(5, false), (7, true)] {
@@ -2231,7 +2268,7 @@ mod tests {
         p.until("back outside", &mut |p| !void(p) && p.m.phase == Phase::Freeroam && p.g.shot.is_none());
         say(3, FromPage::ShellPlace { id: 1 });
         p.until("the form", &mut |_| desk().mode() == Mode::HomeEdit);
-        say(4, FromPage::HomeSave { id: 0, shell: 1, name: "Le Repaire".into(), about: String::new(), price: 0, here: true, base: true, tier: None });
+        say(4, FromPage::HomeSave { id: 0, shell: 1, name: "Le Repaire".into(), about: String::new(), price: 0, here: true, base: true, tier: None, rent: None, sale: None });
         p.until("for sale", &mut |_| desk().offer.is_some());
 
         p.tx.send(Outgoing::Ask { number: 2, ask: Ask::Group(GroupAsk::Create { name: "Nord".into() }) }).unwrap();
@@ -2328,8 +2365,16 @@ mod tests {
 
         let mut p = join();
         let ana = p.ask(1, Ask::Create { name: "Ana".into(), look });
-        p.ask(2, Ask::Play { id: ana });
+        // Never played: it begins where it chooses, if the server knows of it.
+        let starts = p.shared.lock().unwrap().starts.clone();
+        let chosen = starts.places.get(3).filter(|_| starts.fresh.contains(&ana)).map(|s| s.pos);
+        p.ask(2, if chosen.is_some() { Ask::PlayAt { id: ana, at: 3 } } else { Ask::Play { id: ana } });
         p.until("in", &mut |p| in_body(p));
+        if let Some(to) = chosen {
+            let at = p.g.coords[&p.g.player.unwrap()];
+            assert!((at[0] - to[0]).hypot(at[1] - to[1]) < 1.0, "{at:?}");
+        }
+        println!("began at a chosen place: {}", chosen.is_some());
         p.stay(2_500);
         assert!(!p.owns(ana) && p.g.weapons.is_empty(), "a new character has nothing");
         p.g.weapons.insert(PISTOL, 24);

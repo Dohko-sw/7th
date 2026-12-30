@@ -10,13 +10,13 @@ import { CUTS, cutting, pot } from './brush'
 
 const props = defineProps<{ view: View }>()
 const tool = computed(() => props.view.tool)
-const drawn = computed(() => (tool.value.kind === 'hollow' && !tool.value.void ? tool.value : null))
+const drawn = computed(() => (tool.value.kind === 'hollow' && tool.value.layer === 'ceiling' ? tool.value : null))
 /** Under another storey there is only its slab to go up into. */
 const most = computed(() => (props.view.storey + 1 < props.view.storeys ? 20 : 200))
 const least = computed(() => Math.max(-150, Math.min(0, 200 - props.view.height)))
 function draw(to: { cut?: (typeof cutting)['cut']; up?: number }): void {
   Object.assign(cutting, to)
-  take({ kind: 'hollow', void: false, cut: cutting.cut, up: Math.min(most.value, Math.max(least.value, cutting.up)) })
+  take({ kind: 'hollow', layer: 'ceiling', cut: cutting.cut, up: Math.min(most.value, Math.max(least.value, cutting.up)) })
 }
 const finishes = computed(() => stock.value.finishes.map((f, id) => ({ ...f, id })).filter((f) => f.ceiling))
 const says = (v: number): string => (v === 0 ? 'Au même niveau' : `${metres(Math.abs(v))} plus ${v > 0 ? 'haut' : 'bas'}`)

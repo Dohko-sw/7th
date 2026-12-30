@@ -6,7 +6,7 @@ export type Contact = { id: number; name: string; number: string; favorite: bool
 export type Talk = { number: string; name: string | null; text: string; at: number; mine: boolean; unread: number }
 export type Text = { id: number; text: string; at: number; mine: boolean }
 /** What changed the account: between two characters, a purchase, cash at a machine, or put aside. */
-export type MoveKind = 'pocket' | 'fund' | 'group' | 'transfer' | 'card' | 'deposit' | 'withdraw' | 'heist' | 'gift'
+export type MoveKind = 'pocket' | 'fund' | 'group' | 'transfer' | 'card' | 'deposit' | 'withdraw' | 'heist' | 'gift' | 'home'
 export type Move = { id: number; kind: MoveKind; number: string; name: string | null; amount: number; note: string; at: number }
 /** Money put aside, by the server (online/server/src/savings.rs). */
 export type Pocket = { id: number; name: string; icon: string; goal: number; money: number }
@@ -44,7 +44,7 @@ export type Seat = { name: string; level: number; host: boolean; me: boolean; ma
 export type Room = { id: number; host: string; map: string | null; size: number; sides?: [number, number]; open: boolean; players: Seat[]; state: 'waits' | 'soon' | 'plays'; left: number }
 export type HeistMap = { id: number; name: string; money: number; lasts: number }
 export type Lobby = { score: { played: number; won: number; earned: number }; maps: HeistMap[]; rooms: Room[]; mine: Room | null; admin: boolean }
-export type AppId = 'contacts' | 'messages' | 'bank' | 'group' | 'activities' | 'cars'
+export type AppId = 'contacts' | 'messages' | 'bank' | 'group' | 'activities' | 'cars' | 'estate'
 
 const PEEK_MS = 6_000
 
@@ -194,6 +194,9 @@ onPush((m) => {
     case 'act':
       if (state.open && state.app === 'activities') void loadLobby().catch(() => {})
       if (m.title) banner({ app: 'activities', number: m.room ? String(m.room) : '', title: m.title as string, text: (m.text as string) ?? '' })
+      break
+    case 'est':
+      banner({ app: 'estate', number: 'mine', title: m.title as string, text: (m.text as string) ?? '' })
       break
     case 'goto':
       go(m.app as AppId, (m.page as string) ?? null)

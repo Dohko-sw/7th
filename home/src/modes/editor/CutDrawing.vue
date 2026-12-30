@@ -2,7 +2,7 @@
 // The form of what is cut out, as a button that shows it.
 import type { Cut } from '@/messages'
 
-defineProps<{ cut: Cut; label: string; on: boolean }>()
+defineProps<{ cut: Cut; label: string; on: boolean; small?: boolean }>()
 const LINES: Record<Cut, string> = {
   square: 'M8 10h48v28H8z',
   corners: 'M18 10h28l10 10v8L46 38H18L8 28v-8z',
@@ -13,9 +13,9 @@ const LINES: Record<Cut, string> = {
 </script>
 
 <template>
-  <button class="cut" :class="{ on }" role="radio" :aria-checked="on">
+  <button class="cut" :class="{ on, small }" role="radio" :aria-checked="on" :title="small ? label : undefined">
     <svg viewBox="0 0 64 48"><path :d="LINES[cut]" /></svg>
-    <span>{{ label }}</span>
+    <span v-if="!small">{{ label }}</span>
   </button>
 </template>
 
@@ -36,6 +36,10 @@ const LINES: Record<Cut, string> = {
 }
 .cut.on {
   background: var(--chosen);
+}
+.small {
+  width: 3.25rem;
+  padding: 0.375rem;
 }
 svg {
   width: 100%;

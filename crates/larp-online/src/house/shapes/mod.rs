@@ -92,8 +92,9 @@ fn check(base: usize, size: usize) -> Result<(), String> {
     if size < DATA_END {
         return Err("the title's image is smaller than build 1.0.2.1's".into());
     }
+    // All of them are only called.
     let sites = keys::SITES.iter().chain(&picture::SITES).chain([&&solid::MAKE_ARCHETYPE]);
-    if let Some(s) = sites.copied().find(|s| !s.holds(base)) {
+    if let Some(s) = sites.copied().find(|s| !s.callable(base)) {
         return Err(format!("{} is not what build 1.0.2.1 has there", s.name));
     }
     hook::sites_hold(base)?;

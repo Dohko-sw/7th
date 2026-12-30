@@ -27,6 +27,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 
+use crate::draw::mesh_contract::{DrawRow, MeshBindlessBatch, MeshBindlessItem, MeshSharedRoots, NO_ROOT, NO_ROWS};
 use crate::draw::{IndexView, VertexView};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D12::D3D12_VIEWPORT;
@@ -489,6 +490,9 @@ pub(super) struct Front {
     handed_any: bool,
     closed: bool,
     submitted: bool,
+    /// The pipeline and the view heap bound by the calls so far (0: none).
+    pipeline: usize,
+    view_heap: usize,
     /// Upload blocks handed out while closed / unrecorded.
     unrecorded: Vec<Vec<u8>>,
 }
@@ -547,6 +551,7 @@ impl Front {
         self.handed_any = false;
         self.closed = false;
         self.submitted = false;
+        (self.pipeline, self.view_heap) = (pipeline as usize, 0);
         self.retain(pipeline);
         self.put([RESET, pipeline as u64, u64::from(crate::rr_sun::recording_seed())]);
     }
@@ -559,6 +564,9 @@ impl Front {
         }
         let op = command[0];
         self.has_work |= !is_pure_state_op(op);
+        if N > 1 && op == Plain::SET_PIPELINE as u64 {
+            self.pipeline = command[1] as usize;
+        }
         command[0] |= (N as u64 - 1) << 16;
         self.words.extend_from_slice(&command);
         if self.words.len() >= chunk() {
@@ -567,21 +575,27 @@ impl Front {
     }
 
     fn put_with(&mut self, op: u64, args: &[u64], blobs: &[&[u8]]) {
+        self.put_built(op, |words| {
+            words.extend_from_slice(args);
+            for blob in blobs {
+                let from = words.len();
+                words.resize(from + blob.len().div_ceil(8), 0);
+                // SAFETY: freshly grown `u64` backing holds `blob.len()` plain bytes.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(blob.as_ptr(), words.as_mut_ptr().add(from).cast(), blob.len());
+                }
+            }
+        });
+    }
+
+    fn put_built(&mut self, op: u64, build: impl FnOnce(&mut Vec<u64>)) {
         if self.closed || self.recording.is_none() {
             return;
         }
         self.has_work |= !is_pure_state_op(op);
         let at = self.words.len();
         self.words.push(0);
-        self.words.extend_from_slice(args);
-        for blob in blobs {
-            let from = self.words.len();
-            self.words.resize(from + blob.len().div_ceil(8), 0);
-            // SAFETY: freshly grown `u64` backing holds `blob.len()` plain bytes.
-            unsafe {
-                std::ptr::copy_nonoverlapping(blob.as_ptr(), self.words.as_mut_ptr().add(from).cast(), blob.len());
-            }
-        }
+        build(&mut self.words);
         let len = (self.words.len() - at - 1) as u64;
         self.words[at] = op | len << 16;
         if self.words.len() >= chunk() {
@@ -2383,6 +2397,8 @@ const TABLE: u64 = after(17);
 const ROOT_VIEW: u64 = after(18);
 const RR_EVALUATE: u64 = after(19);
 const FOREIGN_PASS: u64 = after(20);
+const NATIVE_FLUSH: u64 = after(21);
+const MESH_BATCH: u64 = after(22);
 
 const fn is_pure_state_op(op: u64) -> bool {
     matches!(
@@ -2609,12 +2625,17 @@ extern "system" fn blend_factor(this: This, factor: *const [f32; 4]) {
 extern "system" fn heaps(this: This, count: u32, items: *const This) {
     let count = if items.is_null() { 0 } else { count };
     let f = front(this);
+    let mut view_heap = 0;
     if count != 0 {
         // SAFETY: title passes `count` descriptor heap pointers.
         for &h in unsafe { std::slice::from_raw_parts(items, count as usize) } {
             f.retain(h);
+            if !h.is_null() && !crate::descriptor::heap(h).samplers() {
+                view_heap = h as usize;
+            }
         }
     }
+    f.view_heap = view_heap;
     f.put_with(HEAPS, &[u64::from(count)], &[bytes_of(items, count as usize)]);
 }
 
@@ -2644,6 +2665,123 @@ fn bind_table(this: This, compute: bool, slot: u32, handle: u64) {
         handle,
         noted.unwrap_or(0),
     ]);
+}
+
+/// Writes one native root flush down whole; `None` if this one has to be taken at once.
+///
+/// # Safety
+/// As `crate::sga_bridge::emit_flush`; `this` is a front.
+pub(super) unsafe fn native_flush(this: This, words: &[usize; crate::draw::NATIVE_FLUSH_WORDS]) -> Option<u8> {
+    let f = front(this);
+    if f.closed || f.recording.is_none() {
+        return None;
+    }
+    let pc = crate::draw::native_flush_recordable(f.pipeline as This, f.view_heap)?;
+    f.put_built(NATIVE_FLUSH, |out| unsafe { crate::draw::record_native_flush(words, pc, out) });
+    Some(1)
+}
+
+/// `super::direct` for a front: the same binds, written down.
+///
+/// # Safety
+/// As `crate::sga_bridge::apply_roots`; `this` is a front.
+pub(super) unsafe fn direct(this: This, compute: bool, tables: &[(u32, u64, Option<u64>)], runs: &[(u32, usize, usize); 3]) {
+    let f = front(this);
+    for &(slot, handle, layout) in tables {
+        let head = u64::from(compute) | u64::from(layout.is_some()) << 1 | u64::from(slot) << 32;
+        f.put([TABLE, head, handle, layout.unwrap_or(0)]);
+    }
+    for (uav, &(first, values, count)) in [false, true].into_iter().zip(&runs[..2]) {
+        for i in 0..count {
+            // SAFETY: the run holds `count` live addresses.
+            let address = unsafe { (values as *const u64).add(i).read_unaligned() };
+            root_view(this, compute, uav, first + i as u32, address);
+        }
+    }
+    let (slot, values, count) = runs[2];
+    if count != 0 {
+        let op = if compute { COMPUTE_CONSTANTS } else { GRAPHICS_CONSTANTS };
+        front(this).put_with(op, &[u64::from(slot), count as u64], &[bytes_of(values as *const u32, count)]);
+    }
+}
+
+const MESH_HEAD: usize = 3;
+const SHARED_ROOTS: usize = size_of::<MeshSharedRoots>() / 8;
+const MESH_SIZES: usize = 8;
+const MESH_ITEM: usize = size_of::<MeshBindlessItem>() / 8;
+const DRAW_ROW: usize = size_of::<DrawRow>() / 8;
+
+/// Writes one batch of mesh draws down; false if `batch` is not for a front.
+pub(crate) fn mesh_batch(batch: &MeshBindlessBatch<'_>) -> bool {
+    let this = batch.command_list as This;
+    if !is_front(this) {
+        return false;
+    }
+    let f = front(this);
+    f.retain(batch.arg_resource as This);
+    write_mesh_batch(f, batch, |slot, address| state::root_size(false, false, slot, address));
+    true
+}
+
+fn write_mesh_batch(f: &mut Front, batch: &MeshBindlessBatch<'_>, mut size: impl FnMut(u32, u64) -> u64) {
+    // A segment's batches share one block of rows; each takes the span its items name.
+    let named = |item: &MeshBindlessItem| {
+        let item = *item;
+        (0..4).filter(move |&t| item.tables[t] != NO_ROWS)
+            .map(move |t| (item.tables[t] as usize, item.tables[t] as usize + usize::from(item.table_rows[t])))
+    };
+    let held = batch.rows.len();
+    let first = batch.items.iter().flat_map(named).map(|(start, _)| start).min().unwrap_or(0).min(held);
+    let end = batch.items.iter().flat_map(named).map(|(_, end)| end).max().unwrap_or(0).clamp(first, held);
+    let roots = batch.roots;
+    let mut sizes = [0u64; MESH_SIZES];
+    if roots.srv_root != NO_ROOT {
+        for i in 1..usize::from(roots.srv_count).min(MESH_SIZES) {
+            sizes[i] = size(u32::from(roots.srv_root) + i as u32, roots.srvs[i]);
+        }
+    }
+    f.put_with(
+        MESH_BATCH,
+        &[batch.arg_resource, batch.items.len() as u64 | ((end - first) as u64) << 32, first as u64],
+        &[
+            bytes_of(roots, 1),
+            bytes_of(sizes.as_ptr(), MESH_SIZES),
+            bytes_of(batch.items.as_ptr(), batch.items.len()),
+            bytes_of(batch.rows[first..end].as_ptr(), end - first),
+        ],
+    );
+}
+
+/// Hands the batch in `w` to `draw`, its items in memory aligned for them and naming the rows it carries.
+fn read_mesh_batch(w: &[u64], draw: impl FnOnce(&MeshBindlessBatch<'_>, [u64; MESH_SIZES])) {
+    thread_local! {
+        static ITEMS: std::cell::RefCell<Vec<MeshBindlessItem>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let (count, rows, first) = (w[1] as u32 as usize, (w[1] >> 32) as usize, w[2] as u32);
+    let sizes_at = MESH_HEAD + SHARED_ROOTS;
+    let items_at = sizes_at + MESH_SIZES;
+    let rows_at = items_at + count * MESH_ITEM;
+    assert_eq!(w.len(), rows_at + rows * DRAW_ROW, "a mesh batch of {count} items");
+    ITEMS.with_borrow_mut(|items| {
+        items.clear();
+        items.reserve(count);
+        // SAFETY: the words hold `count` items, copied into memory aligned and reserved for them.
+        unsafe {
+            std::ptr::copy_nonoverlapping(w[items_at..].as_ptr().cast::<u8>(), items.as_mut_ptr().cast(), count * size_of::<MeshBindlessItem>());
+            items.set_len(count);
+        }
+        for table in items.iter_mut().flat_map(|item| &mut item.tables).filter(|table| **table != NO_ROWS) {
+            *table = table.saturating_sub(first);
+        }
+        let batch = MeshBindlessBatch {
+            command_list: 0,
+            arg_resource: w[0],
+            roots: &at_slice::<MeshSharedRoots>(w, MESH_HEAD, 1)[0],
+            items,
+            rows: at_slice(w, rows_at, rows),
+        };
+        draw(&batch, std::array::from_fn(|i| w[sizes_at + i]));
+    });
 }
 
 extern "system" fn compute_table(this: This, slot: u32, handle: u64) {
@@ -2880,6 +3018,20 @@ fn translate(list: This, stream: &[u64], abandoned: &AtomicBool) -> (u64, bool) 
                 let (compute, noted, slot) = (w[0] & 1 != 0, w[0] & 2 != 0, (w[0] >> 32) as u32);
                 let (handle, layout) = (w[1], noted.then_some(w[2]));
                 super::with_back_state(list, |_, s| s.set_table_noted(compute, slot, handle, layout));
+            }
+            NATIVE_FLUSH => {
+                let _zone = larp_tracy::zone_fine!("list: native roots");
+                // SAFETY: an abandoned list's commands are skipped above.
+                super::with_back_state(list, |_, s| unsafe { s.native_flush_recorded(w) });
+            }
+            MESH_BATCH => {
+                let _zone = larp_tracy::zone_fine!("list: mesh batch");
+                read_mesh_batch(w, |batch, sizes| {
+                    counts.draws += batch.items.len() as u64;
+                    super::with_back_state(list, |host, s| {
+                        s.draw_recorded_batch(host, batch, sizes);
+                    });
+                });
             }
             ROOT_VIEW => {
                 let _zone = larp_tracy::zone_fine!("list: root view");
@@ -3400,6 +3552,61 @@ mod tests {
         let stats = pool.stats();
         assert!(stats.hits > (total as u64 / 2), "expected strong lock-free reuse, got {stats:?}");
         assert_eq!(stats.drops, 1, "steady-state pool should drop zero normal chunks: {stats:?}");
+    }
+
+    #[test]
+    fn a_mesh_batch_comes_back_with_its_own_span_of_the_segments_rows() {
+        let item = |sequence: u32, tables: [u32; 4]| MeshBindlessItem {
+            flags: 1, sequence, arg_offset_or_groups_x: 32 * sequence, groups_y_or_stride: 32, groups_z_or_ring: 0,
+            draw_view_va: 0x1000 + u64::from(sequence), constants: [sequence; 4], tables, table_rows: [2, 3, 0, 9],
+        };
+        let rows: Vec<DrawRow> = (0..20u32).map(|row| [row; 8]).collect();
+        let items = [item(1, [7, NO_ROWS, NO_ROWS, NO_ROWS]), item(2, [5, 9, NO_ROWS, NO_ROWS])];
+        let roots = MeshSharedRoots {
+            persistent: [1, 2, 3, 4], srvs: [10, 11, 12, 13, 14, 15, 16, 17], constants: [6; 16],
+            table_roots: [0, 1, NO_ROOT, NO_ROOT], srv_root: 4, srv_count: 3, constant_root: 5, constant_count: 4,
+        };
+        let batch = MeshBindlessBatch { command_list: 1, arg_resource: 0xabc0, roots: &roots, items: &items, rows: &rows };
+        let mut f = Front::default();
+        f.recording = Some(Arc::new(Recording::new(0)));
+        // An odd word first, so the items are not aligned in the stream.
+        f.put([Plain::TOPOLOGY as u64, 4]);
+        write_mesh_batch(&mut f, &batch, |slot, address| u64::from(slot) << 32 | address);
+        write_mesh_batch(&mut f, &MeshBindlessBatch { items: &[], ..batch }, |_, _| 0);
+        assert!(f.has_work);
+        let ops: Vec<_> = commands(&f.words).collect();
+        assert_eq!(ops.iter().map(|op| op.0).collect::<Vec<_>>(), [Plain::TOPOLOGY as u64, MESH_BATCH, MESH_BATCH]);
+        let mut seen = false;
+        read_mesh_batch(ops[1].1, |back, sizes| {
+            assert_eq!((back.arg_resource, back.roots), (0xabc0, &roots));
+            assert_eq!(back.rows, &rows[5..12]);
+            for (was, now) in items.iter().zip(back.items) {
+                assert_eq!((now.sequence, now.draw_view_va, now.constants), (was.sequence, was.draw_view_va, was.constants));
+                for t in 0..4 {
+                    let span = |tables: [u32; 4], rows: &[DrawRow]| {
+                        (tables[t] != NO_ROWS).then(|| rows[tables[t] as usize..][..usize::from(was.table_rows[t])].to_vec())
+                    };
+                    assert_eq!(span(now.tables, back.rows), span(was.tables, &rows), "table {t}");
+                }
+            }
+            assert_eq!(back.items.len(), 2);
+            assert_eq!(sizes, [0, 5 << 32 | 11, 6 << 32 | 12, 0, 0, 0, 0, 0]);
+            seen = true;
+        });
+        assert!(seen);
+        read_mesh_batch(ops[2].1, |back, _| assert!(back.items.is_empty() && back.rows.is_empty()));
+    }
+
+    #[test]
+    fn a_front_knows_the_pipeline_its_calls_bound_last() {
+        let mut f = Front::default();
+        f.recording = Some(Arc::new(Recording::new(0)));
+        f.put([Plain::SET_PIPELINE as u64, 0x4000]);
+        f.put([Plain::DISPATCH as u64, 8, 4, 2]);
+        assert_eq!(f.pipeline, 0x4000);
+        f.view_heap = 7;
+        f.begin(0, std::ptr::null());
+        assert_eq!((f.pipeline, f.view_heap), (0, 0));
     }
 
     #[test]

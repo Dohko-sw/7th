@@ -17,7 +17,9 @@ const EVERY: std::time::Duration = std::time::Duration::from_secs(15);
 /// The folders of `bin` the engine loads libraries from.
 const OUR_FOLDERS: [&str; 5] = ["d3d12", "dlss", "streamline", "fsr", "xess"];
 /// The libraries beside the engine that are its own.
-const OUR_FILES: [&str; 11] = [
+const OUR_FILES: [&str; 13] = [
+    "larp_hal.dll",
+    "larp_runtime.dll",
     "sdl3.dll",
     "msvcp140.dll",
     "vcruntime140.dll",
@@ -137,6 +139,9 @@ mod tests {
         for p in [
             r"C:\Game\7th\bin\7th.exe",
             r"C:\Game\7th\bin\SDL3.dll",
+            r"C:\Game\7th\bin\7th-natif.exe",
+            r"C:\Game\7th\bin\larp_hal.dll",
+            r"C:\Game\7th\bin\larp_runtime.dll",
             r"\\?\C:\Game\7th\bin\D3D12\D3D12Core.dll",
             r"C:\Game\7th\bin\streamline\sl.interposer.dll",
             r"C:\Game\7th\bin\nvngx_dlss.dll",
@@ -171,6 +176,7 @@ mod tests {
             r"C:\Game\7th\mods\menu.dll",
             r"C:\Users\Ana\AppData\Local\larp\mods\menu.dll",
             r"D:\elsewhere\trainer.ASI",
+            r"C:\Game\7th\mods\larp_runtime.dll",
             r"C:\Program Files\Cheat Engine\speedhack-x86_64.dll",
         ] {
             assert!(found(p), "{p}");

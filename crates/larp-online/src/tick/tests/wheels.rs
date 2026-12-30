@@ -70,7 +70,7 @@ fn a_vehicle_over_a_server() {
     let put = Put { what: What::Shell { id: 0, name: "Studio".into() }, at: 0, of: data.len(), data: base64::encode(&data) };
     raw(&p.shared, &p.tx, 900_001, talk::PUT, &put).unwrap();
     let site = Site { garage: Some(at(GARAGE, 0.0)), exit: Some(at([15.0, 12.0], 1.0)), spots: vec![at(PLACE, 0.5)], ..Site::default() };
-    let home = HomeEdit { id: 0, shell: 1, door: at([0.0, 0.0], 0.0), name: "Le Phare".into(), about: String::new(), price: 500, base: Some(false), tier: None, site: Some(site) };
+    let home = HomeEdit { id: 0, shell: 1, door: at([0.0, 0.0], 0.0), name: "Le Phare".into(), about: String::new(), price: 500, base: Some(false), tier: None, site: Some(site), rent: None, sale: None };
     raw(&p.shared, &p.tx, 900_002, talk::HOME_PUT, &home).unwrap();
 
     // No garage, no vehicle; then the home, and the vehicle into its garage.

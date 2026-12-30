@@ -118,6 +118,12 @@ fn initialize(args: &NviDirectInitArgsV1, exe: &Path, title_args: &[String]) -> 
         set_default("LARP_SHADER_TUNE_JSON", tune);
     }
     load_profile_switches(exe_dir)?;
+    if let Some(threads) = translators(std::thread::available_parallelism().map_or(0, |n| n.get()))
+        && ["LARP_DEFER_LISTS", "LARP_DEFER_THREADS", "LARP_THIN_THREADS"].iter().all(|name| std::env::var_os(name).is_none())
+    {
+        set_default("LARP_DEFER_LISTS", "1");
+        set_default("LARP_DEFER_THREADS", threads.to_string());
+    }
     set_default("LARP_REBAR_UPLOADED", "1");
     configure_directstorage(exe_dir);
     crate::initialize_process();
@@ -354,6 +360,12 @@ fn request_timed_shutdown() {
     }
 }
 
+/// How many threads translate the title's lists in this layout, where there is room for them: always the same ones
+/// (43.0 fps on 20 logical threads, against 40.3 with `LARP_DEFER_LISTS=auto` going back and forth). `None`: `auto`.
+fn translators(logical: usize) -> Option<usize> {
+    (logical >= 16).then(|| (logical * 2 / 5).min(8))
+}
+
 fn set_default(name: &str, value: impl AsRef<OsStr>) {
     if std::env::var_os(name).is_none() {
         // Windows serializes mutations of the process environment.
@@ -410,6 +422,11 @@ pub(crate) fn title_dlls(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_translators_are_fixed_only_where_there_is_room() {
+        assert_eq!([0, 8, 12, 16, 20, 32].map(translators), [None, None, None, Some(6), Some(8), Some(8)]);
+    }
 
     #[test]
     fn recorded_files_prefer_the_current_name_and_fall_back_to_the_old_one() {

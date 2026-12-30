@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { MapPinned, House, Pencil, Plus, SquareParking, Trash2, Warehouse } from 'lucide-vue-next'
+import { House, MapPinned, Pencil, SquareParking, Trash2, Warehouse } from 'lucide-vue-next'
 import { computed } from 'vue'
 import { ask, say } from '@/host'
 import type { Base } from '@/messages'
@@ -24,16 +24,19 @@ function remove(b: Base): void {
 }
 /** Said by what is near in the city, which may be a garage: not this one's. */
 const where = (b: Base): string => (b.place.startsWith('à ') ? b.place : `repère : ${b.place}`)
+const offer = (b: Base): string =>
+  [b.sale && `À vendre, ${money(b.price)}`, b.rent && `à louer, ${money(b.rent)} par jour`].filter(Boolean).join(' ou ').replace(/^à/, 'À')
 const about = (b: Base): string =>
-  [b.group ?? (b.owned ? (b.base ? 'Vendue' : 'Vendu') : `À vendre, ${money(b.price)}`), where(b), b.base && !b.zone && 'sans zone'].filter(Boolean).join(' · ')
+  [b.group ?? (b.owned ? (b.base ? 'Vendue' : 'Habité') : offer(b)), where(b), b.base && !b.zone && 'sans zone'].filter(Boolean).join(' · ')
 </script>
 
 <template>
-  <Sheet title="Bases, garages et parkings" about="Choisis une base ou un logement, puis place son garage et son parking vus du ciel." wide="54rem" @close="say('ui.close', {})">
-    <div>
-      <button class="button main" @click="attempt(() => ask('site.new', {}))"><Plus size="1.25rem" />Nouvelle base ici</button>
+  <Sheet title="Maisons, bases et garages" about="Crée une maison ou une base vue du ciel : sa zone, ses portes à clé, son garage et son parking." wide="54rem" @close="say('ui.close', {})">
+    <div class="new">
+      <button class="button main" @click="attempt(() => ask('site.new', { house: true }))"><House size="1.25rem" />Nouvelle maison ici</button>
+      <button class="button main" @click="attempt(() => ask('site.new', {}))"><MapPinned size="1.25rem" />Nouvelle base ici</button>
     </div>
-    <p v-if="!bases.length" class="none soft">Rien pour le moment. Va près du bâtiment que tu veux, puis crée la première base.</p>
+    <p v-if="!bases.length" class="none soft">Rien pour le moment. Va près du bâtiment que tu veux, puis crée la première.</p>
     <div v-else class="all">
       <section v-for="k in kinds" :key="k.title">
         <h3 class="soft">{{ k.title }}</h3>
@@ -59,6 +62,10 @@ const about = (b: Base): string =>
 </template>
 
 <style scoped>
+.new {
+  display: flex;
+  gap: 0.625rem;
+}
 .all {
   display: flex;
   flex-direction: column;

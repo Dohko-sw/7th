@@ -14,6 +14,7 @@ use seventh_proto::look::{
     can_be_bare, is_tattoo,
 };
 use seventh_proto::roster::{Answer, Ask, Entry, Roster};
+use seventh_proto::starts::Starts;
 use seventh_proto::wardrobe::{self, JASON, LUCIA};
 use seventh_proto::{Look, MAX_NAME};
 
@@ -33,6 +34,8 @@ pub enum Feed {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Known {
     pub roster: Option<Arc<Roster>>,
+    pub starts: Arc<Starts>,
+    pub relief: Arc<crate::relief::Drawing>,
     pub answer: Option<Answer>,
     /// Why the server is not there, for the player.
     pub trouble: Option<String>,
@@ -56,6 +59,8 @@ pub struct Wish {
 pub enum Screen {
     #[default]
     List,
+    /// Where one who never played begins, on the map.
+    Start,
     /// The four steps of making someone.
     Sex,
     Person,
@@ -87,6 +92,8 @@ pub enum Row {
     /// One of the characters, with its three buttons when it is the line chosen.
     Character(usize),
     New,
+    /// One of the places to begin at.
+    Place(usize),
     /// A woman, or (true) a man.
     Sex(bool),
     /// Who of the game's people.
@@ -216,6 +223,8 @@ pub enum Hit {
     Tile(usize),
     Page(bool),
     Shade(usize),
+    /// A place on the map.
+    Pin(usize),
 }
 
 /// The keys held, the pad already turned into keys, and the pointer.
@@ -447,6 +456,11 @@ impl Menu {
                 }
                 v
             }
+            Screen::Start => {
+                let mut v: Vec<Row> = (0..self.known.starts.places.len()).map(Row::Place).collect();
+                v.push(Row::Button(Do::Back));
+                v
+            }
             Screen::Sex => vec![Row::Sex(false), Row::Sex(true)],
             Screen::Person => vec![Row::Person, Row::Button(Do::Random), Row::Button(Do::Next)],
             Screen::Edit => {
@@ -662,7 +676,7 @@ impl Menu {
     fn wish(&mut self) -> Wish {
         let look = match self.screen {
             Screen::Sex => Some(self.of_sex(self.focus == 1)),
-            Screen::Person | Screen::Edit | Screen::Name => Some(self.draft.look),
+            Screen::Start | Screen::Person | Screen::Edit | Screen::Name => Some(self.draft.look),
             Screen::List | Screen::Delete => {
                 self.chosen().map(|c| c.look).or(self.known.roster.is_some().then(|| Look::plain(LUCIA)))
             }
@@ -781,7 +795,7 @@ impl Menu {
                     self.draft.look.wear(slot, Some(Worn { variant, ..w }));
                 }
             }
-            Row::New | Row::Sex(_) | Row::Name | Row::Grid(_) | Row::Button(_) => {}
+            Row::New | Row::Place(_) | Row::Sex(_) | Row::Name | Row::Grid(_) | Row::Button(_) => {}
         }
     }
 
@@ -826,6 +840,10 @@ impl Menu {
             Row::Character(i) => {
                 let Some(c) = self.characters().get(i).cloned() else { return };
                 match self.button {
+                    0 if self.known.starts.fresh.contains(&c.id) && !self.known.starts.places.is_empty() => {
+                        self.draft = Draft { id: Some(c.id), look: c.look, name: c.name, named: true };
+                        self.show(Screen::Start);
+                    }
                     0 => self.ask(Ask::Play { id: c.id }),
                     1 => {
                         self.draft = Draft { id: Some(c.id), look: c.look, name: c.name, named: true };
@@ -836,6 +854,11 @@ impl Menu {
                         self.draft = Draft { id: Some(c.id), look: c.look, name: c.name, named: true };
                         self.show(Screen::Delete);
                     }
+                }
+            }
+            Row::Place(at) => {
+                if let Some(id) = self.draft.id {
+                    self.ask(Ask::PlayAt { id, at: at as u8 });
                 }
             }
             Row::New => {
@@ -895,7 +918,7 @@ impl Menu {
                 self.focus = self.draft.look.man as usize;
             }
             Screen::Edit if self.draft.id.is_none() => self.show(Screen::Person),
-            Screen::Sex | Screen::Edit | Screen::Delete => {
+            Screen::Start | Screen::Sex | Screen::Edit | Screen::Delete => {
                 let id = self.draft.id;
                 self.show(Screen::List);
                 let new = self.characters().len();
@@ -994,10 +1017,14 @@ impl Menu {
             Press::Click(Hit::Row(i)) => {
                 self.focus = i;
                 match rows.get(i) {
-                    Some(&row @ (Row::New | Row::Sex(_) | Row::Tiles | Row::Button(_))) => self.enter(row),
+                    Some(&row @ (Row::New | Row::Place(_) | Row::Sex(_) | Row::Tiles | Row::Button(_))) => self.enter(row),
                     Some(Row::Character(_)) => self.button = 0,
                     _ => {}
                 }
+            }
+            Press::Click(Hit::Pin(i)) if self.screen == Screen::Start => {
+                self.focus = i;
+                self.enter(Row::Place(i));
             }
             Press::Click(Hit::Button(i, b)) => {
                 (self.focus, self.button) = (i, b);
@@ -1027,6 +1054,12 @@ impl Menu {
         // or further with the wheel wherever the pointer is.
         let at = i.pointer.map(|p| (p.x * self.size.0, p.y * self.size.1));
         let hit = at.and_then(|(x, y)| self.zones.iter().rev().find(|z| z.0.contains(x, y)).map(|z| z.1));
+        // The place pointed at is the one lit, on the map and in the list.
+        if self.screen == Screen::Start && hit != self.hover
+            && let Some(Hit::Pin(i) | Hit::Row(i)) = hit
+        {
+            self.focus = i;
+        }
         self.hover = hit;
         if let Some(p) = i.pointer.filter(|p| p.left) {
             if let Some(x) = &mut self.held.drag {
@@ -1108,6 +1141,7 @@ mod tests {
         roster: Roster,
         answer: Option<Answer>,
         seen: Seen,
+        starts: Arc<Starts>,
         now: u64,
         /// What was asked last.
         asked: Option<(u32, Ask)>,
@@ -1125,6 +1159,7 @@ mod tests {
                 roster: Roster { max: 5, last, characters },
                 answer: None,
                 seen: Seen::default(),
+                starts: Arc::default(),
                 now: 1_000,
                 asked: None,
                 look: None,
@@ -1138,6 +1173,8 @@ mod tests {
         fn frame(&mut self) {
             let known = Known {
                 roster: Some(Arc::new(self.roster.clone())),
+                starts: self.starts.clone(),
+                relief: Default::default(),
                 answer: self.answer.clone(),
                 trouble: None,
                 seen: self.seen.clone(),
@@ -1285,6 +1322,43 @@ mod tests {
         assert_eq!((r.m.screen, r.m.rows().len()), (Screen::List, 2), "there at once");
         r.tap(vk::ENTER);
         assert_eq!(r.asked.unwrap().1, Ask::Play { id: 4 });
+    }
+
+    #[test]
+    fn one_who_never_played_chooses_where_to_begin_the_others_do_not() {
+        use seventh_proto::starts::Start;
+        let mut r = Run::new(&[(1, "Ana", LUCIA), (2, "Bob", JASON)]);
+        let place = |name: &str| Start { name: name.into(), ..Start::default() };
+        r.starts = Arc::new(Starts { fresh: vec![2], places: vec![place("La plage"), place("Le centre"), place("Le nord")] });
+        r.frame();
+        r.go(Row::Character(1));
+        r.tap(vk::ENTER);
+        assert_eq!((r.m.screen, r.asked.is_none(), r.look.unwrap().model), (Screen::Start, true, JASON));
+        assert_eq!(r.m.rows().len(), 4);
+        // Back, and in again.
+        r.tap(vk::ESCAPE);
+        assert_eq!((r.m.screen, r.m.focus), (Screen::List, 1));
+        r.tap(vk::ENTER);
+        r.go(Row::Place(1));
+        r.tap(vk::ENTER);
+        assert_eq!(r.asked.as_ref().unwrap().1, Ask::PlayAt { id: 2, at: 1 });
+        r.say(Err("server busy"));
+        assert!(r.m.screen == Screen::Start && r.m.note.is_some());
+        // Or with a click on the map, which lights the place first.
+        r.click(Hit::Pin(2));
+        assert_eq!((r.m.focus, &r.asked.as_ref().unwrap().1), (2, &Ask::PlayAt { id: 2, at: 2 }));
+        r.say(Ok(2));
+        // One that played goes where it was left, and so does everyone of an older server.
+        r.m.back();
+        r.go(Row::Character(0));
+        r.tap(vk::ENTER);
+        assert_eq!(r.asked.as_ref().unwrap().1, Ask::Play { id: 1 });
+        r.say(Ok(1));
+        r.starts = Arc::default();
+        r.frame();
+        r.go(Row::Character(1));
+        r.tap(vk::ENTER);
+        assert_eq!(r.asked.unwrap().1, Ask::Play { id: 2 });
     }
 
     #[test]

@@ -6,8 +6,10 @@ use crate::pc_bindless::emit::{Count, DenseUses, EmitPage, PublishedSnapshot, Pu
 
 mod bind;
 mod mesh;
+mod recorded;
 pub(in crate::draw) use mesh::MeshRunStats;
 use mesh::Producer;
+pub(crate) use recorded::{record as record_native_flush, recordable as native_flush_recordable};
 pub(super) use mesh::{ColorCbvs, color_cbv_census};
 use crate::draw::mesh_contract::{DrawRow, MeshBindlessBatch, MeshBindlessItem, NO_ROOT, NO_ROWS, UNNAMED_ROW};
 mod copies;
@@ -1286,13 +1288,17 @@ enum Rows<'a> {
     Title(u64),
 }
 
+fn pipeline_is_pc(pipeline: This) -> bool {
+    #[cfg(test)]
+    let bound = BOUND.get().or_else(|| crate::pipeline::host_pipeline(pipeline));
+    #[cfg(not(test))]
+    let bound = crate::pipeline::host_pipeline(pipeline);
+    bound.is_some_and(|pipeline| pipeline.pc_meta().is_some())
+}
+
 impl State {
     fn native_pipeline_is_pc(&self) -> bool {
-        #[cfg(test)]
-        let bound = BOUND.get().or_else(|| crate::pipeline::host_pipeline(self.pipeline as This));
-        #[cfg(not(test))]
-        let bound = crate::pipeline::host_pipeline(self.pipeline as This);
-        bound.is_some_and(|pipeline| pipeline.pc_meta().is_some())
+        pipeline_is_pc(self.pipeline as This)
     }
 
     pub(crate) unsafe fn native_flush(&mut self, words: &[usize; FLUSH_WORDS]) -> u8 {
@@ -1301,11 +1307,25 @@ impl State {
         }
         let Some((_, pc)) = self.pc_heap() else { return EMIT_REFUSED };
         let compute = words[0] & COMPUTE != 0;
-        let ci = usize::from(compute);
         let verify = crate::perf_flags::pc_material_verify();
         let source = Source::of(words, pc);
-        let mut frozen = self.frozen.take().unwrap_or_default();
         let tables = words[TABLES_AT..RUNS_AT].as_chunks::<4>().0;
+        self.stage_tables(compute, verify, tables, |table, layout| unsafe { table.fill(&source, layout) });
+        if verify {
+            return EMIT_VERIFIED;
+        }
+        self.bind_staged(compute, tables);
+        let run = |at: usize| (words[RUNS_AT + 3 * at] as u32, words[RUNS_AT + 3 * at + 1], words[RUNS_AT + 3 * at + 2]);
+        unsafe { self.set_root_runs(compute, &[run(0), run(1), run(2)]) };
+        EMIT_STAGED
+    }
+
+    /// Stages each filled table with the rows `fill` puts in it; `fill` returns how many entries it read.
+    fn stage_tables(
+        &mut self, compute: bool, verify: bool, tables: &[[usize; 4]], mut fill: impl FnMut(&mut Frozen, usize) -> usize,
+    ) {
+        let ci = usize::from(compute);
+        let mut frozen = self.frozen.take().unwrap_or_default();
         let mut filled = 0;
         for (at, &[head, layout, handle, space]) in tables.iter().enumerate() {
             if head >> 8 != TABLE_FILLED {
@@ -1329,7 +1349,7 @@ impl State {
             }
             frozen.move_aliases(compute, roots, slot, handle);
             let table = &mut frozen.tables[ci][at];
-            filled += unsafe { table.fill(&source, layout) };
+            filled += fill(table, layout);
             (table.live, table.paired, table.root) = (true, verify, root);
             (table.handle, table.space, table.layout) = (handle, space as u64, layout as u64);
             table.unwritten.set(!verify);
@@ -1340,9 +1360,9 @@ impl State {
         let native = self.native.get_or_insert_default();
         native.tally.add(Count::StagedFlushes, 1);
         native.tally.add(Count::SlotReads, filled as u64);
-        if verify {
-            return EMIT_VERIFIED;
-        }
+    }
+
+    fn bind_staged(&mut self, compute: bool, tables: &[[usize; 4]]) {
         for &[head, layout, handle, _] in tables {
             let (root, mode) = ((head & 0xFF) as u32, head >> 8);
             match mode {
@@ -1351,9 +1371,6 @@ impl State {
                 _ => {}
             }
         }
-        let run = |at: usize| (words[RUNS_AT + 3 * at] as u32, words[RUNS_AT + 3 * at + 1], words[RUNS_AT + 3 * at + 2]);
-        unsafe { self.set_root_runs(compute, &[run(0), run(1), run(2)]) };
-        EMIT_STAGED
     }
 
     fn set_table_staged(&mut self, compute: bool, slot: u32, handle: u64, layout: u64) {

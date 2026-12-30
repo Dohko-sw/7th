@@ -83,7 +83,16 @@ fn record_batch(count: usize, outcome: &Result<MeshEmission, Refusal>, stats: &M
 }
 
 impl State {
+    /// A batch written down earlier, with the sizes its shared root views had then (`crate::rootsize`).
+    pub(crate) fn draw_recorded_batch(&mut self, list: &HostList, batch: &MeshBindlessBatch<'_>, sizes: [u64; 8]) -> bool {
+        self.draw_batch(list, batch, Some(sizes))
+    }
+
     pub fn draw_bindless_batch(&mut self, list: &HostList, batch: &MeshBindlessBatch<'_>) -> bool {
+        self.draw_batch(list, batch, None)
+    }
+
+    fn draw_batch(&mut self, list: &HostList, batch: &MeshBindlessBatch<'_>, sizes: Option<[u64; 8]>) -> bool {
         let pipeline = self.pipeline as This;
         if batch.items.is_empty() {
             return true;
@@ -110,7 +119,7 @@ impl State {
         let mut stats = MeshRunStats::default();
         let mut items = std::mem::take(&mut self.scratch.mesh_items);
         let mut progress = Progress::default();
-        let result = self.emit_bindless(list, batch, p, &mut items, &mut stats, &mut progress);
+        let result = self.emit_bindless(list, batch, sizes, p, &mut items, &mut stats, &mut progress);
         self.scratch.mesh_deferred = false;
         self.scratch.mesh_items = items;
         record_batch(batch.items.len(), &result, &stats, &progress);
@@ -118,7 +127,7 @@ impl State {
     }
 
     fn emit_bindless(
-        &mut self, list: &HostList, batch: &MeshBindlessBatch<'_>, p: &HostPipeline,
+        &mut self, list: &HostList, batch: &MeshBindlessBatch<'_>, sizes: Option<[u64; 8]>, p: &HostPipeline,
         items: &mut Vec<MeshBatchItem>, stats: &mut MeshRunStats, progress: &mut Progress,
     ) -> Result<MeshEmission, Refusal> {
         let signatures = dispatch_signatures().ok_or(Refusal::Signatures)?;
@@ -160,7 +169,11 @@ impl State {
             for i in 1..usize::from(roots.srv_count) {
                 let slot = u32::from(roots.srv_root) + i as u32;
                 let address = roots.srvs[i];
-                self.set_view(false, slot, address, crate::list::root_view_size(false, false, slot, address));
+                let size = sizes.map_or_else(
+                    || crate::list::root_view_size(false, false, slot, address),
+                    |sizes| sizes[i],
+                );
+                self.set_view(false, slot, address, size);
             }
         }
         if roots.constant_root != NO_ROOT && roots.constant_count != 0 {

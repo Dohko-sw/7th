@@ -2,7 +2,7 @@
 
 ## 7th: what this build is
 
-7th (0.9.9.2) is a fork of **Larp More Better 0.9.0 "Moonshot"** (upstream commit
+7th (0.9.9.3) is a fork of **Larp More Better 0.9.0 "Moonshot"** (upstream commit
 `033aa7c`, GPL-3.0-or-later), itself the chain of releases below. Every
 upstream credit stands; this section says only what 7th changed on top and
 what was gained, with the measurement behind each figure when there is one.
@@ -19,6 +19,7 @@ engine research with its numbers is `docs/rd-v1.md`.
 | In-game interface | The F10 panel redone in French in the VItals style (opaque panel on the left edge, tabs, toggles, steppers), a live strip and a results screen for the benchmark, a key-binding panel that takes every key and mouse button with the two mouse sensitivities, new bindable controls, a full-screen pipeline compilation screen. | Everything the fork adds is reachable in the game, in French, without the launcher. |
 | Launcher | A new store-style launcher (`7th-launcher.exe`): home with play and preset, grouped settings with French titles and help, Mods tab (VISE installed from its releases on request), Benchmark tab (runs, comparison of two runs), pipeline cache preparation, a first-launch configuration (game folder, saves, shaders), one window at a time, round icon on both executables. | One place for the whole install; nothing is sent anywhere without the user's click. |
 | Deferred lists (engine D) | The engine prepares the pictures on threads of its own from the start of the session; before, a trial could leave it in the slow mode for a minute or two. | No separate figure. The 38.7 fps against 36.3 once given here (frame generation off, RTX 5070 Ti, i9-10900K) compared a build with fat LTO to one without, so it mixes this change with the compiler's. The published 0.9.9 was built without fat LTO; the later ones have it, and their published files were not measured. Not compared with upstream 0.9.0. |
+| Native engine | The launcher converts the player's own copy of the title with upstream's converter and starts that, with 7th's engine as its library; `7th.exe` stays as the way back. | No figure for the published files. One run each on one PC gave 43.0 against 38.7 fps before the online mode was added. |
 | Online mode | One open world for several players, its files installed by the launcher on request. The people behind the counters are told by their models, from Kerosene's list of people (MIT, by way of FasterMP). | Optional; the story mode is the same without it. |
 
 The online mode's arrival in freeroam, its map and its ped creation follow
@@ -109,7 +110,9 @@ methods worked out by others, adapted here under GPL-3.0-or-later:
   street of a place and how a passer-by goes on in another player's game (`street.rs`).
 - VISE (MIT, `core/src/cash.cpp`): the money functions, through FasterMP.
 - ReVIved (GPL-3.0): the positions of the shops and activities
-  (`crates/larp-online/src/atlas_places.rs`).
+  (`crates/larp-online/src/atlas_places.rs`) and of three places a new character may begin at
+  (`online/server/src/starts.rs`).
+- FasterMP also for the coarse height of the whole map (`relief.rs`).
 - ViceLink (GPL-3.0): the list of the looks a person's model has, and the names of
   the switch and temperament commands (`solo.rs`).
 - FasterMP also for the seven speeds of time, the focus and its bar (this last after

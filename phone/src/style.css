@@ -209,6 +209,9 @@ ol {
 .tile-cars {
   background: linear-gradient(160deg, #8fb0d6, #2c4666);
 }
+.tile-estate {
+  background: linear-gradient(160deg, #5aa2ff, #123a86);
+}
 
 /* The applications. */
 .apps {

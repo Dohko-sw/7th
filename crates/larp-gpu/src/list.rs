@@ -1905,6 +1905,10 @@ pub(crate) unsafe fn direct(
     tables: &[(u32, u64, Option<u64>)],
     runs: &[(u32, usize, usize); 3],
 ) {
+    if thin::is_front(this) {
+        // SAFETY: as this function's caller promises.
+        return unsafe { thin::direct(this, compute, tables, runs) };
+    }
     with_state(this, |_, state| {
         for &(slot, handle, layout) in tables {
             state.set_table_noted(compute, slot, handle, layout);
@@ -1919,6 +1923,11 @@ pub(crate) fn root_view_size(compute: bool, uav: bool, slot: u32, address: u64) 
 }
 
 pub(crate) unsafe fn native_flush(this: This, words: &[usize; crate::draw::NATIVE_FLUSH_WORDS]) -> u8 {
+    if thin::is_front(this)
+        && let Some(answer) = unsafe { thin::native_flush(this, words) }
+    {
+        return answer;
+    }
     let mut answer = 0;
     with_state(this, |_, state| answer = unsafe { state.native_flush(words) });
     answer
@@ -5615,7 +5624,7 @@ static THIN_FUNCTIONS: Table<160> = Table(thin::table(false));
 static NEWER_THIN_FUNCTIONS: Table<160> = Table(thin::table(true));
 
 mod thin;
-pub(crate) use thin::{Recording as ThinRecording, defer_rr_evaluate, is_front as is_deferred_front, retain_until_translated, tail_layout0};
+pub(crate) use thin::{Recording as ThinRecording, mesh_batch as defer_mesh_batch, defer_rr_evaluate, is_front as is_deferred_front, retain_until_translated, tail_layout0};
 
 /// Whether list calls are deferred through `thin` (`LARP_DEFER_LISTS=1|auto`).
 pub fn thin_on() -> bool {

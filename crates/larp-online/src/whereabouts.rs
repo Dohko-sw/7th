@@ -1,7 +1,7 @@
 //! The other players on the map and the minimap, however far: a dot each, with their name. The
 //! style and the pace are after FasterMP's `playerblips.rs` (GPL-3.0-or-later).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::atlas::{named, remove};
 use crate::engine::Command;
@@ -15,6 +15,8 @@ const GLIDE_MS: f32 = 200.0;
 const SNAP_M: f32 = 100.0;
 const LEAST_M: f32 = 0.35;
 const ADDED_AT_ONCE: usize = 4;
+/// Whether the game still has a dot is asked of a part of them each time: there may be hundreds.
+const ASKED_IN: u16 = 8;
 /// A game that makes no dot is asked again after this long.
 const AGAIN_MS: u64 = 5_000;
 
@@ -33,6 +35,7 @@ struct Dot {
 pub(crate) struct Dots {
     all: BTreeMap<u16, Dot>,
     moved_at: u64,
+    turn: u16,
     add_at: u64,
     said: bool,
 }
@@ -62,9 +65,11 @@ impl Dots {
             return;
         }
         self.moved_at = now;
+        self.turn = (self.turn + 1) % ASKED_IN;
+        let (turn, names) = (self.turn, seen.iter().map(|s| (s.0, &s.1)).collect::<HashMap<_, _>>());
         // Another name is another character.
         self.all.retain(|net, d| {
-            let stays = seen.iter().any(|s| s.0 == *net && s.1 == d.name) && exists(command, d.icon);
+            let stays = names.get(net).is_some_and(|n| **n == d.name) && (net % ASKED_IN != turn || exists(command, d.icon));
             if !stays {
                 remove(command, d.icon);
             }
@@ -176,7 +181,7 @@ mod tests {
         // Another character, the game taking one away, and someone leaving.
         seen[1].1 = "Lou".into();
         map.icons.remove(&dots.all[&3].icon);
-        run(&mut dots, &mut map, &seen, 200);
+        run(&mut dots, &mut map, &seen, 700);
         assert_eq!((map.icons.len(), dots.all.len()), (2, 2));
         seen.pop();
         run(&mut dots, &mut map, &seen, 200);

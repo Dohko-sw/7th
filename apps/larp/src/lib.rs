@@ -3,6 +3,7 @@
 #![cfg(windows)]
 
 mod advisor;
+mod aim_vignette;
 mod agility;
 #[path = "native/async_lend.rs"]
 pub(crate) mod async_lend;
@@ -17,6 +18,7 @@ mod constant_uploads;
 #[path = "native/copyback.rs"]
 mod copyback;
 mod direct;
+mod doing;
 mod cpu_guard;
 #[path = "native/char_graph.rs"]
 mod char_graph;
@@ -38,8 +40,9 @@ mod mesh_producer;
 mod mips;
 mod mods;
 pub mod nvprofile;
-/// The online mode is in the executable alone.
-#[allow(dead_code)]
+#[cfg(feature = "online")]
+mod online;
+#[cfg(not(feature = "online"))]
 #[path = "online_off.rs"]
 mod online;
 mod pc_binds;
@@ -59,6 +62,7 @@ mod run;
 mod flag_child;
 #[path = "native/spawn_spot.rs"]
 mod spawn_spot;
+mod sunshadow;
 #[path = "native/subrender.rs"]
 mod subrender;
 mod thread_policy;
@@ -604,6 +608,6 @@ pub(crate) fn seventh_version() -> &'static str {
     static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     VERSION.get_or_init(|| {
         let commit = env!("LARP_SOURCE_COMMIT");
-        format!("0.9.9.2-7th+{}", commit.get(..7).unwrap_or(commit))
+        format!("0.9.9.3-7th+{}", commit.get(..7).unwrap_or(commit))
     })
 }

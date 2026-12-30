@@ -351,3 +351,111 @@ fn what_is_cut_where_it_cannot_be_is_refused() {
     p.above[0].ceilings = vec![square(1); crate::plan::MOST_HOLLOWS];
     assert!(p.check().is_err());
 }
+
+/// Where someone 24 cm wide gets to on the floor above, from where they step off the stairs, 6 cm
+/// at a time: the places with no floor they come to.
+fn falls(p: &Plan, s: &Shape) -> Vec<P2> {
+    let floor = p.base(1) as f32 * 0.01;
+    let all: Vec<Solid> = boxes(s).into_iter().filter(|b| b.centre[2] + b.half[2] > floor - 0.3 && b.centre[2] - b.half[2] < floor + 1.2).collect();
+    let at = |q: P2, z: f32| all.iter().any(|b| inside(b, [q[0] as f32 * 0.01, q[1] as f32 * 0.01, z]));
+    // Not on the line between two boxes.
+    let start = way_up(&p.stairs[0], p.height + SLAB).last().unwrap().map(|v| v + 0.013);
+    let place = |c: [i32; 2]| [start[0] + f64::from(c[0]) * 6.0, start[1] + f64::from(c[1]) * 6.0];
+    let (mut seen, mut next, mut out) = (std::collections::HashSet::from([[0, 0]]), vec![[0, 0]], Vec::new());
+    while let Some(c) = next.pop() {
+        let q = place(c);
+        let around = (0..8).map(|i| f64::from(i) * std::f64::consts::FRAC_PI_4).map(|a| [q[0] + a.cos() * 12.0, q[1] + a.sin() * 12.0]);
+        if around.chain([q]).any(|q| at(q, floor + 0.55)) {
+            continue;
+        }
+        if !at(q, floor - 0.03) {
+            out.push(q);
+            continue;
+        }
+        for by in [[1, 0], [-1, 0], [0, 1], [0, -1]] {
+            let c = [c[0] + by[0], c[1] + by[1]];
+            if seen.insert(c) {
+                next.push(c);
+            }
+        }
+    }
+    assert!(seen.len() > 500, "{}", seen.len());
+    out
+}
+
+/// The level rails one goes through on the floor above, from a point to another.
+fn rails_between(p: &Plan, s: &Shape, a: P2, b: P2) -> usize {
+    let floor = p.base(1) as f32 * 0.01;
+    let rails: Vec<Solid> = boxes(s).into_iter().filter(|b| (b.half[1] - 0.03).abs() < 1e-4 && b.tilt == 0.0 && (b.centre[2] - floor - 0.5).abs() < 0.01).collect();
+    let n = (far(a, b) * 2.0) as usize;
+    let on = |i: usize| {
+        let q = along(a, rooms::unit(sub(b, a)), i as f64 * 0.5);
+        rails.iter().position(|r| inside(r, [q[0] as f32 * 0.01, q[1] as f32 * 0.01, floor + 0.5]))
+    };
+    let mut all: Vec<usize> = (0..=n).filter_map(on).collect();
+    all.dedup();
+    all.len()
+}
+
+#[test]
+fn a_mezzanine_beside_straight_stairs_has_one_rail_with_them_and_nobody_falls() {
+    one_rail(Flight::Straight);
+}
+
+#[test]
+fn a_mezzanine_beside_a_quarter_has_one_rail_with_it_and_nobody_falls() {
+    one_rail(Flight::Quarter);
+}
+
+#[test]
+fn a_mezzanine_beside_a_half_has_one_rail_with_it_and_nobody_falls() {
+    one_rail(Flight::Half);
+}
+
+fn one_rail(f: Flight) {
+    for turn in [0, 270] {
+        for (gap, rails) in [(-60, 0), (-30, 0), (-5, 1), (0, 1), (3, 1), (8, 1), (15, 1), (30, 1), (48, 1), (80, 2)] {
+            for (from, to) in [(-40.0, 80.0), (30.0, 120.0), (60.0, 170.0)] {
+                let mut p = two(stair(f, [0, 0], turn));
+                let w = p.wells(1)[0];
+                // The first long side whose top is not where one comes out.
+                let comes = stairs::Laid::of(&p.stairs[0], p.height).arrival.0;
+                let i = if comes == 1 { 3 } else { 1 };
+                let (d, out) = (rooms::unit(sub(w[(i + 1) % 4], w[i])), rooms::unit(sub(w[i], w[(i + 3) % 4])));
+                let q = |t: f64, o: f64| along(along(w[i], d, t), out, o).map(|v| v.round() as i32);
+                let gap = f64::from(gap);
+                p.above[0].voids = vec![cut(&[q(from, gap), q(from, gap + 110.0), q(to, gap + 110.0), q(to, gap)], 0, 0)];
+                let name = format!("{f:?} at {turn}, {gap} from {from} to {to}");
+                p.check().unwrap();
+                let s = build(&p);
+                sound(&name, &s);
+                let middle = along(w[i], d, (from.max(0.0) + to) * 0.5);
+                let line = [along(middle, out, -20.0), along(middle, out, gap.max(0.0) + 20.0)];
+                assert_eq!(rails_between(&p, &s, line[0], line[1]), rails, "{name}");
+                // Only back down the stairs, which start level with the floor.
+                let l = stairs::Laid::of(&p.stairs[0], p.height);
+                let (side, on) = l.arrival;
+                let way = rooms::unit(sub(w[(side + 1) % 4], w[side]));
+                for q in falls(&p, &s) {
+                    let r = sub(q, w[side]);
+                    let (t, o) = (r[0] * way[0] + r[1] * way[1], rooms::cross(way, r));
+                    assert!((on[0] - 14.0..=on[1] + 14.0).contains(&t) && (-1.0..=50.0).contains(&o), "{name}: one falls at {q:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_rail_beside_stairs_is_made_as_theirs() {
+    let mut p = two(stair(Flight::Straight, [0, 0], 0));
+    let [w0, w1, ..] = p.wells(1)[0].map(|q| q.map(|v| v as i32));
+    let mut h = cut(&[[w1[0], w0[1] + 50], [w1[0] + 150, w0[1] + 50], [w1[0] + 150, w0[1] + 200], [w1[0], w0[1] + 200]], 0, 0);
+    h.finish = None;
+    assert_eq!(h.rail(&p.coming(1)), Some(16));
+    h.points.iter_mut().for_each(|q| q[0] += 100);
+    assert_eq!(h.rail(&p.coming(1)), None);
+    h.finish = Some(3);
+    p.above[0].voids = vec![h.clone()];
+    assert_eq!(h.rail(&p.coming(1)), Some(3));
+}

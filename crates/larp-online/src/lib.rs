@@ -74,6 +74,8 @@ pub mod manner_title;
 pub mod marks;
 pub mod menu;
 pub mod menu_paint;
+pub(crate) mod relief;
+mod start_paint;
 pub mod natives;
 pub mod net;
 pub mod pedals;

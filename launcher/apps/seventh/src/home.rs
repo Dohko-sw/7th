@@ -356,7 +356,19 @@ impl App {
                 ),
                 play::Outcome::Crash(d) => (
                     ph::WARNING,
-                    format!("Plantage {} · {} · {}", d.code_hex, d.title, d.summary),
+                    format!(
+                        "Plantage {} · {} · {}{}",
+                        d.code_hex,
+                        d.title,
+                        d.summary,
+                        if larp_launcher::native_beside::refused(&self.root) {
+                            " Le nouveau moteur n'a pas marché ici : l'ancien démarrera la prochaine fois."
+                        } else if larp_launcher::native_beside::expected(&self.root) {
+                            " Si ça recommence, coupe le nouveau moteur dans Réglages, Démarrage et labo."
+                        } else {
+                            ""
+                        }
+                    ),
                     theme::BAD,
                 ),
                 play::Outcome::Prepared { listed, seconds } => (

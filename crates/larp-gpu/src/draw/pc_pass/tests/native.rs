@@ -176,7 +176,7 @@ impl Title {
         for (to, (first, run, count)) in words[25..].as_chunks_mut::<3>().0.iter_mut().zip(runs.words()) {
             *to = [first as usize, run, count];
         }
-        let answer = unsafe { state.native_flush(&words) };
+        let answer = unsafe { flush_words(state, &words) };
         if answer != STAGED_FLUSH {
             for ([_, layout, handle, space], (root, entries)) in offered.into_iter().zip(tables).filter_map(|(o, t)| Some((o, t?))) {
                 self.fills += 1;
@@ -186,6 +186,24 @@ impl Title {
             unsafe { state.set_root_runs(compute, &runs.words()) };
         }
         answer
+    }
+}
+
+/// Hands one flush to `state`; with `LARP_TEST_RECORDED_FLUSH` as a deferred list does, so that the whole suite can be
+/// run over flushes written down first and bound from their words.
+unsafe fn flush_words(state: &mut State, words: &[usize; NATIVE_FLUSH_WORDS]) -> u8 {
+    // Neither the switch nor the words may allocate at a warmed flush: tests count that.
+    static RECORDED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("LARP_TEST_RECORDED_FLUSH").is_some());
+    thread_local!(static WORDS: std::cell::RefCell<Vec<u64>> = std::cell::RefCell::new(Vec::with_capacity(1 << 14)));
+    let recorded = *RECORDED;
+    match crate::draw::native_flush_recordable(state.pipeline as This, state.heaps[0]).filter(|_| recorded) {
+        Some(pc) => WORDS.with_borrow_mut(|out| unsafe {
+            out.clear();
+            crate::draw::record_native_flush(words, pc, out);
+            state.native_flush_recorded(out);
+            STAGED_FLUSH
+        }),
+        None => unsafe { state.native_flush(words) },
     }
 }
 

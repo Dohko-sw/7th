@@ -373,6 +373,8 @@ mod tests {
             ("bin/D3D12/D3D12Core.dll", "agility"),
             ("bin/version.json", "{\"version\":\"0.9.6\",\"config_schema\":1}"),
         ]);
+        // The native engine of the version before must not go on starting.
+        fs::write(dir.path().join("bin/larp-manifest.json"), "{}").unwrap();
         let client = github("0.9.6", DOWNLOADS, &zip, &zip);
         let info = found(check(&updater::installed_version(dir.path()), "auto", None, &client).unwrap());
         assert_eq!(info.asset_name.as_deref(), Some("7th-0.9.6-windows-x64.zip"));
@@ -380,6 +382,7 @@ mod tests {
         let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
         assert_eq!((read("7th-launcher.exe").as_str(), read("bin/7th.exe").as_str()), ("new launcher", "new engine"));
         assert_eq!(read("bin/D3D12/D3D12Core.dll"), "agility");
+        assert!(!dir.path().join("bin/larp-manifest.json").exists());
         assert_eq!(read("lmb.toml"), "[controls]\npreset = \"custom\"\n");
         assert_eq!((read("data/save.bin").as_str(), read("benchmarks/run/run.json").as_str()), ("save", "run"));
         assert_eq!(updater::installed_version(dir.path()), "0.9.6");

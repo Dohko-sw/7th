@@ -33,6 +33,8 @@ pub mod look;
 pub mod names;
 pub mod roster;
 pub mod sim;
+pub mod small;
+pub mod starts;
 pub mod things;
 mod timeline;
 pub mod wardrobe;
@@ -52,7 +54,7 @@ pub const MAX_NAME: usize = 32;
 pub const MAX_DATA: usize = 200;
 
 // Message types. Client to server: HELLO, MOVE, BYE, PING; server to client: PONG, WELCOME,
-// REFUSE, SNAPSHOT; both ways: REL, ACK. 7 and 14 are `pose`'s.
+// REFUSE, SNAPSHOT; both ways: REL, ACK. 7 and 14 are `pose`'s, 15 to 18 `small`'s.
 pub const HELLO: u8 = 1;
 pub const MOVE: u8 = 2;
 pub const BYE: u8 = 3;
@@ -478,6 +480,7 @@ pub fn node_ok(node: u8, data: &[u8]) -> bool {
         NODE_VEHICLE | NODE_HEALTH => data.len() == 3,
         NODE_MODEL => Model::decode(data).is_some(),
         NODE_CONDITION => condition::Condition::decode(data).is_some(),
+        NODE_PAINT => data.len() == 8,
         _ => false,
     }
 }
@@ -631,8 +634,8 @@ pub struct ServerInfo {
     pub t: u64,
     pub version: u16,
     pub name: String,
-    pub players: u8,
-    pub max: u8,
+    pub players: u16,
+    pub max: u16,
     /// Where a freeroam player starts (x, y, z, heading), if the server says.
     pub spawn: Option<[f32; 4]>,
 }
@@ -653,14 +656,15 @@ pub fn read_info_request(b: &[u8]) -> Option<u64> {
 }
 
 impl ServerInfo {
-    /// INFO_REPLY: u64 t, u16 version, string name, u8 players, u8 max, u8 has spawn, then if so 4 × f32.
+    /// INFO_REPLY: u64 t, u16 version, string name, u8 players, u8 max, u8 has spawn, then if so 4 × f32;
+    /// then u16 players, u16 max: past 255 the first two say no more, and older games read them.
     pub fn encode(&self) -> Vec<u8> {
         let mut w = W::new(INFO_REPLY);
         w.u64(self.t);
         w.u16(self.version);
         w.str(&self.name);
-        w.u8(self.players);
-        w.u8(self.max);
+        w.u8(self.players.min(255) as u8);
+        w.u8(self.max.min(255) as u8);
         match self.spawn {
             Some(s) => {
                 w.u8(1);
@@ -670,6 +674,8 @@ impl ServerInfo {
             }
             None => w.u8(0),
         }
+        w.u16(self.players);
+        w.u16(self.max);
         w.0
     }
 
@@ -680,6 +686,7 @@ impl ServerInfo {
         let mut r = R(&b[3..]);
         let (t, version, name, players, max) = (r.u64()?, r.u16()?, r.str()?, r.u8()?, r.u8()?);
         let spawn = if r.u8()? != 0 { Some([r.f32()?, r.f32()?, r.f32()?, r.f32()?]) } else { None };
+        let (players, max) = r.u16().zip(r.u16()).unwrap_or((players.into(), max.into()));
         Some(ServerInfo { t, version, name, players, max, spawn })
     }
 }
@@ -769,6 +776,8 @@ impl Model {
 pub struct RelSend {
     next: u32,
     pending: BTreeMap<u32, (Item, Option<u64>)>,
+    /// Those that never went out: they are the last ones.
+    new: usize,
     pub resend_ms: u64,
     /// How many items went out more than once (for the stats and the tests).
     pub resent: u64,
@@ -776,7 +785,7 @@ pub struct RelSend {
 
 impl Default for RelSend {
     fn default() -> Self {
-        RelSend { next: 1, pending: BTreeMap::new(), resend_ms: 120, resent: 0 }
+        RelSend { next: 1, pending: BTreeMap::new(), new: 0, resend_ms: 120, resent: 0 }
     }
 }
 
@@ -785,14 +794,14 @@ impl RelSend {
         let seq = self.next;
         self.next = self.next.wrapping_add(1);
         self.pending.insert(seq, (item, None));
+        self.new += 1;
         seq
     }
 
     /// Whether there are new items and no more than `most`: they can go at once, without waiting
     /// for the next tick.
     pub fn few_new(&self, most: usize) -> bool {
-        let new = self.pending.values().rev().take_while(|(_, sent)| sent.is_none()).take(most + 1).count();
-        (1..=most).contains(&new)
+        (1..=most).contains(&self.new)
     }
 
     /// The messages to send now: new items, and old ones not acked within `resend_ms`.
@@ -806,7 +815,7 @@ impl RelSend {
             match sent {
                 Some(t) if now_ms.saturating_sub(*t) < self.resend_ms => continue,
                 Some(_) => self.resent += 1,
-                None => {}
+                None => self.new -= 1,
             }
             *sent = Some(now_ms);
             out.push((seq, item.clone()));
@@ -815,10 +824,15 @@ impl RelSend {
     }
 
     pub fn on_ack(&mut self, upto: u32, mask: u32) {
-        self.pending.retain(|&s, _| s > upto);
+        // Anybody can send any ACK: what never went out stays.
+        let next = self.next.wrapping_sub(self.new as u32);
+        while self.pending.first_key_value().is_some_and(|(&s, _)| s <= upto && s < next) {
+            self.pending.pop_first();
+        }
         for i in 0..32 {
-            if mask & (1 << i) != 0 {
-                self.pending.remove(&upto.wrapping_add(2 + i));
+            let seq = upto.wrapping_add(2 + i);
+            if mask & (1 << i) != 0 && seq < next {
+                self.pending.remove(&seq);
             }
         }
     }
@@ -1032,6 +1046,12 @@ mod tests {
             let i = ServerInfo { t: 5, version: VERSION, name: "Home".into(), players: 3, max: 32, spawn };
             assert_eq!(ServerInfo::decode(&i.encode()), Some(i));
         }
+        let many = ServerInfo { t: 5, version: VERSION, name: "n".repeat(MAX_NAME), players: 300, max: 512, spawn: Some([0.0; 4]) };
+        let b = many.encode();
+        assert!(b.len() <= 72, "the games ask with 72 bytes, and nothing longer is answered");
+        assert_eq!(ServerInfo::decode(&b), Some(many.clone()));
+        // An older server says no more than the first two numbers.
+        assert_eq!(ServerInfo::decode(&b[..b.len() - 4]), Some(ServerInfo { players: 255, max: 255, ..many }));
         assert_eq!(Msg::decode(&info_request(1)), None);
     }
 

@@ -742,6 +742,10 @@ impl Homes {
                 name: h.name,
                 about: h.about,
                 price: h.price,
+                rent: h.rent,
+                rent_only: h.rent_only,
+                rented: h.rented,
+                world: h.shell == talk::NO_SHELL,
                 place: whereabouts(xyz(h.door)),
                 owner: h.owner,
                 bank: self.balance.1.unwrap_or(0),
@@ -962,8 +966,8 @@ impl Homes {
         }
         let feet = [pos[0], pos[1], pos[2] - BODY_M];
         let at = |h: &&Home| (h.door[0] - feet[0]).hypot(h.door[1] - feet[1]) < AT_DOOR_M && (h.door[2] - feet[2]).abs() < 2.0;
-        let here = self.all.iter().find(at).map(|h| (h.id, h.name.clone(), h.owner, h.unlocked, turns(h)));
-        let Some((id, name, owner, unlocked, turns)) = here.filter(|_| d.mode() == Mode::None && g.vehicle_of(ped).is_none()) else {
+        let here = self.all.iter().find(at).map(|h| (h.id, h.name.clone(), h.owner, h.unlocked, turns(h) && !h.is_world(), h.is_world(), h.rent_only));
+        let Some((id, name, owner, unlocked, turns, world, rent_only)) = here.filter(|_| d.mode() == Mode::None && g.vehicle_of(ped).is_none()) else {
             d.offer = self.at_garage(g, now, ped, feet, acted, d);
             if d.offer.is_none() {
                 d.offer = self.at_place(g, now, ped, feet, acted, d);
@@ -973,7 +977,11 @@ impl Homes {
             }
             return;
         };
-        d.offer = Some(if owner == Owner::Free { format!("{name}, à vendre") } else { name });
+        d.offer = Some(match owner {
+            Owner::Free if rent_only => format!("{name}, à louer"),
+            Owner::Free => format!("{name}, à vendre"),
+            _ => name,
+        });
         // It is there when the key is pressed.
         d.wanted = true;
         (d.change, d.other) = (turns, key_says(unlocked));
@@ -987,6 +995,7 @@ impl Homes {
         if d.dead {
             // Without the page one can still go home.
             return match owner {
+                _ if world => tell("Cette maison est en ville : pousse sa porte."),
                 _ if unlocked => self.calls.ask(talk::ENTER, &Id { id }, For::Page { n: 0 }, now),
                 Owner::Me | Owner::Friend => self.calls.ask(talk::ENTER, &Id { id }, For::Page { n: 0 }, now),
                 Owner::Other => self.calls.ask(talk::RING, &Id { id }, For::Rang { n: 0 }, now),
@@ -1016,6 +1025,7 @@ impl Homes {
             let whose = match h.owner {
                 Owner::Free if h.mine => " (base de ton groupe)",
                 Owner::Free if h.base => " (base à vendre)",
+                Owner::Free if h.rent_only => " (à louer)",
                 Owner::Free => " (à vendre)",
                 _ if h.mine => " (base de ton groupe)",
                 Owner::Me => " (chez toi)",
@@ -1460,7 +1470,7 @@ impl Homes {
                 Ok(here) => {
                     let place = whereabouts(xyz(here));
                     let shells = self.shells.clone();
-                    let home = HomeForm { id: 0, shell: id, name: String::new(), about: String::new(), price: 0, place, owned: false, base: false, tier: 1, tiers: tiers(), shells };
+                    let home = HomeForm { id: 0, shell: id, name: String::new(), about: String::new(), price: 0, place, owned: false, base: false, tier: 1, tiers: tiers(), rent: 0, sale: true, shells };
                     self.show_form(Form { home, here, door: here, photo: None }, d);
                     d.answer(n, Ok(Value::Null));
                 }
@@ -1480,6 +1490,8 @@ impl Homes {
                     base: h.base,
                     tier: h.tier,
                     tiers: tiers(),
+                    rent: h.rent,
+                    sale: !h.rent_only,
                     shells: self.shells.clone(),
                 };
                 self.show_form(Form { home, here, door: h.door, photo: None }, d);
@@ -1493,7 +1505,7 @@ impl Homes {
                 d.set_aside(true);
                 d.answer(n, Ok(Value::Null));
             }
-            FromPage::HomeSave { id, shell, name, about, price, here, base, tier } => {
+            FromPage::HomeSave { id, shell, name, about, price, here, base, tier, rent, sale } => {
                 let Some(f) = &self.form else { return d.answer(n, Err("ouvre le formulaire de nouveau".into())) };
                 let mut door = if here || id == 0 { f.here } else { f.door };
                 let mut site = None;
@@ -1503,7 +1515,7 @@ impl Homes {
                         (why, _) => return d.answer(n, Err(why.unwrap_or_else(|| "il manque la porte".into()))),
                     }
                 }
-                let edit = HomeEdit { id, shell, door, name, about, price, base: Some(base), tier, site };
+                let edit = HomeEdit { id, shell, door, name, about, price, base: Some(base), tier, site, rent, sale };
                 self.calls.ask(talk::HOME_PUT, &edit, For::HomeKept { n }, now);
             }
             FromPage::HomeDelete { id } => self.calls.ask(talk::HOME_DELETE, &Id { id }, For::HomeGone { n }, now),
@@ -1512,6 +1524,9 @@ impl Homes {
             FromPage::HomeBuy { id, card } => {
                 self.calls.ask(talk::BUY, &talk::Buy { home: id, card }, For::Bought { n, home: id }, now);
             }
+            FromPage::HomeRent { id, days, card } => {
+                self.calls.ask(talk::RENT, &talk::Lease { home: id, days, card }, For::Bought { n, home: id }, now);
+            }
             FromPage::HomeRing { id } => self.calls.ask(talk::RING, &Id { id }, For::Rang { n }, now),
             FromPage::HomeKey { id, who, give } => {
                 let route = if give { talk::KEY_GIVE } else { talk::KEY_TAKE };
@@ -1519,7 +1534,8 @@ impl Homes {
             }
             FromPage::HomeLock { id, on } => self.calls.ask(talk::LOCK, &talk::Lock { home: id, on }, For::Page { n }, now),
             FromPage::Bases {} => self.list_bases(now, d),
-            FromPage::SiteNew { shell } => {
+            FromPage::SiteNew { shell, house } => {
+                let shell = shell.or(house.then_some(talk::NO_SHELL));
                 let done = self.build(g, now, ped, None, shell, d);
                 d.answer(n, done.map(|()| Value::Null));
             }

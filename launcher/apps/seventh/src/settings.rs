@@ -10,6 +10,7 @@ use crate::theme;
 use crate::widgets;
 use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Sense, Stroke};
 use egui_phosphor::regular as ph;
+use larp_launcher::native_beside;
 use larp_settings::lmb_config::LmbConfig;
 use larp_settings_core::{
     registry::{Kind, REGISTRY, SettingDef, SettingId, Tier, When},
@@ -153,8 +154,22 @@ impl View {
                             });
                             theme::muted(ui, blurb);
                             ui.add_space(10.0);
+                            let engine = self.group == ENGINE_GROUP && native_beside::offered(root);
+                            if engine && let Some(on) = engine_row(ui, native_beside::wanted(doc) && !native_beside::refused(root)) {
+                                cfg.edit_document(|doc| {
+                                    if on {
+                                        doc.remove("launcher", native_beside::KEY);
+                                    } else {
+                                        doc.set("launcher", native_beside::KEY, "off");
+                                    }
+                                });
+                                if on {
+                                    native_beside::retry(root);
+                                }
+                                changed = true;
+                            }
                             for (i, def) in defs.iter().enumerate() {
-                                if i > 0 {
+                                if i > 0 || engine {
                                     rule(ui);
                                 }
                                 let value = current(doc, def);
@@ -434,6 +449,30 @@ impl View {
             }
         }
     }
+}
+
+/// The group that has the engine's switch, "Démarrage et labo".
+const ENGINE_GROUP: usize = GROUPS.len() - 1;
+
+/// The new engine's switch: `Some` when the player turned it.
+fn engine_row(ui: &mut egui::Ui, on: bool) -> Option<bool> {
+    let mut out = None;
+    ui.horizontal(|ui| {
+        let width = (ui.available_width() - CONTROL_WIDTH).max(160.0);
+        ui.allocate_ui_with_layout(egui::vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
+            ui.set_max_width(width);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Nouveau moteur").size(15.0).family(theme::semibold()));
+                tag(ui, "redémarrage");
+            });
+            let blurb = "Fabriqué à partir de ton jeu au premier lancement. Coupe-le pour revenir à l'ancien moteur.";
+            ui.label(egui::RichText::new(blurb).size(12.5).color(theme::MUTED));
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            out = widgets::switch(ui, egui::Id::new("native-engine"), on);
+        });
+    });
+    out
 }
 
 fn rule(ui: &mut egui::Ui) {

@@ -553,9 +553,44 @@ pub(crate) fn same(at: usize, bytes: &[u8]) -> bool {
     bytes.iter().enumerate().all(|(i, &b)| read::<u8>(at + i) == Some(b))
 }
 
+/// Whether the function at `rva` starts as the converted game (`larp-convert`) leaves one that our
+/// engine takes over: a jump over its first five bytes to a stub in the image itself, the rest of
+/// `bytes` as it was. It may be called as the title calls it, never patched. A mod's jump leaves
+/// the image.
+pub(crate) fn taken_over(base: usize, rva: usize, bytes: &[u8]) -> bool {
+    let at = base + rva;
+    let size = || read::<u32>(base + 0x3C).and_then(|pe| read::<u32>(base + pe as usize + 0x50));
+    bytes.len() > 5
+        && read::<u8>(at) == Some(0xE9)
+        && same(at + 5, &bytes[5..])
+        && read::<i32>(at + 1).is_some_and(|to| {
+            (rva as i64 + 5 + i64::from(to)).try_into().is_ok_and(|to: u32| to >= 0x1000 && size().is_some_and(|size| to < size))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_function_our_engine_took_over_in_the_converted_game_is_known_and_a_mods_jump_is_not() {
+        let mut image = vec![0u8; 0x3000];
+        let mut put = |at: usize, b: &[u8]| {
+            image[at..at + b.len()].copy_from_slice(b);
+            image.as_ptr() as usize
+        };
+        let was = [0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53];
+        put(0x3C, &0x80u32.to_le_bytes());
+        put(0x80 + 0x50, &0x3000u32.to_le_bytes());
+        let base = put(0x1100, &was);
+        assert!(!taken_over(base, 0x1100, &was), "its own code is no jump");
+        let jump = |to: i32| [&[0xE9][..], &(to - 0x1105).to_le_bytes()].concat();
+        assert!(taken_over(put(0x1100, &jump(0x2000)), 0x1100, &was));
+        assert!(!taken_over(put(0x1100, &jump(0x3000)), 0x1100, &was), "out of the image");
+        assert!(!taken_over(put(0x1100, &jump(-0x1000)), 0x1100, &was), "out of the image");
+        put(0x1100, &jump(0x2000));
+        assert!(!taken_over(put(0x1106, &[0xCC]), 0x1100, &was), "other code behind it");
+    }
 
     #[test]
     fn another_build_leaves_every_feature_off() {

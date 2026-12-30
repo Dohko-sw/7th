@@ -117,7 +117,7 @@ mod tests {
     use super::*;
 
     fn wall(a: [i32; 2], b: [i32; 2]) -> Wall {
-        Wall { a, b, thick: 15, left: 0, right: 0 }
+        Wall { a, b, thick: 15, left: 0, right: 0, ..Default::default() }
     }
 
     fn ring(x0: i32, y0: i32, x1: i32, y1: i32) -> Vec<Wall> {

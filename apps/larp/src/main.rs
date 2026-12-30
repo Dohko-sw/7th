@@ -7,6 +7,7 @@
 extern crate larp_shader_abi as larp_shader;
 
 mod advisor;
+mod aim_vignette;
 mod agility;
 mod buffer_deadline;
 mod census;
@@ -1043,6 +1044,6 @@ pub(crate) fn seventh_version() -> &'static str {
     static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     VERSION.get_or_init(|| {
         let commit = env!("LARP_SOURCE_COMMIT");
-        format!("0.9.9.2-7th+{}", commit.get(..7).unwrap_or(commit))
+        format!("0.9.9.3-7th+{}", commit.get(..7).unwrap_or(commit))
     })
 }

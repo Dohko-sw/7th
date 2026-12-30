@@ -5274,7 +5274,7 @@ macro_rules! once {
 pub(crate) mod mesh_batch;
 pub mod mesh_contract;
 pub(crate) mod pc_pass;
-pub(crate) use pc_pass::{NATIVE_FLUSH_WORDS, native_free_horizon, native_free_ticket, native_view_tracker};
+pub(crate) use pc_pass::{NATIVE_FLUSH_WORDS, native_flush_recordable, record_native_flush, native_free_horizon, native_free_ticket, native_view_tracker};
 
 /// The scratch (or vertex-range) size `rects * factor * stride`, refusing
 /// overflow instead of wrapping: a wrapped size would hand the GPU a tiny

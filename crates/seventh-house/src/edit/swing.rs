@@ -6,6 +6,7 @@ use super::geo::{self, P, p};
 use super::graph::{self, CROSSED, LOST, NO_ROOM, Why, ends};
 use super::{change, stairs};
 use crate::catalogue::{self, Place};
+use crate::hollow::Layer;
 use crate::plan::{Item, Opening, Plan, Wall};
 
 /// What is no further than this from a wall stands against it.
@@ -158,8 +159,8 @@ fn follow(plan: &Plan, sizes: &Sizes, swings: &[Swing], new: &mut Plan) {
     new.rooms.iter_mut().for_each(|r| round(&mut r.at, 10.0, false));
     new.stashes.iter_mut().for_each(|s| round(&mut s.at, 40.0, true));
     round(&mut new.entry, 40.0, false);
-    for void in [true, false] {
-        new.hollows_mut(void).iter_mut().flat_map(|h| &mut h.points).for_each(|q| round(q, 0.0, true));
+    for layer in Layer::ALL {
+        new.hollows_mut(layer).iter_mut().flat_map(|h| &mut h.points).for_each(|q| round(q, 0.0, true));
     }
     for s in &mut new.stairs {
         let b = Body::of_stair(s, stairs::rise(plan));

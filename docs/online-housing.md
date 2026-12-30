@@ -144,6 +144,7 @@ in red with why, and is not kept: a plan of the editor's always passes `Plan::ch
 | Eyedropper | E | Takes up the same object, opening, light or finish |
 | Doors, windows, passages | shelf | Slide along the wall under the pointer, beside its other openings, into its middle |
 | Paint pot | P | A side of a wall, a floor, a ceiling; held, it paints on. "Toute la pièce", or Shift: all the walls of the room. It is taken up again with what it had |
+| Floor zone | shelf | Drawn from corner to corner, a part of the floor in the pot's finish: anywhere, over walls and other zones (the last one shows) |
 | Rooms | shelf | Drawn, a room of that use with its look; a click gives the use to a room there is |
 | Furniture | shelf | Its back goes to a wall near by; small things go on others. Held and drawn away, it turns to the pointer |
 | Lights | shelf | A lamp of the catalogue brings its own, which goes with it |
@@ -157,7 +158,10 @@ in red with why, and is not kept: a plan of the editor's always passes `Plan::ch
   ceiling at once.
 - **Work light** (L, "Éclairage"): on, the editor's own; off, the plan's lamps alone, as its players
   see it.
-- **Keys.** R turns by 15 degrees (stairs by 90, 15 with Alt; Shift: back), PageUp and PageDown raise
+- **Which way a finish goes** (`Plan`'s `*_turn`, `Coat`): degrees to the left for who looks at it. R
+  turns that of the pot in hand or of the wall, room, zone or ceiling cut selected; another finish
+  keeps it.
+- **Keys.** R turns by 15 degrees (stairs by 90, a finish by 45, 15 with Alt; Shift: back), PageUp and PageDown raise
   by 10 cm (Alt: 1) what is held or chosen, else go to another storey, Delete,
   Ctrl+D copies, Ctrl+Z and Ctrl+Y (200 steps), G the grid (50, 25, 10 cm, none), Alt without it,
   Shift puts another one, Escape or a right click lets go, one thing at a time; Escape with nothing
@@ -283,6 +287,31 @@ Each part is optional, for a group's base and for a player's home alike.
   `seventh-house/src/vehicles.txt`. A purchase goes to a garage with room, chosen when there are
   several, never without one.
 - Tables `home_sites`, `garage` and `car_places`. The names of the vehicles are in `seventh-house/src/vehicles.txt`.
+
+## Houses of the map, rent and the estate agent
+
+- **A house of the map** is a home whose interior is `NO_SHELL` (0): nothing of ours is built, one
+  walks in through its real doors. It needs a zone and is never a base. The server refuses to send
+  anyone into it, and keeps a hidden interior of that number so that older games only see one they
+  do not know.
+- **Its doors** (`Site.doors`) are picked in the step "Portes à clé", where every loaded door of the
+  world in the zone has a post. They are open while the home is free, locked as soon as it is
+  somebody's, then as whoever has the keys leaves them (`bolt`). Homes with an interior of ours and
+  bases may have some too.
+- **Rent** (`home_terms`, `home_leases`): a price for a day, beside the sale or instead of it. It is
+  paid ahead for 1, 3 or 7 real days, 30 at most. The tenant is `homes.owner` meanwhile, so keys,
+  doors, garage and storage are those of an owner. The server ends rents within 20 seconds of their
+  hour, and says so on the phone 3 hours before and when it is over.
+- **Leaving**: sold back for 70 % of what was paid (`home_paid`), or given back before its term for
+  nothing. The storage is put aside (`aside_weapons`, `aside_items`) and is in the next home they
+  have with an interior of ours; vehicles are where those of a lost home go.
+- **The app** (`phone/src/apps/estate`, `online/server/src/estate.rs`): `est.home`, `est.buy`,
+  `est.rent`, `est.leave`, `est.photo`, `est.visit`. A visit starts from anywhere on foot, and ends
+  where it started.
+- **Every interior of the map is open** online (`homes/locks.rs`): a door the game keeps locked is
+  opened around the player unless a home holds it, except within 30 m of a bank or a jeweller's.
+  They are the game's own again on leaving. An interior the game has no door or rooms for stays out
+  of reach.
 
 ## The maps of the activities
 
@@ -457,6 +486,13 @@ floor and the ceiling under it, `shape/stairs.rs` draws what goes up through the
 - **What one bumps into** is always that of the whole home, and always on the black parts: it does
   not change with the storey an editor is on. Between two storeys the slab is boxes around the holes
   (a slanted hole by strips of 12.5 cm).
+- **One rail between stairs and a mezzanine** (`wells::void`, `stairs::Laid::guard`). Edges 8 cm apart
+  or less: only the stairs' own. A strip up to 50 cm: only the mezzanine's, with a short one at each
+  end of the strip. Overlapping: the well's side inside the hole has none on the level. A rail beside
+  stairs is in their finish unless it was given one.
+- **Zones of floor** (`Storey::zones`, 40 a home) are part of the floor's own faces, not a layer over
+  it: `wells::cover` cuts the floor along them. The server reads and writes plans again, so one that
+  does not know a word drops it.
 - **Stairs are a ramp** for the body (`Solid::tilt`, about 35 degrees), through the middle of the
   steps and flush with the floors at both ends; the steps are only drawn.
 - **Rails** are where someone could stand on the other side of an edge: none along a wall, nor where

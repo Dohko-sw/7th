@@ -8,7 +8,7 @@ use super::graph::{self, Why, ends};
 use super::{place, stairs};
 use crate::catalogue::{self, Place};
 use crate::page::{Face, Set};
-use crate::plan::{Hole, FLIGHTS, Light, Plan, Stair};
+use crate::plan::{Coat, Hole, FLIGHTS, Light, Plan, Stair};
 use crate::uses::{LOOKS, Look};
 
 pub const NOTHING: Why = "rien à changer ici";
@@ -57,7 +57,7 @@ pub fn take_away(plan: &Plan, closed: &[Closed], what: Thing) -> Result<Plan, Wh
         Thing::Opening(i) => drop(new.openings.remove(i)),
         Thing::Stair(i) => drop(new.stairs.remove(i)),
         Thing::Stash(i) => drop(new.stashes.remove(i)),
-        Thing::Hollow { void, index } => drop(new.hollows_mut(void).remove(index)),
+        Thing::Hollow { layer, index } => drop(new.hollows_mut(layer).remove(index)),
         Thing::Wall { wall, .. } => {
             let (a, b) = ends(&plan.walls[wall]);
             let thick = plan.walls[wall].thick as f64;
@@ -79,8 +79,9 @@ pub fn take_away(plan: &Plan, closed: &[Closed], what: Thing) -> Result<Plan, Wh
             without_items(&mut new, |j| within[j]);
             new.stairs.retain(|s| !c.has(p(s.at)));
             new.stashes.retain(|s| !c.has(p(s.at)));
-            new.voids.retain(|h| !c.has(h.inside()));
-            new.ceilings.retain(|h| !c.has(h.inside()));
+            for layer in crate::hollow::Layer::ALL {
+                new.hollows_mut(layer).retain(|h| !c.has(h.inside()));
+            }
             new.lights.retain(|l| !c.has(p([l.at[0], l.at[1]])));
             graph::remove(&mut new, &own);
         }
@@ -111,11 +112,40 @@ pub fn seen(plan: &Plan, closed: &[Closed], one: (usize, bool)) -> Vec<(usize, b
     of
 }
 
+/// What a brush changes of a finish: which one it is, which way it goes, or both.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Dab {
+    pub finish: Option<u8>,
+    pub turn: Option<i32>,
+}
+
+impl Dab {
+    pub fn finish(f: u8) -> Dab {
+        Dab { finish: Some(f), turn: None }
+    }
+
+    pub fn way(to: i32) -> Dab {
+        Dab { finish: None, turn: Some(geo::round_turn(f64::from(to)).round() as i32) }
+    }
+
+    fn on(self, finish: &mut u8, turn: &mut i32) {
+        (*finish, *turn) = (self.finish.unwrap_or(*finish), self.turn.unwrap_or(*turn));
+    }
+
+    /// Of something that may have none of its own, and what it shows then.
+    pub fn on_hollow(self, h: &mut crate::hollow::Hollow, own: Coat) {
+        if h.finish.is_none() {
+            (h.finish, h.turn) = (Some(own.finish), own.turn);
+        }
+        (h.finish, h.turn) = (self.finish.or(h.finish), self.turn.unwrap_or(h.turn));
+    }
+}
+
 /// Paints what a side of a wall or a room's floor stands for. `side`: the wall pointed at.
-pub fn paint(plan: &mut Plan, closed: &[Closed], on: Face, finish: u8, side: Option<(usize, bool)>, room: Option<usize>) -> Result<(), Why> {
+pub fn paint(plan: &mut Plan, closed: &[Closed], on: Face, dab: Dab, side: Option<(usize, bool)>, room: Option<usize>) -> Result<(), Why> {
     let coat = |plan: &mut Plan, (w, left): (usize, bool)| {
         let w = &mut plan.walls[w];
-        *(if left { &mut w.left } else { &mut w.right }) = finish;
+        if left { dab.on(&mut w.left, &mut w.left_turn) } else { dab.on(&mut w.right, &mut w.right_turn) }
     };
     if let (Face::Wall, Some(s)) = (on, side) {
         seen(plan, closed, s).into_iter().for_each(|s| coat(plan, s));
@@ -125,8 +155,10 @@ pub fn paint(plan: &mut Plan, closed: &[Closed], on: Face, finish: u8, side: Opt
     match on {
         Face::Wall => return Err("vise un mur"),
         Face::Walls => closed[room].sides.iter().for_each(|s| coat(plan, *s)),
-        Face::Floor => plan.rooms.get_mut(room).ok_or(NOTHING)?.floor = finish,
-        Face::Ceiling => plan.rooms.get_mut(room).ok_or(NOTHING)?.ceiling = finish,
+        Face::Floor | Face::Ceiling => {
+            let r = plan.rooms.get_mut(room).ok_or(NOTHING)?;
+            if on == Face::Floor { dab.on(&mut r.floor, &mut r.floor_turn) } else { dab.on(&mut r.ceiling, &mut r.ceiling_turn) }
+        }
         Face::Leaf | Face::Frame => return Err("vise une porte ou une fenêtre"),
     }
     Ok(())
@@ -147,7 +179,7 @@ pub fn dress(plan: &mut Plan, i: usize, on: Face, finish: u8) -> Result<(), Why>
 /// Walls, floor and ceiling of a room at once.
 pub fn wear(plan: &mut Plan, closed: &[Closed], room: usize, look: &Look) -> Result<(), Why> {
     for (on, finish) in [(Face::Walls, look.walls), (Face::Floor, look.floor), (Face::Ceiling, look.ceiling)] {
-        paint(plan, closed, on, finish, None, Some(room))?;
+        paint(plan, closed, on, Dab::finish(finish), None, Some(room))?;
     }
     Ok(())
 }
@@ -194,10 +226,12 @@ pub fn set(plan: &Plan, closed: &[Closed], sizes: &Sizes, what: Option<Thing>, s
     }
     match (what.ok_or(NOTHING)?, set) {
         (Thing::Wall { wall, .. }, Set::Thick { to }) => new.walls[wall].thick = to,
-        (Thing::Wall { wall, left }, Set::Wall { finish }) => paint(&mut new, closed, Face::Wall, finish, Some((wall, left)), None)?,
-        (Thing::Room(r), Set::Wall { finish }) => paint(&mut new, closed, Face::Walls, finish, None, Some(r))?,
-        (Thing::Room(r), Set::Floor { finish }) => paint(&mut new, closed, Face::Floor, finish, None, Some(r))?,
-        (Thing::Room(r), Set::Ceiling { finish }) => paint(&mut new, closed, Face::Ceiling, finish, None, Some(r))?,
+        (Thing::Wall { wall, left }, Set::Wall { finish }) => paint(&mut new, closed, Face::Wall, Dab::finish(finish), Some((wall, left)), None)?,
+        (Thing::Wall { wall, left }, Set::Way { on: Face::Wall, to }) => paint(&mut new, closed, Face::Wall, Dab::way(to), Some((wall, left)), None)?,
+        (Thing::Room(r), Set::Way { on: on @ (Face::Walls | Face::Floor | Face::Ceiling), to }) => paint(&mut new, closed, on, Dab::way(to), None, Some(r))?,
+        (Thing::Room(r), Set::Wall { finish }) => paint(&mut new, closed, Face::Walls, Dab::finish(finish), None, Some(r))?,
+        (Thing::Room(r), Set::Floor { finish }) => paint(&mut new, closed, Face::Floor, Dab::finish(finish), None, Some(r))?,
+        (Thing::Room(r), Set::Ceiling { finish }) => paint(&mut new, closed, Face::Ceiling, Dab::finish(finish), None, Some(r))?,
         (Thing::Room(r), Set::Use { is }) => new.rooms.get_mut(r).ok_or(NOTHING)?.is = is,
         (Thing::Room(r), Set::Look { look }) => wear(&mut new, closed, r, LOOKS.get(look).ok_or(NOTHING)?)?,
         (Thing::Opening(i), Set::Leaf { finish }) => dress(&mut new, i, Face::Leaf, finish)?,

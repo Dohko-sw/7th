@@ -422,7 +422,7 @@ mod tests {
 
     #[test]
     fn a_wall_is_between_but_not_where_a_door_is() {
-        let wall = Wall { a: [-400, 0], b: [400, 0], thick: 15, left: 0, right: 0 };
+        let wall = Wall { a: [-400, 0], b: [400, 0], thick: 15, left: 0, right: 0, ..Default::default() };
         let hole = |kind| Opening { wall: 0, kind, style: 0, at: 400, wide: 100, sill: 0, high: 210, ..Opening::default() };
         let is = |holes: &[Opening], from, to| walled(&[wall], holes, from, to);
         assert!(is(&[], [0, -50], [0, 50]) && !is(&[], [0, -50], [90, -20]) && !is(&[], [0, -50], [90, -50]));

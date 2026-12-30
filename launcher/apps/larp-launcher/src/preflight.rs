@@ -228,7 +228,7 @@ pub fn ensure_game_bar_registration(exe_paths: &[PathBuf]) -> Result<usize> {
 
 /// Collect installed runtime executable paths for registry registration.
 pub fn runtime_exe_paths(root: &Path) -> Vec<PathBuf> {
-    ["7th.exe", "larp-znver5.exe", "larp-alderlake.exe"]
+    ["7th.exe", crate::native_beside::EXE, "larp-znver5.exe", "larp-alderlake.exe"]
         .into_iter()
         .map(|leaf| root.join("bin").join(leaf))
         .filter(|p| p.is_file())

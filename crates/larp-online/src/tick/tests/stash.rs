@@ -132,7 +132,7 @@ fn a_storage_over_a_server() {
     assert_eq!(raw(&p.shared, &p.tx, 900_001, talk::PUT, &put).unwrap()["id"], 1);
     desk().hear(&serde_json::to_string(&Said { n: 0, what: FromPage::ShellPlace { id: 1 } }).unwrap(), &mut 0);
     p.until("the form", &mut |_| desk().mode() == Mode::HomeEdit);
-    p.page(2, FromPage::HomeSave { id: 0, shell: 1, name: "Le Phare".into(), about: String::new(), price: 500, here: true, base: false, tier: None }).unwrap();
+    p.page(2, FromPage::HomeSave { id: 0, shell: 1, name: "Le Phare".into(), about: String::new(), price: 500, here: true, base: false, tier: None, rent: None, sale: None }).unwrap();
     let door = p.g.coords[&p.g.player.unwrap()];
     p.until("for sale", &mut |_| desk().offer.is_some());
     p.page(3, FromPage::HomeBuy { id: 1, card: true }).unwrap();

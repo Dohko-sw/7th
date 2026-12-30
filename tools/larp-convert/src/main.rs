@@ -412,7 +412,9 @@ struct Pins {
     bink: Pin,
 }
 
-const HAL_SHA: &str = "66b97a85d0c9a94ba7425bc1725d70452f388ab5f7b114b9e2599e7c243782bb";
+// This fork's own build of `tools/larp-hal` (rustc 1.98.1, `full-sga157`, the Cut 10c plan, local
+// paths remapped). The source is upstream 0.9.0's; upstream's own DLL was 66b97a85.
+const HAL_SHA: &str = "bf95bc1c9e564664b29d9d699d5c9da240d9110aa10bcf17d55955d7b1b5e9c6";
 static CURRENT_PINS: Pins = Pins {
     readonly: Pin {
         bake_thunks: "5c83781aaea81cde93fb261321f08404ae5c058c8c1a3c062dac470977c904bd",

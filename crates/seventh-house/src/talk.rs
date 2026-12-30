@@ -43,6 +43,8 @@ pub const EDIT: &str = "edit";
 pub const BUY: &str = "buy";
 /// [`Id`] of a home for sale: a look around it, alone.
 pub const VISIT: &str = "visit";
+/// [`Lease`]: rented at its door, or for longer.
+pub const RENT: &str = "rent";
 /// [`Id`] of a home one has the keys of, or where someone of the group who has them is now.
 pub const ENTER: &str = "enter";
 /// Nothing asked: back in front of the door.
@@ -123,6 +125,10 @@ pub const BOLT_M: f32 = 8.0;
 /// The doors of one home whose lock is remembered, and those of one turn of the key.
 pub const BOLTS: usize = 64;
 pub const LEAVES: std::ops::RangeInclusive<usize> = 1..=4;
+/// Those an administrator picks for a home or a base.
+pub const MOST_DOORS: usize = 24;
+/// The interior of a home that has none of ours: it is a house of the game's own map.
+pub const NO_SHELL: i64 = 0;
 /// Parking places of one home.
 pub const MOST_SPOTS: usize = 8;
 /// Vehicles in one garage.
@@ -221,6 +227,11 @@ pub struct HomeEdit {
     /// None: as it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub site: Option<Site>,
+    /// What a day of rent is, 0 when it is not for rent; and whether it is for sale too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rent: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sale: Option<bool>,
 }
 
 /// What a home has outside, in the world: all of it on the ground, each heading in radians.
@@ -239,6 +250,10 @@ pub struct Site {
     /// stays in the world, locked, for everyone to see ([`Push::Stands`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spots: Vec<[f32; 4]>,
+    /// The doors of the world that are locked as long as it is somebody's, until they are opened.
+    /// Every other one on the grounds is as they leave it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub doors: Vec<Leaf>,
 }
 
 impl Site {
@@ -258,6 +273,12 @@ impl Site {
         }
         if self.spots.len() > MOST_SPOTS {
             return Err(format!("{MOST_SPOTS} places de parking au plus"));
+        }
+        if self.doors.len() > MOST_DOORS {
+            return Err(format!("{MOST_DOORS} portes à clé au plus"));
+        }
+        if self.doors.iter().any(|d| !self.has_door(d.at)) {
+            return Err("une porte à clé n'est plus dans la zone".into());
         }
         Ok(())
     }
@@ -352,6 +373,14 @@ pub struct Drives {
 pub struct Buy {
     pub home: i64,
     /// By card, else in cash.
+    pub card: bool,
+}
+
+/// [`crate::estate::TERMS`] says how many days.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lease {
+    pub home: i64,
+    pub days: i64,
     pub card: bool,
 }
 
@@ -555,6 +584,22 @@ pub struct Home {
     /// The player locks and opens those.
     #[serde(default)]
     pub bolts: bool,
+    /// What a day of rent is; 0: it is not for rent.
+    #[serde(default)]
+    pub rent: i64,
+    /// It is not for sale: rented, or nothing.
+    #[serde(default)]
+    pub rent_only: bool,
+    /// Whoever lives there rents it.
+    #[serde(default)]
+    pub rented: bool,
+}
+
+impl Home {
+    /// A house of the game's own map: one walks in.
+    pub fn is_world(&self) -> bool {
+        self.shell == NO_SHELL
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -683,7 +728,7 @@ mod tests {
     fn a_site_is_near_its_door_and_whole() {
         let door = [100.0, 50.0, 5.0, 0.0];
         let square = vec![[90.0, 40.0, 5.0], [130.0, 40.0, 5.0], [130.0, 80.0, 5.0], [90.0, 80.0, 5.0]];
-        let s = Site { zone: square.clone(), garage: Some([120.0, 60.0, 5.0, 0.0]), exit: Some([125.0, 60.0, 5.0, 1.0]), spots: vec![] };
+        let s = Site { zone: square.clone(), garage: Some([120.0, 60.0, 5.0, 0.0]), exit: Some([125.0, 60.0, 5.0, 1.0]), spots: vec![], doors: vec![] };
         assert_eq!((s.check(door), Site::default().check(door)), (Ok(()), Ok(())));
         assert!(s.holds([100.0, 50.0, 9.0]) && !s.holds([80.0, 50.0, 5.0]) && !Site::default().holds([0.0; 3]));
         assert!(s.has_door([100.0, 50.0, 9.0]) && s.has_door([88.5, 50.0, 5.0]) && s.has_door([110.0, 81.5, 5.0]));

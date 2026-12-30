@@ -2,6 +2,7 @@ use super::hand::Grip;
 use super::*;
 use crate::page::{Chosen, Cut, Set};
 use crate::uses::{LOOKS, USES};
+use crate::hollow::Layer;
 use crate::plan::{FINISHES, Hole, Wall};
 
 const SOFA: &str = "prop_am_sofa_02a_3s";
@@ -305,7 +306,7 @@ fn a_wall_another_room_cuts_from_behind_is_painted_from_corner_to_corner() {
     p.floor([200, 400], [400, 700]);
     let (inside, behind) = ([0.0, 0.0], [-250.0, 550.0]);
     assert_eq!(colour(&p, inside, [0.0, 1.0]).len(), 3);
-    p.tool(Tool::Paint { on: Face::Wall, finish: 7 });
+    p.tool(Tool::Paint { on: Face::Wall, finish: 7, turn: 0 });
     let wall = p.plan().walls.iter().position(|w| w.a[1] == 400 && w.b[1] == 400 && (w.a[0] + w.b[0]).abs() < 200).unwrap();
     let left = place::inward(&p.plan().walls[wall], true)[1] < 0.0;
     assert_eq!(p.e.coat(Thing::Wall { wall, left }).len(), 3);
@@ -318,19 +319,19 @@ fn a_wall_another_room_cuts_from_behind_is_painted_from_corner_to_corner() {
     p.tool(Tool::Cut);
     p.click([390.0, 0.0, 100.0]);
     assert_eq!(colour(&p, inside, [1.0, 0.0]).len(), 2);
-    p.tool(Tool::Paint { on: Face::Wall, finish: 9 });
+    p.tool(Tool::Paint { on: Face::Wall, finish: 9, turn: 0 });
     p.click([392.0, 200.0, 100.0]);
     let mut two = colour(&p, inside, [1.0, 0.0]);
     two.sort_unstable();
     assert_eq!(two, [0, 9]);
     // The whole room at once, and the pot is taken up again as it was.
-    p.tool(Tool::Paint { on: Face::Walls, finish: 11 });
+    p.tool(Tool::Paint { on: Face::Walls, finish: 11, turn: 0 });
     p.click([392.0, 200.0, 100.0]);
     let all = |p: &Player| [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]].iter().flat_map(|w| colour(p, inside, *w)).collect::<Vec<_>>();
     assert!(all(&p).iter().all(|f| *f == 11), "{:?}", all(&p));
     p.tool(Tool::Select);
     p.e.key(b'P', Mods::default());
-    assert_eq!(p.e.tool, Tool::Paint { on: Face::Walls, finish: 11 });
+    assert_eq!(p.e.tool, Tool::Paint { on: Face::Walls, finish: 11, turn: 0 });
 }
 
 #[test]
@@ -376,15 +377,15 @@ fn a_room_is_drawn_for_a_use_named_dressed_and_found_again() {
 fn a_brush_paints_a_side_a_room_a_floor_and_one_stroke_is_one_step() {
     let mut p = Player::new();
     p.wall([0, -400], [0, 400]);
-    p.tool(Tool::Paint { on: Face::Walls, finish: 7 });
+    p.tool(Tool::Paint { on: Face::Walls, finish: 7, turn: 0 });
     let steps = p.e.undo.len();
     p.drag([-200.0, 0.0, 0.0], [200.0, 0.0, 0.0]);
     let sides: Vec<u8> = p.e.closed.iter().flat_map(|c| &c.sides).map(|&(i, l)| if l { p.plan().walls[i].left } else { p.plan().walls[i].right }).collect();
     assert!(sides.iter().all(|f| *f == 7) && p.e.undo.len() == steps + 1);
     assert_eq!(p.plan().walls.iter().filter(|w| w.left == 0 || w.right == 0).count(), 6, "outside is not painted");
-    p.tool(Tool::Paint { on: Face::Floor, finish: 9 });
+    p.tool(Tool::Paint { on: Face::Floor, finish: 9, turn: 0 });
     p.click([-200.0, 0.0, 0.0]);
-    p.tool(Tool::Paint { on: Face::Ceiling, finish: 200 });
+    p.tool(Tool::Paint { on: Face::Ceiling, finish: 200, turn: 0 });
     p.e.camera.arrive();
     let up = p.plan().height as f64;
     p.click([-200.0, 0.0, up]);
@@ -393,12 +394,12 @@ fn a_brush_paints_a_side_a_room_a_floor_and_one_stroke_is_one_step() {
     // The eyedropper takes it up, here the ceiling's, and the floor's from over it.
     p.tool(Tool::Pick);
     p.click([-200.0, 0.0, up]);
-    assert_eq!(p.e.tool, Tool::Paint { on: Face::Ceiling, finish: FINISHES - 1 });
+    assert_eq!(p.e.tool, Tool::Paint { on: Face::Ceiling, finish: FINISHES - 1, turn: 0 });
     p.e.command(Do::Under { on: false });
     p.e.camera.arrive();
     p.tool(Tool::Pick);
     p.click([-200.0, 0.0, 0.0]);
-    assert_eq!(p.e.tool, Tool::Paint { on: Face::Floor, finish: 9 });
+    assert_eq!(p.e.tool, Tool::Paint { on: Face::Floor, finish: 9, turn: 0 });
     // A room cut in two keeps its floor on both sides.
     p.wall([-400, 0], [0, 0]);
     assert_eq!(p.plan().rooms.iter().filter(|r| r.floor == 9).count(), 2);
@@ -592,7 +593,7 @@ struct Dice(u64);
 impl Dice {
     fn hollow(&mut self) -> Tool {
         let cut = [Cut::Square, Cut::Corners, Cut::Soft, Cut::Round, Cut::Bent][self.roll(5) as usize];
-        Tool::Hollow { void: self.roll(2) == 0, cut, up: self.roll(400) - 200, finish: None }
+        Tool::Hollow { layer: Layer::ALL[self.roll(3) as usize], cut, up: self.roll(400) - 200, finish: None, turn: self.roll(400) - 200 }
     }
 
     fn roll(&mut self, n: i32) -> i32 {
@@ -624,7 +625,7 @@ fn wander(seed: u64, turns: usize) -> Player {
             4 => p.tool(Tool::Room { is: USES[d.roll(USES.len() as i32) as usize].is }),
             5 => p.tool(Tool::Remove),
             6 => p.tool(if d.roll(2) == 0 { DOOR } else { WINDOW }),
-            7 => p.tool(Tool::Paint { on: [Face::Wall, Face::Walls, Face::Floor, Face::Ceiling][d.roll(4) as usize], finish: d.roll(40) as u8 }),
+            7 => p.tool(Tool::Paint { on: [Face::Wall, Face::Walls, Face::Floor, Face::Ceiling][d.roll(4) as usize], finish: d.roll(40) as u8, turn: 0 }),
             8 | 9 => p.tool(Tool::Item { model: all[d.roll(all.len() as i32) as usize].key }),
             10 => p.tool(Tool::Light { colour: [255; 3], power: d.roll(256) as u8, reach: d.roll(9_000) }),
             11 => p.tool(if d.roll(2) == 0 { Tool::Entry } else { Tool::Stash }),
@@ -1282,9 +1283,9 @@ fn slanted_walls_and_storeys_done_at_random_stay_whole() {
                     p.drag(up([a[0], a[1], z]), up([b[0], b[1], z]));
                     p.tool(Tool::Select);
                     let all = p.plan().storey(p.e.at).unwrap();
-                    let void = !p.e.under;
-                    if let Some(index) = all.hollows(void).len().checked_sub(1) {
-                        p.e.chosen = Some(Thing::Hollow { void, index });
+                    let layer = if p.e.under { Layer::Ceiling } else if all.zones.is_empty() { Layer::Void } else { Layer::Zone };
+                    if let Some(index) = all.hollows(layer).len().checked_sub(1) {
+                        p.e.chosen = Some(Thing::Hollow { layer, index });
                         let handles = p.e.handles();
                         let h = &handles[d.roll(handles.len() as i32) as usize];
                         let by = near(&mut d);
@@ -1530,7 +1531,7 @@ fn a_door_keeps_the_finishes_and_the_way_it_is_given() {
     assert_eq!(p.plan().openings[i].swing, None);
     // The pot, on the door from above; it does nothing to a wall.
     p.e.command(Do::Walls { walls: Walls::Down });
-    p.tool(Tool::Paint { on: Face::Leaf, finish: 33 });
+    p.tool(Tool::Paint { on: Face::Leaf, finish: 33, turn: 0 });
     p.click([0.0, 200.0, 14.0]);
     p.click([0.0, 0.0, 14.0]);
     assert_eq!(p.plan().openings[i].leaf, Some(33));
@@ -1544,8 +1545,8 @@ fn a_door_of_before_is_written_as_it_was() {
     assert_eq!(serde_json::to_string(&o).unwrap(), old);
 }
 
-const HOLE: Tool = Tool::Hollow { void: true, cut: Cut::Square, up: 0, finish: None };
-const RAISED: Tool = Tool::Hollow { void: false, cut: Cut::Square, up: 40, finish: Some(20) };
+const HOLE: Tool = Tool::Hollow { layer: Layer::Void, cut: Cut::Square, up: 0, finish: None, turn: 0 };
+const RAISED: Tool = Tool::Hollow { layer: Layer::Ceiling, cut: Cut::Square, up: 40, finish: Some(20), turn: 0 };
 
 impl Player {
     fn click_item(&mut self, model: u64, q: [i32; 2]) {
@@ -1580,7 +1581,7 @@ fn a_mezzanine_is_drawn_upstairs_against_the_walls_and_its_corners_pulled() {
     let v = p.plan().above[0].voids.clone();
     assert_eq!(v.len(), 1);
     assert_eq!(v[0].points, [[100, -face], [face, -face], [face, 0], [100, 0]]);
-    assert_eq!((p.e.tool, p.e.chosen), (Tool::Select, Some(Thing::Hollow { void: true, index: 0 })));
+    assert_eq!((p.e.tool, p.e.chosen), (Tool::Select, Some(Thing::Hollow { layer: Layer::Void, index: 0 })));
     // A corner, then a new one out of a side, and round.
     p.knob(Grip::Knob(3), [50, 100]);
     assert_eq!(p.plan().above[0].voids[0].points[3], [50, 100]);
@@ -1589,7 +1590,7 @@ fn a_mezzanine_is_drawn_upstairs_against_the_walls_and_its_corners_pulled() {
     assert_eq!((v.points.len(), v.points[3]), (5, [200, 200]));
     p.e.command(Do::Set { set: Set::Round { to: 30 }, live: false });
     assert_eq!(p.plan().above[0].voids[0].round, [0, 0, 0, 30, 0], "the one that is picked");
-    let Some(Chosen::Hollow { void: true, round: 30, corner: Some(3), corners: 5, .. }) = p.e.view().chosen else { panic!("{:?}", p.e.view().chosen) };
+    let Some(Chosen::Hollow { layer: Layer::Void, round: 30, corner: Some(3), corners: 5, .. }) = p.e.view().chosen else { panic!("{:?}", p.e.view().chosen) };
     assert!(p.e.key(0x2E, Mods::default()));
     assert_eq!(p.plan().above[0].voids[0].points.len(), 4, "only that corner is gone");
     p.e.command(Do::Undo);
@@ -1603,8 +1604,9 @@ fn a_mezzanine_is_drawn_upstairs_against_the_walls_and_its_corners_pulled() {
     assert_eq!(p.plan().above[0].items.len(), 1);
     p.cut(HOLE, [-350, 200], [-100, 380]);
     assert_eq!((p.e.refused.as_deref(), p.plan().above[0].voids.len()), (Some("un meuble est là"), 1));
-    p.cut(HOLE, [-300, -100], [-100, 100]);
-    assert!(p.e.refused.is_some() && p.plan().above[0].voids.len() == 1, "the stairs come up there");
+    let off = super::stairs::off(&p.plan().stairs[0], super::stairs::rise(p.plan())).map(|v| v as i32);
+    p.cut(HOLE, [off[0] - 60, off[1] - 60], [off[0] + 60, off[1] + 60]);
+    assert_eq!((p.e.refused.as_deref(), p.plan().above[0].voids.len()), (Some("l'escalier arrive ici"), 1));
     p.cut(HOLE, [200, -200], [300, 100]);
     assert_eq!((p.e.refused.as_deref(), p.plan().above[0].voids.len()), (Some("deux découpes se chevauchent"), 1));
     // Without stairs it can go away; with a wall across it, it cannot.
@@ -1627,12 +1629,12 @@ fn a_ceiling_is_cut_from_under_it_and_what_hangs_there_follows() {
     assert_eq!((c.len(), c[0].up, c[0].finish), (1, 40, Some(20)));
     assert_eq!(p.plan().items[0].at[2], hung + 40);
     let view = p.e.view();
-    let Some(Chosen::Hollow { void: false, up: 40, least, most, .. }) = view.chosen else { panic!("{:?}", view.chosen) };
+    let Some(Chosen::Hollow { layer: Layer::Ceiling, up: 40, least, most, .. }) = view.chosen else { panic!("{:?}", view.chosen) };
     assert_eq!((least, most), (-80, 200));
     p.e.command(Do::Set { set: Set::Rise { to: -500 }, live: false });
     assert_eq!((p.plan().ceilings[0].up, p.plan().items[0].at[2]), (-80, (hung - 80).max(0)));
     // Painted by hand, apart from the rest of the room's.
-    p.tool(Tool::Paint { on: Face::Ceiling, finish: 33 });
+    p.tool(Tool::Paint { on: Face::Ceiling, finish: 33, turn: 0 });
     p.e.camera.arrive();
     p.click([0.0, 0.0, height as f64]);
     assert_eq!((p.plan().ceilings[0].finish, p.plan().rooms[0].ceiling), (Some(33), Plan::default().rooms[0].ceiling));
@@ -1641,16 +1643,16 @@ fn a_ceiling_is_cut_from_under_it_and_what_hangs_there_follows() {
     // Moved with the pointer, once it is chosen.
     p.tool(Tool::Select);
     p.click([0.0, 0.0, height as f64]);
-    assert_eq!(p.e.chosen, Some(Thing::Hollow { void: false, index: 0 }));
+    assert_eq!(p.e.chosen, Some(Thing::Hollow { layer: Layer::Ceiling, index: 0 }));
     let was = p.plan().ceilings[0].points[0];
     p.drag([0.0, 0.0, height as f64], [50.0, 100.0, height as f64]);
     assert_eq!(p.plan().ceilings[0].points[0], [was[0] + 50, was[1] + 100]);
     p.e.command(Do::Duplicate);
-    assert_eq!((p.plan().ceilings.len(), p.e.chosen), (2, Some(Thing::Hollow { void: false, index: 1 })), "beside it, where there is room");
+    assert_eq!((p.plan().ceilings.len(), p.e.chosen), (2, Some(Thing::Hollow { layer: Layer::Ceiling, index: 1 })), "beside it, where there is room");
     p.e.command(Do::Duplicate);
     assert!(p.plan().ceilings.len() == 2 && p.e.refused.is_some(), "there is no more");
     p.e.command(Do::Delete);
-    p.e.chosen = Some(Thing::Hollow { void: false, index: 0 });
+    p.e.chosen = Some(Thing::Hollow { layer: Layer::Ceiling, index: 0 });
     p.e.command(Do::Delete);
     assert!(p.plan().ceilings.is_empty());
     // A tool for the floor goes back over it.
@@ -1659,7 +1661,7 @@ fn a_ceiling_is_cut_from_under_it_and_what_hangs_there_follows() {
     assert!(!p.e.view().under && p.e.camera.eye()[2] > height as f64);
     // Under another storey it only goes up into the slab.
     p.put(STAIRS, [-200, 0]);
-    p.cut(Tool::Hollow { void: false, cut: Cut::Round, up: 90, finish: None }, [100, 100], [300, 300]);
+    p.cut(Tool::Hollow { layer: Layer::Ceiling, cut: Cut::Round, up: 90, finish: None, turn: 0 }, [100, 100], [300, 300]);
     assert_eq!((p.e.refused.as_deref(), p.plan().ceilings[0].up), (None, 90));
     p.e.command(Do::StoreyAdd);
     assert_eq!((p.e.view().refused, p.plan().storeys(), p.plan().ceilings[0].up), (None, 2, 20));
@@ -1710,4 +1712,100 @@ fn the_ready_made_flat_is_laid_out_again_as_sizes_come_until_it_is_changed() {
     let mut e = Editor::ready();
     (0..25).for_each(|_| e.step(1.0, &[], Mods::default()));
     assert_eq!(e.unfinished(), None);
+}
+
+const PLANKS: Tool = Tool::Hollow { layer: Layer::Zone, cut: Cut::Square, up: 0, finish: Some(20), turn: 90 };
+
+#[test]
+fn a_floor_is_of_several_finishes_without_a_wall_and_each_is_painted_apart() {
+    let mut p = Player::new();
+    p.cut(PLANKS, [390, -390], [0, 0]);
+    assert_eq!(p.e.refused, None);
+    let face = 400 - p.plan().walls[0].thick / 2;
+    let z = &p.plan().zones;
+    assert_eq!((z.len(), z[0].finish, z[0].turn), (1, Some(20), 90));
+    assert_eq!(z[0].points, [[0, -face], [face, -face], [face, 0], [0, 0]]);
+    // The next one goes over it where they meet.
+    p.cut(Tool::Hollow { layer: Layer::Zone, cut: Cut::Round, up: 0, finish: Some(25), turn: 0 }, [-100, -200], [200, 100]);
+    assert_eq!((p.e.refused.as_deref(), p.plan().zones.len()), (None, 2));
+    p.tool(Tool::Select);
+    p.click([50.0, -50.0, 0.0]);
+    assert_eq!(p.e.chosen, Some(Thing::Hollow { layer: Layer::Zone, index: 1 }), "the one that shows");
+    let Some(Chosen::Hollow { layer: Layer::Zone, finish: 25, way: 0, .. }) = p.e.view().chosen else { panic!("{:?}", p.e.view().chosen) };
+    // R turns its picture, Alt R less.
+    assert!(p.e.key(b'R', Mods::default()) && p.e.key(b'R', Mods { alt: true, ..Mods::default() }));
+    assert_eq!((p.plan().zones[1].turn, p.plan().zones[0].turn), (60, 90));
+    // The brush: that zone alone, then the room around.
+    p.tool(Tool::Paint { on: Face::Floor, finish: 33, turn: 45 });
+    p.click([300.0, -300.0, 0.0]);
+    assert_eq!((p.plan().zones[0].finish, p.plan().zones[0].turn, p.plan().zones[1].finish), (Some(33), 45, Some(25)));
+    p.click([-300.0, 300.0, 0.0]);
+    assert_eq!((p.plan().rooms[0].floor, p.plan().rooms[0].floor_turn, p.plan().zones[0].finish), (33, 45, Some(33)));
+    // Taken up as it is.
+    p.tool(Tool::Pick);
+    p.click([50.0, -50.0, 0.0]);
+    assert_eq!(p.e.tool, Tool::Paint { on: Face::Floor, finish: 25, turn: 60 });
+    // Things stand on it, a wall goes through it, and it goes with its room.
+    p.put(item(SOFA), [200, -200]);
+    assert_eq!((p.e.refused.as_deref(), p.plan().items.len()), (None, 1));
+    p.wall([150, -400], [150, 400]);
+    assert_eq!((p.plan().rooms.len(), p.plan().zones.len()), (2, 2));
+    assert_eq!(Plan::read(&p.plan().write()).unwrap(), *p.plan());
+    p.e.chosen = Some(Thing::Hollow { layer: Layer::Zone, index: 0 });
+    p.e.command(Do::Delete);
+    assert_eq!(p.plan().zones.len(), 1);
+}
+
+#[test]
+fn the_picture_of_a_wall_a_floor_or_a_ceiling_is_turned_and_stays_so() {
+    let mut p = Player::new();
+    p.click([0.0, 392.0, 100.0]);
+    let Some(Thing::Wall { wall, left }) = p.e.chosen else { panic!("{:?}", p.e.chosen) };
+    assert!(p.e.key(b'R', Mods::default()));
+    p.e.command(Do::Set { set: Set::Wall { finish: 7 }, live: false });
+    assert_eq!(p.plan().walls[wall].coat(left), crate::plan::Coat { finish: 7, turn: 45 }, "another finish goes the same way");
+    assert_eq!(p.plan().walls[wall].coat(!left).turn, 0);
+    let Some(Chosen::Wall { finish: 7, way: 45, .. }) = p.e.view().chosen else { panic!("{:?}", p.e.view().chosen) };
+    // Still so when the wall is cut by another, on both halves.
+    p.wall([0, -400], [0, 400]);
+    let turned = p.plan().walls.iter().filter(|w| w.left_turn == 45 || w.right_turn == 45).count();
+    assert_eq!((turned, p.plan().rooms.len()), (2, 2));
+    p.tool(Tool::Select);
+    p.e.command(Do::Room { room: 0 });
+    p.e.command(Do::Turn { by: 90 });
+    p.e.command(Do::Set { set: Set::Way { on: Face::Walls, to: 400 }, live: false });
+    let says = p.e.view().rooms[0].clone();
+    assert_eq!((says.ways, p.plan().rooms[1].floor_turn), ([90, 0, 40], 0));
+    p.e.command(Do::Under { on: true });
+    p.e.command(Do::Room { room: 0 });
+    assert!(p.e.key(b'R', Mods { shift: true, ..Mods::default() }));
+    assert_eq!(p.plan().rooms[0].ceiling_turn, -45);
+    // The pot is turned before it is used, and taken up again as it was.
+    p.tool(Tool::Paint { on: Face::Wall, finish: 9, turn: 0 });
+    assert!(p.e.key(b'R', Mods::default()) && p.e.key(0x1B, Mods::default()) && p.e.key(b'P', Mods::default()));
+    assert_eq!(p.e.tool, Tool::Paint { on: Face::Wall, finish: 9, turn: 45 });
+}
+
+#[test]
+fn the_corners_of_a_mezzanine_go_along_the_stairs() {
+    let mut p = Player::upstairs();
+    let well = p.plan().wells(1)[0];
+    let [low, high] = [f64::min, f64::max].map(|f| [0, 1].map(|k| well.iter().map(|q| q[k]).reduce(f).unwrap() as i32));
+    // Started 13 cm out of its side: on it.
+    p.cut(HOLE, [high[0] + 13, low[1] + 60], [high[0] + 200, low[1] + 200]);
+    assert_eq!(p.e.refused, None);
+    let least = |p: &Player| p.plan().above[0].voids[0].points.iter().map(|q| q[0]).min().unwrap();
+    assert_eq!(least(&p), high[0]);
+    // Moved away, then back near of it.
+    let (z, at) = (p.e.base(), [f64::from(high[0]) + 100.0, f64::from(low[1]) + 130.0]);
+    p.drag([at[0], at[1], z], [at[0] + 100.0, at[1], z]);
+    assert_eq!(least(&p), high[0] + 100);
+    p.drag([at[0] + 100.0, at[1], z], [at[0] + 10.0, at[1], z]);
+    assert_eq!(least(&p), high[0]);
+    // It can go under what comes up, but not where one steps off.
+    p.e.command(Do::Delete);
+    let off = super::stairs::off(&p.plan().stairs[0], super::stairs::rise(p.plan()))[1] as i32;
+    let y = if off > (low[1] + high[1]) / 2 { [low[1] - 60, low[1] + 100] } else { [high[1] - 100, high[1] + 60] };
+    p.cut(HOLE, [low[0] + 30, y[0]], [high[0] + 100, y[1]]);
+    assert_eq!((p.e.refused.as_deref(), p.plan().above[0].voids.len()), (None, 1));
 }

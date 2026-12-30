@@ -1,5 +1,6 @@
-//! Outlines cut in a ceiling, or in an upper floor for it to be a mezzanine. Their corners can be
-//! round, and they can go in: they are given as pieces without hollows to who draws them.
+//! Outlines cut in a ceiling, or in an upper floor for it to be a mezzanine, or that part a floor in
+//! several finishes. Their corners can be round, and they can go in: they are given as pieces
+//! without hollows to who draws them.
 
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +21,25 @@ const SHORTEST: f64 = 10.0;
 /// A round corner turns by no more than this from a side to the next, in degrees.
 const BEND: f64 = 15.0;
 
+/// How far from stairs a mezzanine's edge has the same rail as they do.
+const BESIDE: f64 = 50.0;
+
+/// What an outline is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Layer {
+    /// The ceiling, higher or lower there.
+    Ceiling,
+    /// No floor there: what is left of it is a mezzanine.
+    Void,
+    /// Another finish of the floor. The last one drawn goes over the others.
+    Zone,
+}
+
+impl Layer {
+    pub const ALL: [Layer; 3] = [Layer::Void, Layer::Ceiling, Layer::Zone];
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hollow {
     /// Turning to the left.
@@ -30,12 +50,15 @@ pub struct Hollow {
     /// Of a ceiling: how far over it, under it below 0.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub up: i32,
-    /// Of a ceiling, that of its room without; of a floor, its rail's.
+    /// Of a ceiling or of a part of a floor, that of its room without; of a void, its rail's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish: Option<u8>,
+    /// How much that finish is turned to the left, in degrees.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub turn: i32,
 }
 
-fn is_zero(v: &i32) -> bool {
+pub(crate) fn is_zero(v: &i32) -> bool {
     *v == 0
 }
 
@@ -147,6 +170,14 @@ impl Hollow {
         best.map_or([0.0; 2], |p| [0, 1].map(|k| p.iter().map(|q| q[k]).sum::<f64>() / p.len() as f64))
     }
 
+    /// The finish of a void's rail: the one it was given, else that of the stairs it is beside, so
+    /// that both are one rail. `stairs`: the hole each comes up through, and its finish.
+    pub fn rail(&self, stairs: &[([P2; 4], u8)]) -> Option<u8> {
+        let ring = self.outline();
+        let near = |w: &[P2; 4]| holds(&ring, w[0]) || apart(&ring, w).min(apart(w, &ring)) <= BESIDE;
+        self.finish.or_else(|| stairs.iter().find(|(w, _)| near(w)).map(|s| s.1))
+    }
+
     /// In square centimetres.
     pub fn area(&self) -> f64 {
         area(&self.outline())
@@ -174,6 +205,18 @@ impl Hollow {
         }
         Ok(())
     }
+}
+
+/// From the corners of an outline to the nearest side of another.
+fn apart(corners: &[P2], other: &[P2]) -> f64 {
+    let to = |q: P2, a: P2, b: P2| {
+        let (d, r) = (sub(b, a), sub(q, a));
+        let t = ((r[0] * d[0] + r[1] * d[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-9)).clamp(0.0, 1.0);
+        let off = sub(q, along(a, d, t));
+        off[0].hypot(off[1])
+    };
+    let all = corners.iter().flat_map(|q| (0..other.len()).map(move |i| to(*q, other[i], other[(i + 1) % other.len()])));
+    all.fold(f64::MAX, f64::min)
 }
 
 /// Whether no side meets another but the next one.

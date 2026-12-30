@@ -305,6 +305,10 @@ fn batch_totals() -> [u64; COUNTERS] {
 }
 
 pub unsafe fn draw_bindless_batch(batch: &MeshBindlessBatch<'_>) -> bool {
+    // The producer only counts a refused batch, so a deferred list can answer before it is translated.
+    if crate::list::defer_mesh_batch(batch) {
+        return true;
+    }
     let mut drawn = false;
     crate::list::with_state(batch.command_list as This, |list, state| {
         drawn = state.draw_bindless_batch(list, batch);

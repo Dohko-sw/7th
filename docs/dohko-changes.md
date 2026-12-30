@@ -423,7 +423,7 @@ covers them.
 - **Where it starts.** Both entry points call
   `larp_gpu::vitals::init("7th", seventh_version())` before the title loads:
   the hosted `run.rs` and the native `native/run.rs`. The version label is
-  `0.9.9.2-7th+<commit>`, so VItals' "compare with another runtime" tells
+  `0.9.9.3-7th+<commit>`, so VItals' "compare with another runtime" tells
   builds apart. Log line at startup: `vitals: frame facts published ...`.
 - **Install side.** VItals is a ViceHook `.asi`; it goes in `mods\` with VISE
   active (VISE carries the ViceHook compatibility). The launcher library got a
@@ -666,3 +666,55 @@ What the batch changes, as a 7th-only feature set on top of 0.9.0.
 - **Sitting and lying** start already in place.
 - **The dealer's photos** come ahead of the page.
 - None of it was seen in the game yet. The protocol is still 14.
+
+## Online: homes to buy or rent on the phone (0.9.9.3, 2026-12-30)
+
+- **The estate agent** on the phone: homes to buy or to rent by the day, visits, one's own homes, sold
+  back at 70 %.
+- **Houses that are already in the city** can be sold or rented: a zone, doors to lock, a price.
+- **Every interior of the map is open** online, except where there is something to rob.
+- **A new character chooses where it begins**, among seven places on a map drawn from the land's own
+  heights. Afterwards it comes back where it was left.
+- It needs the server of the same version. Not seen in the game yet. The protocol is still 14.
+
+## Interior editor: one rail, several floors in a room, pictures that turn (0.9.9.3, 2026-12-30)
+
+- **A mezzanine beside stairs has one rail with them**, in the finish of the stairs. Its corners go
+  along the stairwell by themselves.
+- **"Zone de sol"**: a part of a floor in another finish, without a wall, in five forms. Zones can be
+  moved, reshaped, painted, and lie over one another.
+- **The picture of a finish turns** by steps of 45 degrees, with R or its button: walls, floors,
+  ceilings, zones. For the way of the planks.
+- It needs the server of the same version: an older one drops the zones and the turns when it keeps a
+  plan. An older game shows the room's own floor, not turned.
+
+## Online: up to 512 players (0.9.9.3, 2026-12-30)
+
+- **The server takes 512 players**, 32 before. It sends and receives on threads of its own, works out
+  what each is shown on several cores, and shows each the nearest 64 players, their group first.
+- **When much is going on**, what is far is told less often, and what is close stays quick.
+- **A fault in one player's data** puts that one out, and the server goes on for the others.
+- **The colour of a painted car** reaches the others: the server dropped it.
+- The game makes the people nearest to the player first, and reads the shorter messages.
+- 0.9.9.2 still plays on the new server, and this game on the old one. Simulated only. See
+  `docs/online.md`, "Hundreds of players".
+
+## The native engine, made on the player's PC (0.9.9.3, 2026-12-30)
+
+- **What it is.** The title's own program converted to run by itself, with our engine as a library
+  (`larp_runtime.dll`), in place of `7th.exe` loading it. The converter is upstream's
+  (`tools/larp-convert`, `tools/scarlett-gut`).
+- **It is never published.** The converted program is made from the title's. A release has the
+  converter, its tables and our two libraries in `bin/native-tools`; the launcher makes
+  `bin/7th-natif.exe` from the player's own copy before the first start, about 30 seconds
+  (`native_beside.rs`). An update or the online files bring another library, so it is made again.
+- **The way back.** `7th.exe` stays. It starts when the switch "Nouveau moteur" is off
+  (`[launcher] native = "off"`), when the converter refuses the copy of the game (only 1.0.2.1 is
+  accepted), under Wine, or after the native one ended with a fault before it ever ended well.
+- **Its shaders are its own**, in `cache-native`: the first start prepares them again.
+- **Not seen yet**: a long story session, frame generation with it, mods with it, another PC than
+  ours, AMD or Intel cards. `water_order.rs` (foam that flickers on small waters) has no native
+  counterpart.
+- The figure of 43.0 against 38.7 fps in `docs/rd-v1.md` is one run each on one PC, before the
+  online mode was added to it, with a shader heap of 2048 MiB in the NVIDIA profile. It is not
+  the published files'.

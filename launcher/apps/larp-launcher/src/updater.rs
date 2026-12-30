@@ -1107,7 +1107,7 @@ pub(crate) fn is_hosted_game_exe(name: &std::ffi::OsStr) -> bool {
 }
 
 fn is_update_game_exe(name: &std::ffi::OsStr) -> bool {
-    name.eq_ignore_ascii_case(crate::native_setup::LEGACY.exe) || name.eq_ignore_ascii_case("7th.exe") || is_hosted_game_exe(name)
+    name.eq_ignore_ascii_case(crate::native_setup::LEGACY.exe) || name.eq_ignore_ascii_case("7th.exe") || name.eq_ignore_ascii_case(crate::native_beside::EXE) || is_hosted_game_exe(name)
 }
 
 fn ensure_game_process_idle(
@@ -1601,6 +1601,7 @@ pub fn download_and_apply_update(
         replace_staged_file,
         replace_staged_file,
     )?;
+    crate::native_beside::retire(root)?;
     part.discard();
     if report.awaiting_exit {
         set_progress(
@@ -3243,6 +3244,7 @@ mod tests {
                 .is_ok()
         );
         assert!(ensure_game_process_idle(OsStr::new("7th.exe"), None).is_err());
+        assert!(ensure_game_process_idle(OsStr::new("7th-natif.exe"), None).is_err());
         assert!(ensure_game_process_idle(OsStr::new("7th.exe"), Some(OsStr::new("cpu-variant"))).is_ok());
         assert!(ensure_game_process_idle(OsStr::new("7th-launcher.exe"), None).is_ok());
         assert!(ensure_game_process_idle(OsStr::new("larp-launcher.exe"), None).is_ok());

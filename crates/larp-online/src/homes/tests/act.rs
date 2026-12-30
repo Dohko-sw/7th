@@ -263,7 +263,7 @@ fn it_is_offered_on_its_storey_to_who_looks_at_it_with_no_wall_between() {
     assert!((0.4..0.65).contains(&hips), "{hips}");
     drop(r);
     let mut walled = plan();
-    walled.walls.push(seventh_house::plan::Wall { a: [-400, 100], b: [400, 100], thick: 10, left: 0, right: 0 });
+    walled.walls.push(seventh_house::plan::Wall { a: [-400, 100], b: [400, 100], thick: 10, left: 0, right: 0, ..Default::default() });
     let r = inside(&walled);
     assert_eq!(offer(), None);
     drop(r);

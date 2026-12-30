@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::hollow::Hollow;
-use crate::plan::SLAB;
+use crate::plan::{Coat, SLAB};
 
 /// A hole without hollows, turning to the left. That of stairs goes from the corner at their south
 /// west before they are turned.
@@ -18,6 +18,12 @@ const NEAR: f64 = 20.0;
 pub(super) const RAIL: f64 = 100.0;
 /// From the edge to the middle of a rail.
 pub(super) const RAIL_IN: f64 = 4.0;
+/// Stairs and a mezzanine's hole no further from each other than this have one rail between them:
+/// that of the stairs.
+pub(super) const TOUCHING: f64 = 8.0;
+/// Between them, a strip of floor narrower than this is not for walking: it is closed at its ends,
+/// and the only rail is that of the hole.
+pub(super) const STRIP: f64 = 50.0;
 const POSTS: f64 = 110.0;
 
 fn area(p: &[P2]) -> f64 {
@@ -61,21 +67,45 @@ fn without(p: &[P2], wells: &[Well]) -> Vec<Vec<P2>> {
     left
 }
 
-/// A level face less the wells. The pieces share all their corners: no light comes between two.
-pub(super) fn cover(b: &mut Build, skin: Skin, outlines: &[&[P2]], wells: &[Well], z: f64, above: bool) {
-    if !outlines.iter().any(|p| wells.iter().any(|w| meets(p, w))) {
-        return outlines.iter().for_each(|p| b.level(skin, p, z, above));
+/// A room's floor as triangles, in its own finish and in those of the zones over it: the last ones
+/// go over the first ones.
+pub(super) fn zoned(floor: Coat, room: Vec<Vec<P2>>, zones: &[(Coat, Vec<Well>)]) -> Vec<(Coat, Vec<P2>)> {
+    let over: Vec<&(Coat, Vec<Well>)> = zones.iter().filter(|z| z.1.iter().any(|w| room.iter().any(|p| meets(p, w)))).collect();
+    let from = |k: usize| -> Vec<Well> { over[k..].iter().flat_map(|z| z.1.iter().cloned()).collect() };
+    let all = from(0);
+    let mut out: Vec<(Coat, Vec<P2>)> = room.iter().flat_map(|p| without(p, &all)).map(|p| (floor, p)).collect();
+    for (k, (coat, pieces)) in over.iter().enumerate() {
+        let later = from(k + 1);
+        for (p, w) in room.iter().flat_map(|p| pieces.iter().map(move |w| (p, w))).filter(|(p, w)| meets(p, w)) {
+            out.extend(without(&within(p, w), &later).into_iter().map(|p| (*coat, p)));
+        }
     }
-    let pieces: Vec<Vec<P2>> = outlines.iter().flat_map(|p| without(p, wells)).collect();
-    let corners: Vec<P2> = pieces.iter().flatten().copied().collect();
-    for p in &pieces {
+    out
+}
+
+/// Level faces less the wells. The pieces share all their corners: no light comes between two.
+pub(super) fn cover(b: &mut Build, faces: Vec<(Coat, Vec<P2>)>, wells: &[Well], z: f64, above: bool) {
+    let same = faces.windows(2).all(|f| f[0].0 == f[1].0);
+    if same && !faces.iter().any(|(_, p)| wells.iter().any(|w| meets(p, w))) {
+        for (coat, p) in &faces {
+            let skin = b.wear(*coat);
+            fan(b, skin, p, z, above);
+        }
+        return;
+    }
+    let pieces: Vec<(Coat, Vec<P2>)> = faces.iter().flat_map(|(c, p)| without(p, wells).into_iter().map(|p| (*c, p))).collect();
+    let mut corners: Vec<P2> = pieces.iter().flat_map(|p| &p.1).copied().collect();
+    corners.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    for (coat, p) in &pieces {
+        let skin = b.wear(*coat);
         let n = p.len() as f64;
         let middle = [0, 1].map(|k| p.iter().map(|q| q[k]).sum::<f64>() / n);
         for i in 0..p.len() {
             let (a, c) = (p[i], p[(i + 1) % p.len()]);
             let (d, len) = (rooms::unit(sub(c, a)), far(a, c));
             let mut on: Vec<(f64, P2)> = vec![(0.0, a), (len, c)];
-            on.extend(corners.iter().filter_map(|&q| {
+            let first = corners.partition_point(|q| q[0] < a[0].min(c[0]) - 0.05);
+            on.extend(corners[first..].iter().take_while(|q| q[0] <= a[0].max(c[0]) + 0.05).filter_map(|&q| {
                 let r = sub(q, a);
                 let t = r[0] * d[0] + r[1] * d[1];
                 (t > 0.05 && t < len - 0.05 && rooms::cross(d, r).abs() < 0.02).then_some((t, q))
@@ -89,11 +119,45 @@ pub(super) fn cover(b: &mut Build, skin: Skin, outlines: &[&[P2]], wells: &[Well
     }
 }
 
-/// The slab's edge all around a well, seen from in it. Heights are from the floor it is in.
-pub(super) fn edges(b: &mut Build, w: &[P2]) {
+/// From where to where along a line.
+pub(super) type Span = [f64; 2];
+
+/// Where a line is over an outline without hollows.
+pub(super) fn over(w: &[P2], a: P2, d: P2, len: f64) -> Option<Span> {
+    let mut on = [0.0, len];
+    for i in 0..w.len() {
+        let e = rooms::unit(sub(w[(i + 1) % w.len()], w[i]));
+        // How far to its left the line starts, and how much further it goes.
+        let (off, more) = (rooms::cross(e, sub(a, w[i])), rooms::cross(e, d));
+        if more.abs() < 1e-6 {
+            if off < 0.0 {
+                return None;
+            }
+        } else if more > 0.0 {
+            on[0] = on[0].max(-off / more);
+        } else {
+            on[1] = on[1].min(-off / more);
+        }
+    }
+    (on[1] - on[0] > 1e-3).then_some(on)
+}
+
+/// Stretches less others.
+pub(super) fn less_of(all: Vec<Span>, gone: &[Span]) -> Vec<Span> {
+    gone.iter().fold(all, |all, g| all.into_iter().flat_map(|s| [[s[0], s[1].min(g[0])], [s[0].max(g[1]), s[1]]]).filter(|s| s[1] - s[0] > 1e-3).collect())
+}
+
+/// The slab's edge all around a well, seen from in it, but where another one is beside it. Heights
+/// are from the floor it is in.
+pub(super) fn edges(b: &mut Build, w: &[P2], others: &[Well]) {
     for i in 0..w.len() {
         let (p, q) = (w[i], w[(i + 1) % w.len()]);
-        b.upright(Skin::Finish(FRAME), p, q, [-f64::from(SLAB), 0.0], left(rooms::unit(sub(q, p))), 0.0);
+        let (d, len) = (rooms::unit(sub(q, p)), far(p, q));
+        let beyond = along(p, [d[1], -d[0]], 0.5);
+        let open: Vec<Span> = others.iter().filter_map(|o| over(o, beyond, d, len)).collect();
+        for [from, to] in less_of(vec![[0.0, len]], &open) {
+            b.upright(Skin::Finish(FRAME), along(p, d, from), along(p, d, to), [-f64::from(SLAB), 0.0], left(d), from);
+        }
     }
 }
 
@@ -117,8 +181,13 @@ impl Level {
         all
     }
 
+    /// Whether two points are in the same room.
+    pub(super) fn together(&self, a: P2, b: P2) -> bool {
+        self.rooms.all.is_empty() || self.rooms.find(a) == self.rooms.find(b)
+    }
+
     /// In a room, and not in a wall but where one goes through it.
-    fn is_free(&self, q: P2) -> bool {
+    pub(super) fn is_free(&self, q: P2) -> bool {
         let g = &self.rooms.graph;
         if self.rooms.all.is_empty() {
             return true;
@@ -258,28 +327,38 @@ fn take(r: Rect, h: Rect) -> Vec<Rect> {
 }
 
 /// What is cut in a floor for a mezzanine: its edge, seen from in it, and a rail where one could
-/// fall from.
-pub(super) fn void(b: &mut Build, on: &Level, h: &Hollow, bumps: &mut Vec<Solid>) {
+/// fall from. `stairs`: those that come up in the same room.
+pub(super) fn void(b: &mut Build, on: &Level, h: &Hollow, finish: u8, stairs: &[&stairs::Laid], bumps: &mut Vec<Solid>) {
     let ring = h.outline();
     let n = ring.len();
-    edges(b, &ring);
+    let wells: Vec<Well> = stairs.iter().map(|s| s.well().to_vec()).collect();
+    edges(b, &ring, &wells);
     let way = |i: usize| rooms::unit(sub(ring[(i + 1) % n], ring[i % n]));
+    let len = |i: usize| far(ring[i % n], ring[(i + 1) % n]);
     // Out of it, the rail's sides are longer than the edge's where it turns.
     let more = |i: usize| {
         let (d, e) = (way(i + n - 1), way(i));
         RAIL_IN * (rooms::cross(d, e).atan2(d[0] * e[0] + d[1] * e[1]) * 0.5).tan()
     };
+    // Where stairs are just beyond it: their rail is there, but where one comes out of them.
+    let taken: Vec<Vec<Span>> = (0..n).map(|i| {
+        let (d, p) = (way(i), ring[i]);
+        // A little less than from the stairs' side: at just so much there is one all the same.
+        let beyond = along(p, [d[1], -d[0]], TOUCHING + 0.25);
+        stairs.iter().zip(&wells).filter_map(|(s, w)| Some(less_of(vec![over(w, beyond, d, len(i))?], &s.comes_out(p, d)))).flatten().collect()
+    }).collect();
     for i in 0..n {
-        let (p, q) = (ring[i], ring[(i + 1) % n]);
-        let (d, len) = (way(i), far(p, q));
+        let (p, d, l) = (ring[i], way(i), len(i));
         let out = [d[1], -d[0]];
         // The short sides of a round corner are all there or not.
-        let free = if len > 2.0 * NEAR { on.beside(p, q, out) } else if on.is_free(along(along(p, d, len * 0.5), out, NEAR)) { vec![[0.0, len]] } else { Vec::new() };
-        for [from, to] in free {
-            let from = if from < 0.1 { -more(i) } else { from };
-            let to = if to > len - 0.1 { len + more((i + 1) % n) } else { to };
+        let free = if l > 2.0 * NEAR { on.beside(p, ring[(i + 1) % n], out) } else if on.is_free(along(along(p, d, l * 0.5), out, NEAR)) { vec![[0.0, l]] } else { Vec::new() };
+        let (before, after) = ((i + n - 1) % n, (i + 1) % n);
+        for [from, to] in less_of(free, &taken[i]) {
+            let turns = |side: usize, at: f64| !taken[side].iter().any(|s| s[0] - 0.1 < at && at < s[1] + 0.1);
+            let from = if from < 0.1 && turns(before, len(before)) { -more(i) } else { from };
+            let to = if to > l - 0.1 && turns(after, 0.0) { l + more(after) } else { to };
             if to - from > 5.0 {
-                rail(b, bumps, h.finish.unwrap_or(FRAME), along(p, d, from), along(p, d, to), 0.0, -RAIL_IN);
+                rail(b, bumps, finish, along(p, d, from), along(p, d, to), 0.0, -RAIL_IN);
             }
         }
     }
@@ -287,8 +366,9 @@ pub(super) fn void(b: &mut Build, on: &Level, h: &Hollow, bumps: &mut Vec<Solid>
 
 /// Where a ceiling goes up or comes down: its sides, and what is level there. The corners are those
 /// of the hole left in the ceiling around it.
-pub(super) fn recess(b: &mut Build, h: &Hollow, finish: u8, z: f64) {
-    let (ring, skin, up) = (h.outline(), Skin::Finish(h.finish.unwrap_or(finish)), f64::from(h.up));
+pub(super) fn recess(b: &mut Build, h: &Hollow, own: Coat, z: f64) {
+    let skin = b.wear(h.finish.map_or(own, |finish| Coat { finish, turn: h.turn }));
+    let (ring, up) = (h.outline(), f64::from(h.up));
     for i in 0..ring.len() {
         let (p, q) = (ring[i], ring[(i + 1) % ring.len()]);
         let l = left(rooms::unit(sub(q, p)));

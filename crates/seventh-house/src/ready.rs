@@ -335,7 +335,7 @@ pub fn plan(size: impl Fn(u64) -> Size) -> Plan {
     let free = free();
     let mut plan = Plan {
         height: HEIGHT,
-        walls: WALLS.iter().map(|&(a, b, thick, left, right)| Wall { a, b, thick, left: finish(left), right: finish(right) }).collect(),
+        walls: WALLS.iter().map(|&(a, b, thick, left, right)| Wall { a, b, thick, left: finish(left), right: finish(right), ..Default::default() }).collect(),
         openings: GAPS
             .iter()
             .map(|&(wall, kind, style, at, wide, sill, high, swing)| Opening { wall, kind, style, at, wide, sill, high, swing, ..Opening::default() })
@@ -350,7 +350,7 @@ pub fn plan(size: impl Fn(u64) -> Size) -> Plan {
     };
     for s in &SPACES {
         let at = [0, 1].map(|i| (s.low[i] + s.high[i]) / 2);
-        plan.rooms.push(Room { at, floor: finish(s.floor), ceiling: finish(s.ceiling), is: s.is });
+        plan.rooms.push(Room { at, floor: finish(s.floor), ceiling: finish(s.ceiling), is: s.is, ..Room::default() });
         furnish(s, &free, &size, &mut plan);
     }
     plan

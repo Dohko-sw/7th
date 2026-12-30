@@ -11,7 +11,7 @@ use crate::{theme, update};
 use anyhow::{Context, Result, ensure};
 use eframe::egui::{self, Color32, RichText};
 use egui_phosphor::regular as ph;
-use larp_launcher::updater::{self, CancelToken, HttpClient, ReleaseInfo, UpdateProgress, WinHttpClient};
+use larp_launcher::{native_beside, updater::{self, CancelToken, HttpClient, ReleaseInfo, UpdateProgress, WinHttpClient}};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -23,6 +23,9 @@ use std::{
 
 const ENGINE: &str = "bin/7th.exe";
 const MANIFEST: &str = "bin/online.json";
+/// The native engine's library, the online one while the mode is on (`native_beside.rs`).
+const LIBRARY: &str = native_beside::RUNTIME;
+const LIBRARY_NAME: &str = "larp_runtime.dll";
 const PAGES: [&str; 2] = ["bin/phone", "bin/home"];
 /// The story engine, and the version it is of, while the online one is in its place.
 const ASIDE: &str = "story-engine";
@@ -31,6 +34,7 @@ const ASIDE: &str = "story-engine";
 struct Manifest {
     version: String,
     engine_sha256: String,
+    runtime_sha256: String,
     /// Every file of the pack but the engine and this list.
     files: Vec<String>,
 }
@@ -54,6 +58,10 @@ fn sha256(path: &Path) -> Result<String> {
     Ok(format!("{:x}", hash.finalize()))
 }
 
+fn is(root: &Path, file: &str, hash: &str) -> bool {
+    sha256(&root.join(file)).is_ok_and(|h| h.eq_ignore_ascii_case(hash))
+}
+
 fn bare(version: &str) -> &str {
     version.trim().trim_start_matches('v')
 }
@@ -70,7 +78,8 @@ pub fn state(root: &Path) -> State {
     let whole = manifest(root).is_some_and(|m| {
         bare(&m.version) == bare(&updater::installed_version(root))
             && m.files.iter().all(|f| root.join(f).is_file())
-            && sha256(&root.join(ENGINE)).is_ok_and(|h| h.eq_ignore_ascii_case(&m.engine_sha256))
+            && is(root, ENGINE, &m.engine_sha256)
+            && is(root, LIBRARY, &m.runtime_sha256)
     });
     if whole { State::On } else { State::Stale }
 }
@@ -100,15 +109,16 @@ fn release(version: &str) -> ReleaseInfo {
 
 /// Keeps the engine in place as the story one, unless it is an online one.
 fn keep_story(root: &Path) -> Result<()> {
-    let engine = root.join(ENGINE);
-    if manifest(root).is_some_and(|m| sha256(&engine).is_ok_and(|h| h.eq_ignore_ascii_case(&m.engine_sha256))) {
+    if manifest(root).is_some_and(|m| is(root, ENGINE, &m.engine_sha256)) {
         return Ok(());
     }
     let aside = root.join(ASIDE);
     fs::create_dir_all(&aside)?;
-    let part = aside.join("7th.exe.part");
-    fs::copy(&engine, &part).context("copie du moteur du mode histoire")?;
-    fs::rename(&part, aside.join("7th.exe"))?;
+    for (file, name) in [(ENGINE, "7th.exe"), (LIBRARY, LIBRARY_NAME)] {
+        let part = aside.join(format!("{name}.part"));
+        fs::copy(root.join(file), &part).context("copie du moteur du mode histoire")?;
+        fs::rename(&part, aside.join(name))?;
+    }
     fs::write(aside.join("version.txt"), bare(&updater::installed_version(root)))?;
     Ok(())
 }
@@ -151,22 +161,25 @@ fn install(root: &Path, client: &dyn HttpClient, progress: Option<&Arc<Mutex<Upd
 fn remove(root: &Path) -> Result<()> {
     updater::ensure_idle_for_update(root)?;
     let aside = root.join(ASIDE);
-    let engine = root.join(ENGINE);
-    let online = manifest(root).is_some_and(|m| sha256(&engine).is_ok_and(|h| h.eq_ignore_ascii_case(&m.engine_sha256)));
+    let online = manifest(root).is_some_and(|m| is(root, ENGINE, &m.engine_sha256));
     if online {
         let version = fs::read_to_string(aside.join("version.txt")).unwrap_or_default();
         ensure!(
-            bare(&version) == bare(&updater::installed_version(root)) && aside.join("7th.exe").is_file(),
+            bare(&version) == bare(&updater::installed_version(root))
+                && ["7th.exe", LIBRARY_NAME].iter().all(|f| aside.join(f).is_file()),
             "le moteur du mode histoire n'a pas été gardé : dézippe de nouveau la version par-dessus"
         );
-        fs::rename(aside.join("7th.exe"), &engine).context("remise en place du moteur du mode histoire")?;
+        for (file, name) in [(LIBRARY, LIBRARY_NAME), (ENGINE, "7th.exe")] {
+            fs::rename(aside.join(name), root.join(file)).context("remise en place du moteur du mode histoire")?;
+        }
+        native_beside::retire(root)?;
     }
     drop_old_page(root, &[]);
     for page in PAGES {
         let _ = fs::remove_dir(root.join(page));
     }
     fs::remove_file(root.join(MANIFEST))?;
-    for file in ["7th.exe", "version.txt"] {
+    for file in ["7th.exe", LIBRARY_NAME, "version.txt"] {
         let _ = fs::remove_file(aside.join(file));
     }
     let _ = fs::remove_dir(&aside);
@@ -200,7 +213,7 @@ pub enum Event {
 impl View {
     /// [`state`], worked out again only when a file it depends on has changed.
     pub fn state(&mut self, root: &Path) -> State {
-        let stamp: Stamp = [ENGINE, MANIFEST, "bin/version.json", "bin/phone/index.html", "bin/home/index.html"]
+        let stamp: Stamp = [ENGINE, LIBRARY, MANIFEST, "bin/version.json", "bin/phone/index.html", "bin/home/index.html"]
             .iter()
             .map(|f| fs::metadata(root.join(f)).ok().and_then(|m| Some((m.len(), m.modified().ok()?))))
             .collect();
@@ -378,6 +391,7 @@ mod tests {
     fn story(version: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         put(dir.path(), ENGINE, "story engine");
+        put(dir.path(), LIBRARY, "story library");
         put(dir.path(), "bin/version.json", &format!("{{\"version\":\"{version}\",\"config_schema\":1}}"));
         put(dir.path(), "data/save.bin", "save");
         dir
@@ -386,10 +400,10 @@ mod tests {
     /// The release's pack, as `tools/release/online_pack.py` makes it.
     fn published(version: &str, page: &str, sum_of: Option<&[u8]>) -> Fake {
         let files = ["bin/phone/index.html".to_string(), format!("bin/phone/assets/{page}"), "bin/home/index.html".to_string(), format!("bin/home/assets/{page}")];
-        let list = serde_json::json!({"version": version, "engine_sha256": format!("{:x}", Sha256::digest("online engine")), "files": files});
+        let list = serde_json::json!({"version": version, "engine_sha256": format!("{:x}", Sha256::digest("online engine")), "runtime_sha256": format!("{:x}", Sha256::digest("online library")), "files": files});
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         let pages = files.iter().map(|f| (f.as_str(), "page"));
-        for (name, text) in [(ENGINE, "online engine"), (MANIFEST, &list.to_string())].into_iter().chain(pages) {
+        for (name, text) in [(ENGINE, "online engine"), (LIBRARY, "online library"), (MANIFEST, &list.to_string())].into_iter().chain(pages) {
             zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
             zip.write_all(text.as_bytes()).unwrap();
         }
@@ -411,9 +425,11 @@ mod tests {
         assert_eq!(state(root), State::Off);
         install(root, &published("0.9.7", "a.js", None), None, &CancelToken::default()).unwrap();
         assert_eq!((state(root), read(root, ENGINE).as_str()), (State::On, "online engine"));
+        assert_eq!(read(root, LIBRARY), "online library");
 
         // An update of 7th puts its story engine back: the pack is of another version.
         put(root, ENGINE, "newer story engine");
+        put(root, LIBRARY, "newer story library");
         put(root, "bin/version.json", "{\"version\":\"0.9.7+5\",\"config_schema\":1}");
         assert_eq!(state(root), State::Stale);
         install(root, &published("0.9.7+5", "b.js", None), None, &CancelToken::default()).unwrap();
@@ -422,8 +438,11 @@ mod tests {
             assert!(root.join(page).join("assets/b.js").is_file() && !root.join(page).join("assets/a.js").exists(), "{page}");
         }
 
+        put(root, "bin/larp-manifest.json", "{}");
         remove(root).unwrap();
         assert_eq!((state(root), read(root, ENGINE).as_str()), (State::Off, "newer story engine"));
+        assert_eq!(read(root, LIBRARY), "newer story library");
+        assert!(!root.join("bin/larp-manifest.json").exists(), "the online native engine must not go on starting");
         assert!(PAGES.iter().all(|p| !root.join(p).exists()) && !root.join(ASIDE).exists());
         assert_eq!(read(root, "data/save.bin"), "save");
     }

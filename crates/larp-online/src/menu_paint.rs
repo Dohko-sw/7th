@@ -76,9 +76,13 @@ pub(crate) fn paint(p: &mut Painter, m: &mut Menu) {
     } else {
         backdrop(p, Rect::new(0.0, 0.0, w, h));
     }
-    p.rect(Rect::new(panel.right() - 2.0, 0.0, 2.0, h), vd::ACCENT, 0.0);
     m.zones.push((panel, Hit::Panel));
-    beside(p, m, panel, w, h);
+    if m.screen == Screen::Start {
+        crate::start_paint::map(p, m, Rect::new(panel.right(), 0.0, w - panel.right(), h));
+    } else {
+        beside(p, m, panel, w, h);
+    }
+    p.rect(Rect::new(panel.right() - 2.0, 0.0, 2.0, h), vd::ACCENT, 0.0);
     header(p, m, panel);
 
     let rows = m.rows();
@@ -177,6 +181,7 @@ fn header(p: &mut Painter, m: &Menu, panel: Rect) {
             "Tes personnages".to_string(),
             format!("{} sur {} · choisis qui entre dans le monde", m.characters().len(), m.most()),
         ),
+        Screen::Start => ("Où commencer ?".into(), "Ensuite, tu reviendras là où tu t'es arrêté".into()),
         Screen::Sex => ("Femme ou homme ?".into(), "Étape 1 sur 4".into()),
         Screen::Person if m.draft.id.is_some() => (m.draft.name.clone(), "Change de personnage de base".into()),
         Screen::Person => ("Personnage de base".into(), "Étape 2 sur 4 · choisis qui tu veux être".into()),
@@ -246,6 +251,9 @@ fn line(p: &mut Painter, m: &mut Menu, i: usize, row: Row, r: Rect) {
     let x = r.x + 20.0;
     if let Row::Character(c) = row {
         return character(p, m, i, c, r, chosen);
+    }
+    if let Row::Place(at) = row {
+        return crate::start_paint::place(p, m, at, r, chosen);
     }
     if row == Row::Name {
         p.text("Nom", x, r.y + 27.0, ty::HINT, vd::TEXT_DIM, false);
@@ -629,7 +637,7 @@ fn footer(p: &mut Painter, m: &Menu, panel: Rect, h: f32) {
     p.rect(Rect::new(panel.x, h - FOOTER_H, panel.w - 2.0, 1.0), vd::SURFACE_3, 0.0);
     let keys: &[(&str, &str)] = match m.screen {
         Screen::List => &[("Flèches", "Choisir"), ("Entrée", "Valider"), ("F10", "Réglages")],
-        Screen::Sex => &[("Flèches", "Choisir"), ("Entrée", "Valider"), ("Échap", "Retour")],
+        Screen::Start | Screen::Sex => &[("Flèches", "Choisir"), ("Entrée", "Valider"), ("Échap", "Retour")],
         Screen::Person => &[("Flèches", "Changer"), ("Entrée", "Valider"), ("Échap", "Retour")],
         Screen::Edit if m.rows().contains(&Row::Slots) => {
             &[("Entrée", "Mettre"), ("Tab", "Onglet"), ("Molette", "Zoom"), ("Échap", "Retour")]
@@ -655,6 +663,53 @@ mod tests {
     use seventh_proto::roster::{Entry, Roster};
     use seventh_proto::{Look, wardrobe};
     use std::sync::Arc;
+
+    /// The server's places, and one character that never played.
+    fn places(fresh: i64) -> Arc<seventh_proto::starts::Starts> {
+        use seventh_proto::starts::{Start, Starts};
+        let place = |(name, about, x, y): (&str, &str, f32, f32)| Start { name: name.into(), about: about.into(), pos: [x, y, 3.0, 0.0] };
+        let all = [
+            ("La plage", "Le sable, la mer et les hôtels", 1628.7, 126.9),
+            ("Le centre-ville", "Au cœur de la ville, près de tout", -1147.3, -916.1),
+            ("Les îles du sud", "Les pieds dans l'eau, loin de la ville", -2283.9, -5936.5),
+            ("Le chantier naval", "Tout au sud-ouest, entre les bateaux", -6390.3, -6393.3),
+            ("Le parc de caravanes", "Au bord des marais, à l'ouest de la ville", -4044.0, -3124.0),
+            ("Le campement", "Dans la nature, au nord-ouest", -6332.0, 4556.0),
+            ("La marina du nord", "Au bout de la carte, au calme", -1166.0, 7614.0),
+        ];
+        Arc::new(Starts { fresh: vec![fresh], places: all.map(place).to_vec() })
+    }
+
+    #[test]
+    fn the_map_fits_and_each_place_can_be_clicked_where_it_is() {
+        let mut text = TextSystem::new();
+        let characters = vec![Entry { id: 3, name: "Nora".into(), look: Look::plain(wardrobe::LUCIA), money: 0, xp: 0, manner: Default::default() }];
+        let relief = crate::relief::tests::whole().drawing;
+        let known = Known { roster: Some(Arc::new(Roster { max: 5, last: 3, characters })), starts: places(3), relief, ..Known::default() };
+        for size in [(1280, 720), (1920, 1080), (3440, 1440), (3840, 2160), (1024, 768)] {
+            let mut m = Menu::new(1);
+            m.feed(Feed::Choosing(known.clone()));
+            for (now, keys) in [(8, vec![]), (16, vec![vk::ENTER]), (24, vec![])] {
+                m.input(Input { keys: &keys, ..Input::default() }, now);
+            }
+            assert_eq!(m.screen, Screen::Start);
+            let mut packet = FramePacket::with_capacity();
+            packet.reset(OutputSpec::new(size.0, size.1, 1), 1);
+            let mut p = Painter::new(&mut packet, &mut text);
+            p.begin_slot(SLOT_MIDDLE);
+            p.set_screen_origin();
+            paint(&mut p, &mut m);
+            packet.finish();
+            assert!(packet.quads().len() < MAX_QUADS, "{size:?}: {}", packet.quads().len());
+            for i in 0..7 {
+                let r = m.zones.iter().rev().find(|z| z.1 == Hit::Pin(i)).unwrap().0;
+                assert!(r.x > PANEL_W && r.right() < m.size.0 && r.y > 0.0 && r.bottom() < m.size.1, "{size:?} {i}");
+                let at = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+                let top = m.zones.iter().rev().find(|z| z.0.contains(at.0, at.1)).unwrap().1;
+                assert_eq!(top, Hit::Pin(i), "{size:?}: not under another");
+            }
+        }
+    }
 
     /// Every screen, painted: within what a packet holds, the chosen line in view, and what is
     /// painted can be clicked.
@@ -759,6 +814,7 @@ mod tests {
         let mut text = TextSystem::new();
         let character = |id, name: &str, model| Entry { id, name: name.into(), look: Look::plain(model), money: 0, xp: 0, manner: Default::default() };
         let characters = vec![character(1, "Ana", wardrobe::LUCIA), character(2, "Marco Diaz", wardrobe::JASON), character(3, "Nora", wardrobe::LUCIA)];
+        let (starts, relief) = (places(3), crate::relief::tests::whole().drawing);
         let mut now = 0;
         for (w, h) in [(1920, 1080), (1280, 720)] {
             let scene = Image { width: w, height: h, rgba: [120, 150, 170, 255].repeat((w * h) as usize) };
@@ -778,9 +834,10 @@ mod tests {
                     let on = m.draft.look;
                     let seen = Seen { ready, model: on.model, look: 3, on, refused, ..Seen::default() };
                     let roster = Some(Arc::new(Roster { max: 5, last: 2, characters: characters.clone() }));
-                    let wish = m.feed(Feed::Choosing(Known { roster: roster.clone(), seen: seen.clone(), ..Known::default() }));
+                    let (starts, relief) = (starts.clone(), relief.clone());
+                    let wish = m.feed(Feed::Choosing(Known { roster: roster.clone(), starts: starts.clone(), relief: relief.clone(), seen: seen.clone(), ..Known::default() }));
                     let colours = wish.colours_of.map(|i| (i, (0..14).collect()));
-                    m.feed(Feed::Choosing(Known { roster, seen, colours, ..Known::default() }));
+                    m.feed(Feed::Choosing(Known { roster, starts, relief, seen, colours, ..Known::default() }));
                     let mut packet = FramePacket::with_capacity();
                     packet.reset(OutputSpec::new(w, h, 1), 1);
                     let mut p = Painter::new(&mut packet, &mut text);
@@ -803,6 +860,8 @@ mod tests {
             let next = Hit::Page(true);
             shot(&mut m, "0-wait", &[0], &[], 0);
             shot(&mut m, "1-list", &[], &[], 0);
+            shot(&mut m, "1-start", &[vk::DOWN, vk::ENTER, vk::DOWN], &[], 0);
+            shot(&mut m, "1-start-back", &[vk::ESCAPE, vk::UP], &[], 0);
             shot(&mut m, "2-sex", &[vk::DOWN, vk::DOWN, vk::ENTER, vk::DOWN], &[], 0);
             shot(&mut m, "2-person", &[vk::ENTER, vk::RIGHT, vk::RIGHT, vk::RIGHT], &[], 0);
             shot(&mut m, "3-hair-colour-off", &[vk::UP, vk::ENTER], &[Hit::Chip(1)], 0);

@@ -10,7 +10,8 @@ use super::body::{self, Body, Sizes};
 use super::closed::{Closed, closed};
 use super::geo::{self, P, p};
 use super::stairs;
-use crate::plan::{Opening, Plan, Room, SHORTEST, Wall};
+use crate::hollow::Layer;
+use crate::plan::{Coat, Opening, Plan, Room, SHORTEST, Wall};
 
 pub type Why = &'static str;
 
@@ -140,13 +141,13 @@ pub fn insert(plan: &mut Plan, wall: Wall, openings: &[Opening]) -> Result<(), W
                 let looked = rooms.get_or_insert_with(|| closed(&plan.walls));
                 let looks = |l: bool| looked.iter().any(|c: &Closed| c.sides.contains(&(i, l)));
                 let (free_left, free_right) = (!looks(true), !looks(false));
-                let (l, r) = if turned { (wall.right, wall.left) } else { (wall.left, wall.right) };
+                let (l, r) = (wall.coat(!turned), wall.coat(turned));
                 let w = &mut plan.walls[i];
                 if free_left {
-                    w.left = l;
+                    w.wear(true, l);
                 }
                 if free_right {
-                    w.right = r;
+                    w.wear(false, r);
                 }
                 (i, turned)
             }
@@ -218,8 +219,8 @@ pub fn cut(plan: &Plan, wall: usize, s: f64) -> Result<Plan, Why> {
 }
 
 /// The finishes of a wall gone along from `a` (`on`) or from `b`: its left, then its right.
-fn faces(w: &Wall, on: bool) -> (u8, u8) {
-    if on { (w.left, w.right) } else { (w.right, w.left) }
+fn faces(w: &Wall, on: bool) -> (Coat, Coat) {
+    (w.coat(on), w.coat(!on))
 }
 
 /// The two walls that only meet at `corner`, in one line, are one again, as the longer was.
@@ -237,7 +238,9 @@ pub fn join(plan: &Plan, corner: [i32; 2]) -> Result<Plan, Why> {
     // Gone along to the corner, then from it.
     let (left, right) = faces(&like, like.b == corner);
     let w = &mut new.walls[short];
-    (w.left, w.right) = if w.a == corner { (left, right) } else { (right, left) };
+    let on = w.a == corner;
+    w.wear(on, left);
+    w.wear(!on, right);
     w.thick = like.thick;
     let spared: Vec<[i32; 2]> = idle(plan).into_iter().filter(|q| *q != corner).collect();
     merge(&mut new, &spared);
@@ -267,7 +270,9 @@ pub fn merge(plan: &mut Plan, spared: &[[i32; 2]]) {
                     continue;
                 }
                 let (left, right) = faces(&v, v_on);
-                let one = Wall { a: from, b: to, thick: v.thick, left, right };
+                let mut one = Wall { a: from, b: to, thick: v.thick, ..Wall::default() };
+                one.wear(true, left);
+                one.wear(false, right);
                 let (first, whole) = (v.length() as f64, one.length() as f64);
                 let mut fits = true;
                 for o in &mut plan.openings {
@@ -341,7 +346,7 @@ pub fn settle(before: &Plan, new: &mut Plan) -> Vec<Closed> {
         let at = c.middle();
         let was = old.iter().find(|c| c.has(p(at)));
         let like = was.and_then(|c| before.rooms.iter().find(|r| c.has(p(r.at))));
-        like.map_or(Room { at, floor: BARE_FLOOR, ceiling: 0, is: Default::default() }, |r| Room { at, ..*r })
+        like.map_or(Room { at, floor: BARE_FLOOR, ceiling: 0, ..Default::default() }, |r| Room { at, ..*r })
     });
     new.rooms = rooms.collect();
     now
@@ -488,8 +493,11 @@ pub fn pull(plan: &Plan, sizes: &Sizes, run: &[usize], by: f64) -> Result<Plan, 
         // Its finishes follow round the corner: what was left of the pulled wall is left of it.
         let goes = geo::dot(geo::sub(p(like.b), p(like.a)), u) > 0.0;
         let starts = a == if goes { like.a } else { like.b };
-        let (left, right) = if goes == starts { (like.left, like.right) } else { (like.right, like.left) };
-        insert(&mut new, Wall { a, b, left, right, ..like }, &[]).map_err(Not)?;
+        let (left, right) = faces(&like, goes == starts);
+        let mut joint = Wall { a, b, ..like };
+        joint.wear(true, left);
+        joint.wear(false, right);
+        insert(&mut new, joint, &[]).map_err(Not)?;
     }
     carry(plan, sizes, run, by, &mut new);
     merge(&mut new, &spared);
@@ -552,8 +560,8 @@ fn carry(plan: &Plan, sizes: &Sizes, run: &[usize], by: f64, new: &mut Plan) {
     for (o, s) in plan.stashes.iter().zip(&mut new.stashes) {
         step(&mut s.at, shift(p(o.at), 40.0, true));
     }
-    for void in [true, false] {
-        for (o, h) in plan.hollows(void).iter().zip(new.hollows_mut(void)) {
+    for layer in Layer::ALL {
+        for (o, h) in plan.hollows(layer).iter().zip(new.hollows_mut(layer)) {
             for (was, q) in o.points.iter().zip(&mut h.points) {
                 step(q, shift(p(*was), 0.0, true));
             }
@@ -606,8 +614,8 @@ pub fn move_room(plan: &Plan, room: usize, by: [i32; 2]) -> Result<Plan, Why> {
     new.stashes.iter_mut().for_each(|s| move_it(&mut s.at));
     new.rooms.iter_mut().for_each(|r| move_it(&mut r.at));
     move_it(&mut new.entry);
-    for void in [true, false] {
-        for (o, h) in plan.hollows(void).iter().zip(new.hollows_mut(void)) {
+    for layer in Layer::ALL {
+        for (o, h) in plan.hollows(layer).iter().zip(new.hollows_mut(layer)) {
             if within(geo::whole(o.inside())) {
                 h.points.iter_mut().for_each(|q| *q = shift(*q));
             }

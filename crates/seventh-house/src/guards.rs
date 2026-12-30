@@ -138,7 +138,7 @@ mod tests {
 
     fn yard(x: f32, y: f32) -> Site {
         let zone = vec![[0.0, 0.0, 5.0], [x, 0.0, 5.0], [x, y, 6.0], [0.0, y, 6.0]];
-        Site { zone, garage: Some([8.0, 6.0, 5.0, 0.0]), exit: Some([12.0, 9.0, 5.0, 0.0]), spots: vec![] }
+        Site { zone, garage: Some([8.0, 6.0, 5.0, 0.0]), exit: Some([12.0, 9.0, 5.0, 0.0]), spots: vec![], doors: vec![] }
     }
 
     #[test]
@@ -177,7 +177,7 @@ mod tests {
     #[test]
     fn grounds_that_are_a_line_or_a_point_break_nothing() {
         for zone in [vec![[1.0, 1.0, 0.0]; 4], vec![[0.0, 0.0, 0.0], [9.0, 0.0, 0.0], [4.0, 0.0, 0.0]]] {
-            let site = Site { zone, garage: None, exit: None, spots: vec![] };
+            let site = Site { zone, garage: None, exit: None, spots: vec![], doors: vec![] };
             assert!((1..=7).all(|t| posts(DOOR, Some(&site), t).iter().all(|p| p.at.iter().all(|v| v.is_finite()))));
         }
     }

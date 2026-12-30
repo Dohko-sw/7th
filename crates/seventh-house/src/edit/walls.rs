@@ -27,7 +27,7 @@ impl Mark {
 }
 
 pub fn wall(a: P, b: P) -> Wall {
-    Wall { a: geo::whole(a), b: geo::whole(b), thick: THICK, left: 0, right: 0 }
+    Wall { a: geo::whole(a), b: geo::whole(b), thick: THICK, left: 0, right: 0, ..Default::default() }
 }
 
 /// Degrees between two walls out of `at`, 0 to 180.

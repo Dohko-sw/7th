@@ -209,8 +209,8 @@ pub struct Session {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Info {
     pub name: String,
-    pub players: u8,
-    pub max: u8,
+    pub players: u16,
+    pub max: u16,
     pub version: u16,
     pub ping_ms: u64,
 }
