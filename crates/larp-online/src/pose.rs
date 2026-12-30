@@ -57,6 +57,8 @@ struct Seen {
 struct Shown {
     play: Play,
     slot: Option<usize>,
+    /// The copy the next is of.
+    ped: Option<Entity>,
     seen: Option<Seen>,
     /// How far the bones give way to the copy's own way in or out of a vehicle, 0 to 1; when last.
     yields: f32,
@@ -85,7 +87,8 @@ struct Counts {
     behind: u32,
 }
 
-const WHY: [&str; 4] = ["no copy", "no skeleton", "one that cannot be read", "no room"];
+const WHY: [&str; 6] =
+    ["no copy", "no skeleton", "one whose bones are not built", "one that cannot be read", "one kind too many", "no room"];
 
 pub struct Poses {
     board: &'static Board,
@@ -108,13 +111,17 @@ impl Default for Poses {
     }
 }
 
-/// Looks whose skeleton it is, when it is another or was not looked at for a while.
+/// Looks whose skeleton it is, when it is another or was not looked at for a while. One seen before
+/// whose bones the game has not built now (nobody looks at it) is still the same.
 fn look_at(seen: &mut Option<Seen>, drawn: &mut Drawn, now: u64, skeleton: usize) -> Option<Seen> {
     if seen.is_none_or(|s| s.skeleton != skeleton || now.saturating_sub(s.at) >= RIG_EVERY_MS) {
-        *seen = None;
         if drawn.read(skeleton) {
             let rig = drawn.rig();
             *seen = known(rig).map(|known| Seen { skeleton, rig, known, at: now });
+        } else if let Some(s) = seen.as_mut().filter(|s| s.skeleton == skeleton && drawn.got == 0) {
+            s.at = now;
+        } else {
+            *seen = None;
         }
     }
     *seen
@@ -213,6 +220,7 @@ impl Poses {
                 let s = self.shown.entry(info.net).or_insert_with(|| Shown {
                     play: Play::new(PEOPLE_DELAY_MS as f64),
                     slot: None,
+                    ped: None,
                     seen: None,
                     yields: 0.0,
                     at: now,
@@ -257,6 +265,9 @@ impl Poses {
                 let was = s.slot.take();
                 let ped = peds.get(*id);
                 let copy = ped.and_then(|p| p.ped);
+                if s.ped != copy {
+                    (s.ped, s.seen) = (copy, None);
+                }
                 let Some(skeleton) = copy.and_then(|e| g.skeleton(e)) else {
                     self.counts.not[copy.is_some() as usize] += 1;
                     s.seen = None;
@@ -267,7 +278,7 @@ impl Poses {
                 let step = if ped.is_some_and(|p| p.takes_bones(now)) { -step } else { step };
                 s.yields = (s.yields + step).clamp(0.0, 1.0);
                 let Some(seen) = look_at(&mut s.seen, &mut self.drawn, now, skeleton) else {
-                    self.counts.not[2] += 1;
+                    self.counts.not[if self.drawn.got == 0 { 2 } else if self.drawn.got < 0 { 3 } else { 4 }] += 1;
                     continue;
                 };
                 if s.play.rig.shared == 0 {
@@ -287,7 +298,7 @@ impl Poses {
                 }
                 let free = |i: &usize| !used[*i] && !self.board.taken(*i, skeleton);
                 let Some(slot) = was.filter(|&i| !used[i]).or_else(|| (0..SLOTS).find(free)) else {
-                    self.counts.not[3] += 1;
+                    self.counts.not[5] += 1;
                     continue;
                 };
                 (used[slot], s.slot) = (true, Some(slot));

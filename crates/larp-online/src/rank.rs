@@ -208,6 +208,7 @@ pub struct Meter {
     level: u16,
     level_at: Option<u64>,
     /// The game's health and money are up until then.
+    hud_from: u64,
     hud_until: u64,
     hud_held: bool,
 }
@@ -224,6 +225,7 @@ impl Meter {
             seen_at: 0,
             level: 0,
             level_at: None,
+            hud_from: 0,
             hud_until: 0,
             hud_held: false,
         }
@@ -232,9 +234,23 @@ impl Meter {
     /// The key that shows the game's health and money: once for them, again to hide them.
     pub fn hud_key(&mut self, held: bool, now: u64) {
         if held && !self.hud_held {
-            self.hud_until = if now < self.hud_until { 0 } else { now + HUD_MS };
+            if now < self.hud_until {
+                self.hud_until = now;
+            } else {
+                (self.hud_from, self.hud_until) = (now, now + HUD_MS);
+            }
         }
         self.hud_held = held;
+    }
+
+    /// How much of what comes with that key is to be seen, 0 to 1.
+    pub fn hud(&self, now: u64) -> f32 {
+        if self.hud_until == 0 {
+            return 0.0;
+        }
+        let comes = now.saturating_sub(self.hud_from) as f32 / COMES_MS;
+        let goes = 1.0 - now.saturating_sub(self.hud_until) as f32 / GOES_MS;
+        comes.min(goes).clamp(0.0, 1.0)
     }
 
     fn shown(&self, now: u64) -> f64 {
@@ -247,9 +263,9 @@ impl Meter {
         let (id, xp) = who?;
         if self.who != Some(id) || xp < self.to {
             // Where someone is on the way in is no gain.
-            let hud = (self.hud_until, self.hud_held);
+            let hud = (self.hud_from, self.hud_until, self.hud_held);
             *self = Meter { who: Some(id), from: xp as f64, to: xp, level: level_of(xp), seen_at: now, ..Meter::new() };
-            (self.hud_until, self.hud_held) = hud;
+            (self.hud_from, self.hud_until, self.hud_held) = hud;
         }
         if xp > self.to {
             (self.from, self.to, self.since) = (self.shown(now), xp, now);
@@ -391,6 +407,19 @@ mod tests {
         assert!(m.step(1_000 + HUD_MS - 1, who).is_some());
         m.step(1_000 + HUD_MS, who);
         assert_eq!(m.step(1_000 + HUD_MS + 600, who), None, "gone with it");
+        // The names over heads come and go the same way, but not with experience.
+        let mut names = Meter::new();
+        names.hud_key(true, 1_000);
+        assert_eq!([1_000, 5_000, 1_000 + HUD_MS, 1_600 + HUD_MS].map(|t| names.hud(t)), [0.0, 1.0, 1.0, 0.0]);
+        names.hud_key(false, 20_000);
+        names.hud_key(true, 20_010);
+        names.hud_key(false, 20_020);
+        names.hud_key(true, 25_000);
+        assert_eq!([25_000, 25_600].map(|t| names.hud(t)), [1.0, 0.0], "a second press");
+        let mut gains = Meter::new();
+        gains.step(0, who);
+        gains.step(100, Some((4, 900)));
+        assert!(gains.step(1_500, Some((4, 900))).is_some() && gains.hud(1_500) == 0.0);
         m.hud_key(false, 20_000);
         m.hud_key(true, 20_010);
         m.hud_key(false, 20_020);

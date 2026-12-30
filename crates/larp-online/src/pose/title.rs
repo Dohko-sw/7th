@@ -427,6 +427,8 @@ pub unsafe extern "system" fn build_detour(skeleton: usize, frame: usize, map: u
 pub struct Drawn {
     bones: Vec<[[f32; 4]; 3]>,
     parents: Vec<i16>,
+    /// How many the last read gave; 0: none are built, or there are too many; below: it faulted.
+    pub got: i32,
 }
 
 impl Drawn {
@@ -436,6 +438,7 @@ impl Drawn {
         self.parents.resize(MAX_SHARED, -1);
         // SAFETY: guarded; both have room for as many as asked.
         let n = unsafe { larp_online_pose_read(skeleton, self.bones.as_mut_ptr().cast(), self.parents.as_mut_ptr(), MAX_SHARED as u32) };
+        self.got = n;
         self.bones.truncate(n.max(0) as usize);
         self.parents.truncate(n.max(0) as usize);
         n >= seventh_proto::pose::ROOTS as i32

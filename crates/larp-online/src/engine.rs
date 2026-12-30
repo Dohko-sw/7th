@@ -156,6 +156,7 @@ pub struct Title {
     icons_hidden: u32,
     missions_off: u32,
     atlas: Atlas,
+    players: crate::whereabouts::Dots,
     machines: crate::machines::Machines,
 }
 
@@ -204,6 +205,7 @@ impl Title {
             icons_hidden: 0,
             missions_off: 0,
             machines: crate::machines::Machines::at(base),
+            players: Default::default(),
             atlas: Atlas::new(Tables {
                 base,
                 places: places.then_some((base + PLACES_SIZE, base + PLACES_GROUPS)),
@@ -285,6 +287,11 @@ impl Title {
         }
     }
 
+    /// The other players on the map ([`crate::whereabouts`]).
+    pub fn show_players(&mut self, now: u64, seen: &[crate::whereabouts::Seen], command: Command) {
+        self.players.step(now, seen, command);
+    }
+
     /// The game's own places with a service ([`crate::shops`]).
     pub fn spots(&self) -> &[crate::atlas::Spot] {
         self.atlas.spots()
@@ -301,6 +308,7 @@ impl Title {
         self.fog_at = None;
         self.fog_done = None;
         self.atlas.world_gone();
+        self.players.world_gone();
     }
 
     fn lift_fog(&mut self, now: u64, command: Command) {

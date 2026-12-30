@@ -26,7 +26,9 @@ pub const GRAB: &str = "act.grab";
 
 pub const MOST_ARENAS: usize = 60;
 /// Players of one team.
-pub const SIZES: std::ops::RangeInclusive<u8> = 3..=6;
+pub const SIZES: std::ops::RangeInclusive<u8> = 1..=6;
+/// The size of both, for who names none.
+pub const USUAL: u8 = 3;
 pub const LOOTS: std::ops::RangeInclusive<usize> = 1..=8;
 pub const OUTS: std::ops::RangeInclusive<usize> = 1..=6;
 /// The money of a map, all its places together, and how long a game of it lasts, in seconds.
@@ -292,8 +294,11 @@ pub struct RoomSays {
     pub host: String,
     /// `None`: one by chance.
     pub map: Option<String>,
-    /// Of each team.
+    /// Half of the places, rounded up: all that a page from before `sides` reads.
     pub size: u8,
+    /// The places of the attackers and of the defenders. As many: which team is which is drawn.
+    #[serde(default)]
+    pub sides: [u8; 2],
     /// To anyone; else only to the group of the host.
     pub open: bool,
     pub players: Vec<Seat>,
@@ -327,7 +332,11 @@ pub struct Seat {
 /// `act.make`: a room, with the player in it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Make {
+    /// Of each team; with `against`, of the attackers'.
     pub size: u8,
+    /// Of the defenders'. None, or as many: which team is which is drawn.
+    #[serde(default)]
+    pub against: Option<u8>,
     #[serde(default)]
     pub map: Option<i64>,
     /// Anyone may join; else only those of the group.
@@ -347,7 +356,7 @@ pub struct Ready {
     pub on: bool,
 }
 
-/// Without waiting for the room to be full: as many on each side, [`SIZES`] at least. `trial`: an
+/// Without waiting for the room to be full: one on each side at least. `trial`: an
 /// administrator's, with those who are there, for nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Start {

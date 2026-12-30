@@ -48,7 +48,7 @@ fn view(net: u16, name: &str) -> RemoteView {
         model: None,
         seat: None,
         way: None,
-        condition: None,
+        condition: None, paint: None,
         dead: false,
         timeline: Default::default(),
         last_rx: 0,

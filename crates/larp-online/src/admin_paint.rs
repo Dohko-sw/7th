@@ -33,7 +33,10 @@ fn mark_of(row: Row) -> Option<Mark> {
         Row::Homes(Wish::Admins) => Mark::Star,
         Row::Homes(Wish::Arenas) => Mark::Flag,
         Row::Homes(Wish::Cars) => Mark::Car,
-        Row::Open(_) | Row::Unban(_) | Row::Nothing(_) => return None,
+        Row::Open(Page::Money) => Mark::Star,
+        Row::Open(Page::Items) => Mark::Tool,
+        Row::Open(Page::Cars) => Mark::Car,
+        Row::Open(_) | Row::Unban(_) | Row::Bank | Row::Gift(_) | Row::Item(_) | Row::Vehicle(_) | Row::Power(Order::Give(_) | Order::Spawn(_)) | Row::Nothing(_) => return None,
     })
 }
 
@@ -65,6 +68,7 @@ pub(crate) fn paint(p: &mut Painter, a: &mut Panel, now: u64) {
         xp,
         under: Some(("Administrateur".into(), String::new())),
         title: (a.page != Page::Root).then(|| a.title()),
+        search: a.searched().map(String::from),
         lines: rows.iter().map(|r| line(*r)).collect(),
         focus: a.focus,
         scroll: a.scroll,
@@ -126,6 +130,17 @@ mod tests {
         shot("ban", Page::Ban(4, Term::Day), 1, &nothing);
         shot("me", Page::Me, 1, &|a| (a.known.shown.god, a.known.shown.ghost) = (true, true));
         shot("car", Page::Car, 2, &nothing);
+        shot("money", Page::Money, 2, &nothing);
+        let typed = |page: Page, text: &'static str| {
+            move |a: &mut Panel| {
+                a.look_for(page, text);
+                a.focus = 1.min(a.rows().len() - 1);
+            }
+        };
+        shot("items", Page::Me, 0, &typed(Page::Items, ""));
+        shot("items-typed", Page::Me, 0, &typed(Page::Items, "pist"));
+        shot("cars", Page::Car, 0, &typed(Page::Cars, "sport"));
+        shot("nothing", Page::Car, 0, &typed(Page::Cars, "zzz"));
         shot("server", Page::Server, 0, &|a| a.typing = Some("Rendez-vous à la plage dans dix minutes".into()));
         shot("bans", Page::Bans, 0, &nothing);
         shot("homes", Page::Homes, 1, &nothing);

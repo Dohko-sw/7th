@@ -6,7 +6,7 @@ export type Contact = { id: number; name: string; number: string; favorite: bool
 export type Talk = { number: string; name: string | null; text: string; at: number; mine: boolean; unread: number }
 export type Text = { id: number; text: string; at: number; mine: boolean }
 /** What changed the account: between two characters, a purchase, cash at a machine, or put aside. */
-export type MoveKind = 'pocket' | 'fund' | 'group' | 'transfer' | 'card' | 'deposit' | 'withdraw' | 'heist'
+export type MoveKind = 'pocket' | 'fund' | 'group' | 'transfer' | 'card' | 'deposit' | 'withdraw' | 'heist' | 'gift'
 export type Move = { id: number; kind: MoveKind; number: string; name: string | null; amount: number; note: string; at: number }
 /** Money put aside, by the server (online/server/src/savings.rs). */
 export type Pocket = { id: number; name: string; icon: string; goal: number; money: number }
@@ -41,7 +41,7 @@ export type CrewBank = { money: number; moves: CrewMove[] }
 export type FoundGroup = { id: number; name: string; chief: string; members: number }
 /** The rooms of the activities (crates/seventh-house/src/heist.rs). Times are what is left, in milliseconds. */
 export type Seat = { name: string; level: number; host: boolean; me: boolean; mate: boolean; ready: boolean }
-export type Room = { id: number; host: string; map: string | null; size: number; open: boolean; players: Seat[]; state: 'waits' | 'soon' | 'plays'; left: number }
+export type Room = { id: number; host: string; map: string | null; size: number; sides?: [number, number]; open: boolean; players: Seat[]; state: 'waits' | 'soon' | 'plays'; left: number }
 export type HeistMap = { id: number; name: string; money: number; lasts: number }
 export type Lobby = { score: { played: number; won: number; earned: number }; maps: HeistMap[]; rooms: Room[]; mine: Room | null; admin: boolean }
 export type AppId = 'contacts' | 'messages' | 'bank' | 'group' | 'activities' | 'cars'

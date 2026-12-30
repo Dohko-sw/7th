@@ -28,7 +28,7 @@ import Mine from './Mine.vue'
     <div class="white about">
       <div>
         <Face :icon="Swords" />
-        <span class="grow"><b>Braquage</b><small>De 3 contre 3 à 6 contre 6</small></span>
+        <span class="grow"><b>Braquage</b><small>De 1 contre 1 à 6 contre 6</small></span>
       </div>
       <p>Les attaquants volent l'argent de la base, les défenseurs les en empêchent.</p>
     </div>

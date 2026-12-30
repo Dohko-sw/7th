@@ -174,6 +174,10 @@ pub mod id {
     pub const SET_CLOCK_TIME: Id = id(0x04D2_1127_C5AD_3A60, "SET_CLOCK_TIME", 4);
     /// `(b paused, 0)`
     pub const PAUSE_CLOCK: Id = id(0x6D40_C881_B2E5_A6F3, "PAUSE_CLOCK", 2);
+    /// `(a: h from, a: h to, a: f part)`: by the game's own names of them, not those one sets.
+    pub const GET_CURR_WEATHER_STATE: Id = id(0xCBD0_EB0D_F539_864D, "GET_CURR_WEATHER_STATE", 3);
+    /// `(h from, h to, f part, b held)`
+    pub const SET_CURR_WEATHER_STATE: Id = id(0x5E21_92A2_05C1_C357, "SET_CURR_WEATHER_STATE", 4);
     pub const SET_WEATHER_TYPE: Id = id(0x01F6_A4A5_A6E8_B0E5, "SET_WEATHER_TYPE", 7);
     /// (still)
     pub const SET_WEATHER_TYPE_FROZEN: Id = id(0x247E_EB50_28B5_3208, "_SET_WEATHER_TYPE_FROZEN", 1);
@@ -210,6 +214,8 @@ pub mod id {
     pub const SET_BLIP_SPRITE: Id = id(0xF812_ADA3_8B08_B2CD, "SET_BLIP_SPRITE", 3);
     /// `(a: the address of the blip, cleared by the call)`
     pub const REMOVE_BLIP: Id = id(0xB855_5AB5_0D3C_3625, "REMOVE_BLIP", 1);
+    /// `(blip, v)` -> b
+    pub const SET_BLIP_COORDS: Id = id(0x1DC2_B631_B009_8B0A, "SET_BLIP_COORDS", 3);
     pub const DOES_BLIP_EXIST: Id = id(0xBF7F_4C4E_327D_05E8, "DOES_BLIP_EXIST", 1);
     /// `(blip, a: a text object)`: what the map calls it ([`crate::atlas`]). Unnamed in the lists,
     /// as the three below: the names are ours.
@@ -558,7 +564,7 @@ const STILL: [u32; 15] = [
 ];
 
 /// Every command, for the check at install.
-pub const ALL: [Id; 248] = [
+pub const ALL: [Id; 251] = [
     id::SET_NEW_WAYPOINT_AT_COORD,
     id::REQUEST_SET_DOOR_FLAGS,
     id::CLOSE_DOOR,
@@ -748,6 +754,9 @@ pub const ALL: [Id; 248] = [
     id::SET_BLIP_SPRITE,
     id::REMOVE_BLIP,
     id::DOES_BLIP_EXIST,
+    id::SET_BLIP_COORDS,
+    id::GET_CURR_WEATHER_STATE,
+    id::SET_CURR_WEATHER_STATE,
     id::SET_BLIP_LABEL,
     id::SHOW_PLACE,
     id::SET_WORLD_SYSTEM,
@@ -933,6 +942,13 @@ pub trait Game {
     /// The variant a vehicle was made in (paint and parts), and a copy given the same.
     fn preset(&mut self, vehicle: Entity) -> Option<u32>;
     fn apply_preset(&mut self, vehicle: Entity, preset: u32) -> bool;
+    /// Its two paints where they are not the variant's (0: it is), and a copy painted the same.
+    fn paint(&mut self, _vehicle: Entity) -> Option<[u32; 2]> {
+        None
+    }
+    fn apply_paint(&mut self, _vehicle: Entity, _paint: [u32; 2]) -> bool {
+        false
+    }
     /// Someone shown here died where they are.
     fn kill(&mut self, ped: Entity);
     fn delete_vehicle(&mut self, vehicle: Entity);
@@ -1215,6 +1231,8 @@ pub trait Game {
     fn launch_map(&mut self) -> bool;
     /// The map's fog lifted and the story's icons hidden, a part each frame.
     fn map_upkeep(&mut self, now: u64);
+    /// These players on the map and no others, once a frame.
+    fn show_players(&mut self, _now: u64, _seen: &[crate::whereabouts::Seen]) {}
     /// A loading screen: what was known of the world is forgotten.
     fn world_gone(&mut self);
     /// `RENDER_SCRIPT_CAMS(false, false, 0, true, false, 0)`: the game camera back after a story
@@ -1259,6 +1277,18 @@ pub trait Game {
         None
     }
     fn set_clock(&mut self, _hour: i32, _minute: i32) {}
+    /// The same to the second of the day.
+    fn set_day_second(&mut self, _second: u32) {}
+    /// This weather and no other, at once.
+    fn set_weather(&mut self, _weather: u32) {}
+    /// Part of the way from one weather to another; `false`: the game does not do it.
+    fn mix_weather(&mut self, _from: u32, _to: u32, _part: f32) -> bool {
+        false
+    }
+    /// The two weathers it is between, by the game's own names.
+    fn weather(&mut self) -> Option<(u32, u32)> {
+        None
+    }
     /// The clock stands still, or goes on.
     fn hold_clock(&mut self, _on: bool) {}
     /// As in a room of the game's without windows: no sun, no moon, no wind, and a clear sky that
@@ -1387,6 +1417,18 @@ impl GameNatives {
 
     pub fn has(&self, i: &Id) -> bool {
         self.n.has(i.hash)
+    }
+
+    /// The two weathers it is between and how far from the one to the other, by the names the game
+    /// has for them itself.
+    fn weather_state(&mut self) -> Option<(u32, u32, f32)> {
+        let mut cells = [0u64; 3];
+        let to = cells.as_mut_ptr() as u64;
+        self.call(&id::GET_CURR_WEATHER_STATE, &[to, to + 8, to + 16])?;
+        // SAFETY: the game wrote them during the call, through the addresses it was given.
+        let [a, b, part] = unsafe { std::ptr::read_volatile(&cells) }.map(|c| c as u32);
+        let part = f32::from_bits(part);
+        (a != 0 && b != 0 && (0.0..=1.0).contains(&part)).then_some((a, b, part))
     }
 
     /// One guarded call. `args` must have exactly `i.cells` cells.
@@ -1579,11 +1621,21 @@ impl Game for GameNatives {
     fn fill_streets(&mut self, share: f32) {
         let GameNatives { n, crowd, .. } = self;
         // SAFETY: as in `map_upkeep`.
-        crowd.populate(share, share, &mut |hash, args| if n.has(hash) { unsafe { n.call(hash, args) } } else { None });
+        crowd.populate(share, share, 0.0, &mut |hash, args| if n.has(hash) { unsafe { n.call(hash, args) } } else { None });
     }
 
     fn preset(&mut self, vehicle: Entity) -> Option<u32> {
         self.crowd.preset(vehicle)
+    }
+
+    fn paint(&mut self, vehicle: Entity) -> Option<[u32; 2]> {
+        self.crowd.paint(vehicle)
+    }
+
+    fn apply_paint(&mut self, vehicle: Entity, paint: [u32; 2]) -> bool {
+        let GameNatives { n, crowd, .. } = self;
+        // SAFETY: as in `map_upkeep`.
+        crowd.apply_paint(vehicle, paint, &mut |hash, args| if n.has(hash) { unsafe { n.call(hash, args) } } else { None })
     }
 
     fn apply_preset(&mut self, vehicle: Entity, preset: u32) -> bool {
@@ -2619,6 +2671,12 @@ impl Game for GameNatives {
         self.title.launch_map()
     }
 
+    fn show_players(&mut self, now: u64, seen: &[crate::whereabouts::Seen]) {
+        let GameNatives { n, title, .. } = self;
+        // SAFETY: as in `map_upkeep`.
+        title.show_players(now, seen, &mut |hash, args| if n.has(hash) { unsafe { n.call(hash, args) } } else { None });
+    }
+
     fn map_upkeep(&mut self, now: u64) {
         let GameNatives { n, title, .. } = self;
         // SAFETY: as in `call`: a game script thread, the cells of the commands' parameter lists.
@@ -2794,6 +2852,27 @@ impl Game for GameNatives {
         let _ = self.call(&id::SET_CLOCK_TIME, &[hour as u64, minute as u64, 0, 0]);
     }
 
+    fn set_day_second(&mut self, second: u32) {
+        let (h, m, s) = (second / 3_600 % 24, second / 60 % 60, second % 60);
+        let _ = self.call(&id::SET_CLOCK_TIME, &[h.into(), m.into(), s.into(), 0]);
+    }
+
+    fn set_weather(&mut self, weather: u32) {
+        let _ = self.call(&id::SET_WEATHER_TYPE, &[weather.into(), 1, 1, 1, 0, 0, 0]);
+        let _ = self.call(&id::SET_WEATHER_TYPE_FROZEN, &[1]);
+    }
+
+    fn mix_weather(&mut self, from: u32, to: u32, part: f32) -> bool {
+        if self.call(&id::SET_CURR_WEATHER_STATE, &[from.into(), to.into(), f32_cell(part), 1]).is_none() {
+            return false;
+        }
+        self.weather_state().is_some_and(|(a, b, now)| a != b && (now - part).abs() < 0.05)
+    }
+
+    fn weather(&mut self) -> Option<(u32, u32)> {
+        self.weather_state().map(|(a, b, _)| (a, b))
+    }
+
     fn hold_clock(&mut self, on: bool) {
         let _ = self.call(&id::PAUSE_CLOCK, &[u64::from(on), 0]);
     }
@@ -2802,9 +2881,7 @@ impl Game for GameNatives {
         crate::house::indoors(on);
         // After FasterMP's `set_weather` (GPL-3.0), seen working in the game.
         if on {
-            const CLEAR: u64 = 0x36A8_3D84;
-            let _ = self.call(&id::SET_WEATHER_TYPE, &[CLEAR, 1, 1, 1, 0, 0, 0]);
-            let _ = self.call(&id::SET_WEATHER_TYPE_FROZEN, &[1]);
+            self.set_weather(0x36A8_3D84);
         } else {
             let _ = self.call(&id::SET_WEATHER_TYPE_FROZEN, &[0]);
             let _ = self.call(&id::CLEAR_OVERRIDE_WEATHER, &[]);
@@ -2843,7 +2920,7 @@ mod tests {
         assert_eq!(id::GET_IS_LOADING_SCREEN_ACTIVE.hash, larp_weather::game::id::GET_IS_LOADING_SCREEN_ACTIVE);
         assert_eq!(id::IS_SCREEN_FADED_OUT.hash, larp_weather::game::id::IS_SCREEN_FADED_OUT);
         assert_eq!(id::GET_GAME_TIMER.hash, larp_weather::game::id::GET_GAME_TIMER);
-        assert_eq!(ALL.len(), 248);
+        assert_eq!(ALL.len(), 251);
         assert_eq!(PHONE_ACTION, crate::clothes::joaat("input_", "phone"));
         // As FasterMP has seen them work: jump, enter, attack, aim, strike, grapple.
         assert_eq!(STILL[4..10], [0xD9D0_E1C0, 0xCEFD_9220, 0x07CE_1E61, 0xF84F_A74F, 0xB2F3_77E8, 0x2277_FAE9]);

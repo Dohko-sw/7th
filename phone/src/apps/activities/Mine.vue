@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ChevronRight } from 'lucide-vue-next'
 import type { Room } from '../../store'
-import { mapOf, open, told, versus } from './activities'
+import { mapOf, open, places, told, versus } from './activities'
 
 defineProps<{ room: Room }>()
 </script>
@@ -12,7 +12,7 @@ defineProps<{ room: Room }>()
       ><small>Ton salon</small><b>{{ told(room) }}</b
       ><small>{{ versus(room) }}, {{ mapOf(room) }}</small></span
     >
-    <strong>{{ room.players.length }}/{{ room.size * 2 }}</strong>
+    <strong>{{ room.players.length }}/{{ places(room) }}</strong>
     <ChevronRight />
   </button>
 </template>

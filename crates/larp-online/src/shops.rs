@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard};
 
+use seventh_house::dealer;
 use seventh_proto::Look;
 use seventh_proto::phone::{Call, Says};
 use serde_json::{Value, json};
@@ -101,6 +102,8 @@ pub enum Give {
     /// Cash out of the account, or into it.
     Withdraw(i64),
     Deposit(i64),
+    /// The vehicle the player drives is in their name from then on: the server does it.
+    Register,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -196,6 +199,10 @@ const DRINKS: &[Line] =
     &[food("Eau", 2, 5), food("Bière", 6, 8), food("Verre de rhum", 9, 10), food("Cocktail", 14, 15), food("Assiette à partager", 22, 60)];
 const BOTTLES: &[Line] = &[food("Bière", 3, 8), food("Bouteille de rhum", 18, 15), food("Cacahuètes", 3, 8), food("Eau", 2, 5)];
 const REPAIRS: &[Line] = &[Line { name: "Réparer et nettoyer le véhicule", price: 250, give: Give::Repair }];
+const PAINT: &[Line] = &[
+    REPAIRS[0],
+    Line { name: "Mettre ce véhicule à mon nom", price: dealer::REGISTER_PRICE, give: Give::Register },
+];
 const fn cash(name: &'static str, give: Give) -> Line {
     Line { name, price: 0, give }
 }
@@ -257,7 +264,8 @@ fn sold(kind: Kind, man: bool) -> Vec<Page> {
         Kind::Liquor => vec![("Rayon", Lines(BOTTLES))],
         Kind::Food => vec![("Carte", Lines(MEALS))],
         Kind::Bar => vec![("Carte", Lines(DRINKS))],
-        Kind::Paint | Kind::Garage => vec![("Atelier", Lines(REPAIRS))],
+        Kind::Paint => vec![("Atelier", Lines(PAINT))],
+        Kind::Garage => vec![("Atelier", Lines(REPAIRS))],
         Kind::Barber if man => vec![("Coupes", Pieces(HAIR, 40)), ("Couleurs", Pieces(HAIR_COLOUR, 60)), ("Barbes", Pieces(BEARD, 25))],
         Kind::Barber => vec![("Coupes", Pieces(HAIR, 40)), ("Couleurs", Pieces(HAIR_COLOUR, 60))],
         Kind::Tattoo => vec![("Tatouages", Pieces(TATTOO, 150))],
@@ -295,6 +303,18 @@ fn title_scripts(kind: Kind) -> &'static [u32] {
         Kind::Bank | Kind::Machine => &[WORLD_SHOPS, BANK_SCRIPT],
         _ => &[WORLD_SHOPS],
     }
+}
+
+/// Whether there is enough of what it is paid with.
+fn can_pay(line: &Line, pay: Pay, d: &Desk) -> Result<(), String> {
+    let (has, wher) = match pay {
+        Pay::Cash => (d.money.ok_or("Ton argent n'est pas lisible : rien n'est vendu.")?, "en main"),
+        Pay::Card => (d.bank.ok_or("Ta banque ne répond pas : paie en espèces.")?, "sur ton compte"),
+    };
+    if has < line.price {
+        return Err(format!("Il te manque {} {wher}.", dollars(line.price - has)));
+    }
+    Ok(())
 }
 
 /// `look` with the piece on; a tattoo already there comes off.
@@ -556,6 +576,7 @@ enum Errand {
     Pay(Line),
     Withdraw(i64),
     Deposit(i64),
+    Register(Pay),
 }
 
 /// The calls to the bank, one at a time.
@@ -577,6 +598,10 @@ impl Teller {
             Errand::Balance => ("bank", json!({})),
             Errand::Withdraw(n) => ("bank.withdraw", json!({ "amount": n })),
             Errand::Deposit(n) => ("bank.deposit", json!({ "amount": n })),
+            Errand::Register(pay) => {
+                let r = dealer::Register { price: dealer::REGISTER_PRICE, card: pay == Pay::Card };
+                (dealer::REGISTER, json!(r))
+            }
             Errand::Pay(line) => {
                 let what: String = format!("{}, {}", kind.label(), line.name).chars().take(MOST_WORDS).collect();
                 ("bank.pay", json!({ "amount": line.price, "what": what }))
@@ -786,6 +811,11 @@ impl Shops {
         if let Some((line, pay)) = d.wish.take().filter(|_| offered && !d.busy) {
             let done = match line.give {
                 Give::Withdraw(_) | Give::Deposit(_) => self.change_cash(line.give, kind, d, now),
+                Give::Register => can_pay(&line, pay, d).map(|()| {
+                    tracing::info!("online: asked for this vehicle to be in the player's name");
+                    let call = self.teller.ask(Errand::Register(pay), kind, now);
+                    self.calls.push(call);
+                }),
                 _ => self.sell(g, now, ped, body, &f, (line, pay), d).map(|sale| self.sale = Some(sale)),
             };
             match done {
@@ -890,6 +920,21 @@ impl Shops {
             }
             (Errand::Withdraw(n), Ok(())) => d.say(format!("{} retirés", dollars(n)), true, now),
             (Errand::Deposit(n), Ok(())) => d.say(format!("{} déposés", dollars(n)), true, now),
+            (Errand::Register(_), Ok(())) => {
+                d.say("Ce véhicule est à ton nom : tu peux le ranger dans ton garage.", true, now);
+            }
+            (Errand::Register(_), Err(why)) => {
+                tracing::warn!("online: the vehicle is not registered: {why}");
+                let why = match why.strip_prefix(dealer::WHY) {
+                    Some(why) => {
+                        let mut c = why.chars();
+                        c.next().map(|f| f.to_uppercase().chain(c).collect::<String>() + ".").unwrap_or_default()
+                    }
+                    None if why == "no answer" => "Le serveur ne répond pas : regarde tes véhicules sur ton téléphone.".into(),
+                    None => "Le serveur a refusé : réessaie dans quelques secondes.".into(),
+                };
+                d.say(why, false, now);
+            }
             (errand, Err(why)) => {
                 tracing::warn!("online: the bank says no to {errand:?}: {why}");
                 match errand {
@@ -970,16 +1015,10 @@ impl Shops {
         (line, pay): (Line, Pay),
         d: &Desk,
     ) -> Result<Sale, String> {
-        let (has, wher) = match pay {
-            Pay::Cash => (d.money.ok_or("Ton argent n'est pas lisible : rien n'est vendu.")?, "en main"),
-            Pay::Card => (d.bank.ok_or("Ta banque ne répond pas : paie en espèces.")?, "sur ton compte"),
-        };
-        if has < line.price {
-            return Err(format!("Il te manque {} {wher}.", dollars(line.price - has)));
-        }
+        can_pay(&line, pay, d)?;
         let mut wait = DONE_MS;
         let sign = match line.give {
-            Give::Withdraw(_) | Give::Deposit(_) => return Err(String::new()),
+            Give::Withdraw(_) | Give::Deposit(_) | Give::Register => return Err(String::new()),
             Give::Weapon { item, rounds } => {
                 if g.has_weapon(ped, item) {
                     return Err("Tu l'as déjà.".into());
@@ -1163,7 +1202,7 @@ pub(crate) mod tests {
         fn answer(&mut self) {
             for c in std::mem::take(&mut self.s.calls) {
                 let n = serde_json::from_str::<Value>(&c.body).unwrap()["amount"].as_i64().unwrap_or(0);
-                if let Some(has) = &mut self.bank {
+                if let Some(has) = self.bank.as_mut().filter(|_| c.route != dealer::REGISTER) {
                     let by = match c.route.as_str() {
                         "bank" => 0,
                         "bank.deposit" => n,
@@ -1395,6 +1434,39 @@ pub(crate) mod tests {
         r.pick("Réparer et nettoyer le véhicule");
         r.pass(4_000);
         assert_eq!((r.g.facts.vehicle, r.g.money), (Some(([4, 4], 1.0)), Some(750)));
+    }
+
+    #[test]
+    fn a_vehicle_is_put_in_ones_name_at_the_paint_shop() {
+        let mut r = Run::at(Kind::Paint);
+        r.g.facts.inside = false;
+        r.g.facts.vehicle = Some(([4, 4], 0.6));
+        r.pass(500);
+        let name = "Mettre ce véhicule à mon nom";
+        // Too little: the server is not asked.
+        r.pick(name);
+        r.pass(250);
+        assert!(r.note().starts_with("Il te manque 1 000 $") && r.calls.iter().all(|c| c.route == "bank"), "{}", r.note());
+        r.g.money = Some(2_500);
+        r.s.teller.asked = None;
+        r.bank = None;
+        r.pick(name);
+        r.pass(250);
+        let call = r.calls.pop().or_else(|| r.s.calls.pop()).unwrap();
+        assert_eq!((&*call.route, &*call.body), (dealer::REGISTER, r#"{"card":false,"price":2000}"#));
+        assert!(r.d.busy);
+        r.said.push_back(Says { number: call.number, ok: false, body: "car: ce véhicule est déjà à ton nom".into() });
+        r.pass(250);
+        assert_eq!(r.note(), "Ce véhicule est déjà à ton nom.");
+        r.pick_and(name, Pay::Cash);
+        r.pass(250);
+        let call = r.calls.pop().unwrap();
+        r.said.push_back(Says { number: call.number, ok: true, body: r#"{"id":5,"money":300}"#.into() });
+        r.pass(250);
+        assert!(r.note().starts_with("Ce véhicule est à ton nom"));
+        // The server charges: nothing is taken here, it comes as what is due.
+        assert_eq!(r.g.money, Some(2_500));
+        assert!(sold(Kind::Garage, true)[0].1 == Stock::Lines(REPAIRS), "only there");
     }
 
     #[test]

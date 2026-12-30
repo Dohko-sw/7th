@@ -3,16 +3,16 @@ import { computed, ref, watch } from 'vue'
 import { Check, Crown, X } from 'lucide-vue-next'
 import { state } from '../../store'
 import Avatar from '../Avatar.vue'
-import { act, count, enter, full, mapOf, mine, open, run, told, versus } from './activities'
+import { act, count, enter, full, mapOf, mine, open, places, run, told, versus } from './activities'
 
 const props = defineProps<{ id: number }>()
-const LEAST = 6
+const LEAST = 2
 const inside = computed(() => mine.value?.id === props.id)
 const room = computed(() => (inside.value ? mine.value : state.lobby?.rooms.find((r) => r.id === props.id)))
 const me = computed(() => room.value?.players.find((p) => p.me))
-const left = computed(() => (room.value ? Math.max(0, room.value.size * 2 - room.value.players.length) : 0))
+const left = computed(() => (room.value ? Math.max(0, places(room.value) - room.value.players.length) : 0))
 const ready = computed(() => room.value?.players.filter((p) => p.ready).length ?? 0)
-const enough = computed(() => ready.value >= LEAST && ready.value % 2 === 0)
+const enough = computed(() => ready.value >= LEAST)
 const plays = computed(() => room.value?.state === 'plays')
 const sure = ref(false)
 watch(plays, () => (sure.value = false))
@@ -61,7 +61,7 @@ async function leave(): Promise<void> {
     <template v-else>
       <template v-if="!plays && me?.host">
         <button class="black" :class="{ pale: !me.ready }" :disabled="!enough || act.busy" @click="run('start')">Lancer maintenant</button>
-        <p v-if="!enough">Il faut au moins {{ LEAST }} joueurs prêts, et un nombre pair.</p>
+        <p v-if="!enough">Il faut au moins {{ LEAST }} joueurs prêts.</p>
       </template>
       <div>
         <button class="black" :class="{ sure, pale: !sure }" :disabled="act.busy" @click="leave">{{ sure ? 'Quitter la partie ?' : 'Quitter' }}</button>

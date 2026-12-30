@@ -29,6 +29,20 @@
 .act .halves button {
   min-width: 0;
 }
+.act .sides {
+  display: grid;
+  gap: 8px;
+}
+.act .sides > span {
+  margin-top: 4px;
+  color: var(--soft);
+  font-size: 13px;
+}
+.act .sides > p {
+  margin: 2px 0 0;
+  color: var(--soft);
+  font-size: 13px;
+}
 .act .halves .on {
   color: #0a1220;
 }

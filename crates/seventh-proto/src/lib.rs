@@ -36,6 +36,7 @@ pub mod sim;
 pub mod things;
 mod timeline;
 pub mod wardrobe;
+pub mod world;
 pub use look::Look;
 pub use timeline::{Timeline, turn};
 
@@ -122,6 +123,8 @@ pub const NODE_MANNER: u8 = 7;
 pub const NODE_MODEL: u8 = 8;
 /// The state a vehicle is in ([`condition::Condition`]).
 pub const NODE_CONDITION: u8 = 9;
+/// The two paints of a vehicle that has others than those it was made in ([`paint`]).
+pub const NODE_PAINT: u8 = 10;
 
 // Event kinds (things that happen at a moment).
 pub const EVENT_JUMP: u8 = 1;
@@ -690,6 +693,15 @@ pub fn weapon(hash: u64, aiming: bool) -> Vec<u8> {
     v
 }
 
+pub fn paint(items: [u32; 2]) -> Vec<u8> {
+    items.iter().flat_map(|i| i.to_le_bytes()).collect()
+}
+
+pub fn read_paint(d: &[u8]) -> Option<[u32; 2]> {
+    let one = |i: usize| Some(u32::from_le_bytes(d.get(i..i + 4)?.try_into().ok()?));
+    Some([one(0)?, one(4)?])
+}
+
 pub fn read_weapon(d: &[u8]) -> Option<(u64, bool)> {
     Some((u64::from_le_bytes(d.get(0..8)?.try_into().ok()?), d.get(8).is_some_and(|b| b & 1 != 0)))
 }
@@ -900,7 +912,7 @@ impl RelRecv {
 
 // ---- the shared clock -----------------------------------------------------------------------------
 
-/// The client's estimate of the server's clock, from PING/PONG: of the last 8 answers, the one
+/// The client's estimate of the server's clock, from PING/PONG: of the last half minute's answers, the one
 /// with the shortest round trip (the least queueing), assuming the way there took half of it.
 #[derive(Debug, Default)]
 pub struct ClockSync {
@@ -914,7 +926,8 @@ impl ClockSync {
         let rtt = now_local.saturating_sub(sent_local);
         let off = server_ms as i64 + (rtt / 2) as i64 - now_local as i64;
         self.samples.push((rtt, off));
-        if self.samples.len() > 8 {
+        // One a second: a line busy for a few of them does not move the clock.
+        if self.samples.len() > 30 {
             self.samples.remove(0);
         }
         let best = self.samples.iter().min_by_key(|s| s.0).unwrap();
@@ -934,6 +947,12 @@ mod tests {
 
     fn pose(x: f32) -> Pose {
         Pose { pos: [x, -5531.26, 7.01], heading: 90.0, vel: [1.0, 0.0, 0.0], flags: 1, rot: [2.0, -1.5], drive: Some(Drive { steer: -90, gas: 127, brake: 12, hand: true }) }
+    }
+
+    #[test]
+    fn two_paints_round_trip() {
+        assert_eq!(read_paint(&paint([7, 0x8000_0001])), Some([7, 0x8000_0001]));
+        assert_eq!((read_paint(&[]), read_paint(&[0; 7])), (None, None));
     }
 
     #[test]

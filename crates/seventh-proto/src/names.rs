@@ -28,6 +28,15 @@ fn read(all: &'static str) -> Table {
     all.lines().filter_map(line).collect()
 }
 
+/// Every weapon, and every other thing, with its name.
+pub fn weapons() -> impl Iterator<Item = (u32, Named)> {
+    read(include_str!("weapon_names.tsv")).into_iter()
+}
+
+pub fn items() -> impl Iterator<Item = (u32, Named)> {
+    read(include_str!("items.tsv")).into_iter()
+}
+
 /// A weapon ([`crate::things::weapon`]).
 pub fn weapon(hash: u32) -> Named {
     static ALL: OnceLock<Table> = OnceLock::new();

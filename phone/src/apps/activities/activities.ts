@@ -67,16 +67,21 @@ export async function enter(what: string, data: object = {}): Promise<void> {
 export const count = (n: number, one: string): string => `${n} ${one}${n > 1 ? 's' : ''}`
 /** 90 s as 1 min 30. */
 export const lasting = (s: number): string => `${Math.floor(s / 60)} min${s % 60 ? ` ${String(s % 60).padStart(2, '0')}` : ''}`
-export const versus = (r: Room): string => `${r.size} contre ${r.size}`
+/** Players of a side at most. */
+export const MOST = 6
+/** Those who attack, then those who defend. */
+const sides = (r: Room): [number, number] => (r.sides?.[0] ? r.sides : [r.size, r.size])
+export const places = (r: Room): number => sides(r)[0] + sides(r)[1]
+export const versus = (r: Room): string => sides(r).join(' contre ')
 export const mapOf = (r: Room): string => r.map ?? 'Map au hasard'
-export const full = (r: Room): boolean => r.players.length >= r.size * 2
+export const full = (r: Room): boolean => r.players.length >= places(r)
 
 /** Where a room is, in one sentence. */
 export function told(r: Room): string {
   const left = Math.max(0, r.left - Math.max(0, act.now - state.lobbyAt))
   if (r.state === 'soon') return left ? `Début dans ${Math.ceil(left / 1000)} s` : 'Ça commence'
   if (r.state === 'plays') return left ? `En cours, encore ${timer(left)}` : 'En cours'
-  const missing = r.size * 2 - r.players.length
+  const missing = places(r) - r.players.length
   if (missing > 0) return `Il manque ${count(missing, 'joueur')}`
   const late = r.players.filter((p) => !p.ready).length
   return late > 1 ? `${late} joueurs ne sont pas prêts` : late ? "1 joueur n'est pas prêt" : 'Tout le monde est prêt'

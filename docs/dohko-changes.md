@@ -423,7 +423,7 @@ covers them.
 - **Where it starts.** Both entry points call
   `larp_gpu::vitals::init("7th", seventh_version())` before the title loads:
   the hosted `run.rs` and the native `native/run.rs`. The version label is
-  `0.9.9-7th+<commit>`, so VItals' "compare with another runtime" tells
+  `0.9.9.1-7th+<commit>`, so VItals' "compare with another runtime" tells
   builds apart. Log line at startup: `vitals: frame facts published ...`.
 - **Install side.** VItals is a ViceHook `.asi`; it goes in `mods\` with VISE
   active (VISE carries the ViceHook compatibility). The launcher library got a
@@ -622,7 +622,9 @@ What the batch changes, as a 7th-only feature set on top of 0.9.0.
 ## The engine's own threads from the start (0.9.9, 2026-12-29)
 
 - Lists are recorded on the engine's threads as soon as a session starts instead of after a trial.
-  38.7 fps against 36.3 with frame generation off, on one PC (`docs/rd-v1.md`). The time between two
+  38.7 fps against 36.3 with frame generation off, on one PC (`docs/rd-v1.md`), but the first was
+  built with fat LTO (`--profile dist`) and the second without: the change alone has no figure, and
+  the published 0.9.9 had no fat LTO. The time between two
   frames is as uneven as before (3.7 ms against 3.4 ms).
 - The benchmark flies seven scenes in 109 s. Runs made on the older route do not compare with it.
 - A correction for the light squares in reflections on glass; not yet seen in the game.
@@ -638,4 +640,17 @@ What the batch changes, as a 7th-only feature set on top of 0.9.0.
 - **Characters** are chosen and made in a lit room of ours.
 - **Prompts.** No more button game to start or unlock a car; E, or the pad's left arrow.
 - **Discord presence** (`docs/presence.md`) is in the code and off until an application id is set.
+- The protocol is still 14.
+
+## Online: one world, no traffic (0.9.9.1, 2026-12-30)
+
+- **The published engines are built with `--profile dist`** (fat LTO) from this version on.
+- **No traffic** online. Passers-by, parked vehicles and the game's street events stay.
+- **A player's copy sets off at once** instead of waiting for the game's own walk to start.
+- **The server decides the weather and the hour**, and a vehicle has the same variant and paints for all.
+- **Every player is on the map** at any distance; the name over a head shows with one's own health.
+- **Registering a vehicle** at a paint shop: only one in someone's name is kept in a garage or on a
+  parking place.
+- **Heists** of 1 to 6 on each side, as many or not, from two players on.
+- **Administrators** give themselves money, things and vehicles, searched by name.
 - The protocol is still 14.

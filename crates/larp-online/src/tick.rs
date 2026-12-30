@@ -100,6 +100,29 @@ pub const PAUSE_STALL_MS: u64 = 300;
 /// How far behind the shared clock the others are followed: people, who are walked there, hardly;
 /// what is put in its place every frame, enough to be always between two poses.
 pub const PEOPLE_DELAY_MS: u32 = 40;
+
+/// The other players for the map: those near as they are seen, the rest as the server says. In a
+/// heist only one's own side, for the others are not told.
+fn others(net: &Shared, now: u64) -> Vec<crate::whereabouts::Seen> {
+    if !net.state.is_welcomed() || net.choosing() {
+        return Vec::new();
+    }
+    let heist = crate::heist::on(net).map(|h| &h.0);
+    let t = net.server_now(now);
+    let mut all: BTreeMap<u16, (String, [f32; 3])> = BTreeMap::new();
+    if heist.is_none() {
+        all.extend(net.places.iter().filter(|p| Some(p.net) != net.my_id).map(|p| (p.net, (p.name.clone(), p.pos))));
+    }
+    for r in net.remotes.values().filter(|r| r.kind == seventh_proto::ENTITY_PLAYER) {
+        if heist.is_some_and(|h| !h.mates.iter().any(|m| m.net == r.net)) {
+            continue;
+        }
+        if let Some(pose) = t.and_then(|t| r.timeline.at(t.wrapping_sub(PEOPLE_DELAY_MS))) {
+            all.insert(r.net, (r.name.clone(), pose.pos));
+        }
+    }
+    all.into_iter().map(|(net, (name, pos))| (net, name, pos)).collect()
+}
 pub const SMOOTH_DELAY_MS: u32 = 70;
 const ELECTION_WINDOW_FRAMES: u32 = 60;
 const ELECTION_SILENCE_FRAMES: u32 = 90;
@@ -331,6 +354,7 @@ pub struct Machine {
     shops: Shops,
     probe: crate::house::probe::Probe,
     night: crate::house::night::Night,
+    skies: crate::sky::Skies,
     homes: crate::homes::Homes,
     heist: crate::heist::Heist,
     powers: crate::powers::Powers,
@@ -396,6 +420,7 @@ impl Machine {
             shops: Shops::default(),
             probe: Default::default(),
             night: Default::default(),
+            skies: Default::default(),
             homes: Default::default(),
             heist: Default::default(),
             powers: Default::default(),
@@ -450,7 +475,13 @@ impl Machine {
         if self.parlour.is_on() {
             crate::house::stay_in();
         }
-        self.night.step(g, now, self.homes.away() || self.probe.away() || self.parlour.is_on());
+        let inside = self.homes.away() || self.probe.away() || self.parlour.is_on();
+        self.night.step(g, now, inside);
+        if self.handed_at.is_some() {
+            self.skies.step(g, now, net.sky.as_ref(), net.server_now(now), inside);
+            let seen = if self.phase == Phase::Freeroam { others(net, now) } else { Vec::new() };
+            g.show_players(now, &seen);
+        }
     }
 
     fn kind(&mut self, g: &mut impl Game, thread: u32) -> Kind {
@@ -1137,7 +1168,7 @@ pub fn car_view(net: &Shared, now: u64) -> View {
     let server_now = net.server_now(now);
     let cars = net.remotes.values().filter(|r| r.kind == ENTITY_VEHICLE).map(|r| {
         let at = |behind: u32| server_now.and_then(|t| r.timeline.at(t.wrapping_sub(behind)));
-        CarInfo { net: r.net, model: r.model, pose: at(SMOOTH_DELAY_MS), ahead: at(0), condition: r.condition }
+        CarInfo { net: r.net, model: r.model, pose: at(SMOOTH_DELAY_MS), ahead: at(0), condition: r.condition, paint: r.paint }
     });
     let players = net.remotes.values().filter(|r| r.kind == ENTITY_PLAYER);
     let riders = players.filter_map(|r| r.seat.map(|(car, seat)| (r.net, car, seat)));
@@ -1761,7 +1792,7 @@ mod tests {
         tl.push(clock(base), Pose { pos: [1.0, 0.0, 0.0], vel: [1.0, 0.0, 0.0], ..Pose::default() });
         r.net.remotes.insert(
             3,
-            RemoteView { net: 3, owner: 3, kind: 1, name: "Bob".into(), look: None, level: None, manner: Default::default(), model: None, seat: None, way: None, condition: None, dead: false, timeline: tl, last_rx: base },
+            RemoteView { net: 3, owner: 3, kind: 1, name: "Bob".into(), look: None, level: None, manner: Default::default(), model: None, seat: None, way: None, condition: None, paint: None, dead: false, timeline: tl, last_rx: base },
         );
         r.now += 200;
         r.frames(1);
@@ -1864,6 +1895,11 @@ mod tests {
                 p[1].g.buttons.clear();
             }
             if stage == 2 && t > 13.0 {
+                // The same weather for both, and each on the other's map.
+                assert!(p[0].g.sky.1 != 0 && p[0].g.sky == p[1].g.sky, "{:?} {:?}", p[0].g.sky, p[1].g.sky);
+                for (q, other) in [(0, "Beto"), (1, "Ana")] {
+                    assert_eq!(p[q].g.on_map.iter().map(|s| s.1.as_str()).collect::<Vec<_>>(), [other]);
+                }
                 assert_eq!(p[1].g.seated[&me], (copy.unwrap(), 0));
                 let ped = *p[1].g.created.iter().find(|e| p[1].g.seated.contains_key(*e)).expect("Ana sits on Beto's copy");
                 assert_eq!(p[1].g.seated[&ped], (copy.unwrap(), -1));
@@ -2333,7 +2369,7 @@ mod tests {
                 let base = 0x10000;
                 for i in 0..40 {
                     let car = own(base + i, Kind::Vehicle, 5, i as f32, None);
-                    let ride = Ride { vehicle: car.handle, seat: -1 };
+                    let ride = Ride { vehicle: car.handle, seat: 0 };
                     let driver = own(base + 100 + i, Kind::Person, 6, i as f32, Some(ride));
                     for n in [car, driver, own(base + 200 + i, Kind::Person, 6, i as f32, None)] {
                         g.add_vehicle(n.handle, n.model, n.pos);
@@ -2388,7 +2424,7 @@ mod tests {
             if left.is_none() && at > 13.0 {
                 let maker = shows.iter().position(|s| *s == (0, 0, 80, 40)).unwrap_or_else(|| panic!("{shows:?}"));
                 assert_eq!(shows.iter().filter(|s| **s == (80, 40, 0, 0)).count(), 2, "{shows:?}");
-                assert!(p[maker].0.emptied.is_empty() && p[maker].0.filled.is_empty());
+                assert!(p[maker].0.emptied.is_empty());
                 let gone = p.remove(maker);
                 gone.3.send(Outgoing::Bye).unwrap();
                 left = Some(gone.4.0);

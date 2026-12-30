@@ -14,6 +14,7 @@ use serde::Deserialize;
 use seventh_proto::phone::{Call, Says};
 use seventh_proto::roster::Entry;
 
+use crate::finder::{self, Found};
 use crate::homes::Wish;
 use crate::hub::{KEYS, Note, Presses, Taken, moved};
 use crate::menu::vk;
@@ -29,6 +30,12 @@ const SOON_MS: u64 = 600;
 const ANSWER_MS: u64 = 10_000;
 /// Bytes of an announcement: the chat takes no longer a line.
 const MOST_SAID: usize = 180;
+/// Of a search.
+const MOST_FIND: usize = 40;
+/// Lines a search gives at most.
+const MOST_FOUND: usize = 300;
+const MORE: Row = Row::Nothing("D'autres encore : précise le nom");
+const GIFTS: [i64; 5] = [1_000, 10_000, 100_000, 1_000_000, 10_000_000];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Term {
@@ -63,10 +70,20 @@ pub enum Page {
     BanFor(u16),
     Ban(u16, Term),
     Me,
+    Money,
+    /// The two one searches in.
+    Items,
+    Cars,
     Car,
     Server,
     Bans,
     Homes,
+}
+
+impl Page {
+    fn finds(self) -> bool {
+        matches!(self, Page::Items | Page::Cars)
+    }
 }
 
 /// Done to a player by a command.
@@ -91,6 +108,11 @@ pub enum Row {
     /// One of the list of bans, lifted.
     Unban(usize),
     Homes(Wish),
+    /// Money, on the account or in the hand.
+    Bank,
+    Gift(i64),
+    Item(&'static Found),
+    Vehicle(&'static Found),
     Nothing(&'static str),
 }
 
@@ -156,8 +178,14 @@ pub struct Panel {
     path: Vec<(Page, usize)>,
     pub page: Page,
     pub focus: usize,
-    /// The announcement being written.
+    /// The announcement being written, or what is searched for.
     pub typing: Option<String>,
+    /// What the search gives.
+    found: Vec<Row>,
+    /// The money given goes on the account.
+    bank: bool,
+    /// Asked for: the number of the question, how much, and until when it is waited for.
+    gift: Option<(u32, i64, u64)>,
     pub known: Known,
     players: Option<Vec<Who>>,
     pub bans: Option<Vec<Banned>>,
@@ -248,6 +276,9 @@ impl Panel {
             Page::BanFor(_) => "Bannir combien de temps ?".into(),
             Page::Ban(id, _) => format!("Bannir {} ?", self.name(id)),
             Page::Me => "Moi".into(),
+            Page::Money => "Me donner de l'argent".into(),
+            Page::Items => "Me donner un objet".into(),
+            Page::Cars => "Faire apparaître".into(),
             Page::Car => "Véhicule".into(),
             Page::Server => "Serveur".into(),
             Page::Bans => "Joueurs bannis".into(),
@@ -297,8 +328,18 @@ impl Panel {
             Page::Kick(id) => vec![Row::Back, Row::Do(id, Deed::Kick)],
             Page::BanFor(id) => Term::ALL.map(|t| Row::Open(Page::Ban(id, t))).to_vec(),
             Page::Ban(id, t) => vec![Row::Back, Row::Do(id, Deed::Ban(t))],
-            Page::Me => [Order::God, Order::Ghost, Order::Heal].map(Row::Power).to_vec(),
-            Page::Car => [Order::Repair, Order::Upright, Order::Remove].map(Row::Power).to_vec(),
+            Page::Me => {
+                let mut rows = [Page::Money, Page::Items].map(Row::Open).to_vec();
+                rows.extend([Order::God, Order::Ghost, Order::Heal].map(Row::Power));
+                rows
+            }
+            Page::Money => std::iter::once(Row::Bank).chain(GIFTS.map(Row::Gift)).collect(),
+            Page::Items | Page::Cars => self.found.clone(),
+            Page::Car => {
+                let mut rows = vec![Row::Open(Page::Cars)];
+                rows.extend([Order::Repair, Order::Upright, Order::Remove].map(Row::Power));
+                rows
+            }
             Page::Server => vec![Row::Write, Row::Open(Page::Bans)],
             Page::Bans => match &self.bans {
                 Some(b) if b.is_empty() => vec![Row::Nothing("Personne n'est banni")],
@@ -322,6 +363,7 @@ impl Panel {
             Row::Open(Page::Kick(_)) => "Expulser",
             Row::Open(Page::BanFor(_)) => "Bannir",
             Row::Open(Page::Ban(_, t)) => t.name(),
+            Row::Open(Page::Cars) => "Faire apparaître un véhicule",
             Row::Open(page) => return (Panel { page, ..Panel::default() }.title(), String::new()),
             Row::Power(o) => match o {
                 Order::Fly => "Vol libre",
@@ -332,6 +374,7 @@ impl Panel {
                 Order::Repair => "Réparer",
                 Order::Upright => "Remettre sur ses roues",
                 Order::Remove => "Supprimer le véhicule",
+                Order::Give(_) | Order::Spawn(_) => "",
             },
             Row::Do(id, d) => match d {
                 Deed::GoTo => "Aller à lui",
@@ -359,6 +402,9 @@ impl Panel {
                 let (done, of) = self.known.cars.unwrap_or_default();
                 return ("Photos des véhicules".into(), format!("{done} sur {of}"));
             }
+            Row::Bank => "Sur mon compte en banque",
+            Row::Gift(n) => return (crate::shops::dollars(n), String::new()),
+            Row::Item(f) | Row::Vehicle(f) => return (f.name.into(), f.kind.into()),
             Row::Nothing(text) => text,
         };
         (l.into(), String::new())
@@ -369,8 +415,11 @@ impl Panel {
         match row {
             Row::Open(Page::Go) => "Voler à travers tout, ou aller au point de ta carte.",
             Row::Open(Page::Players) => "Tous ceux en ligne : les rejoindre, les aider ou les expulser.",
-            Row::Open(Page::Me) => "Ta santé, et ce que les autres voient de toi.",
-            Row::Open(Page::Car) => "Le tien, ou le plus proche de toi.",
+            Row::Open(Page::Me) => "De l'argent, des objets, ta santé, et ce que les autres voient de toi.",
+            Row::Open(Page::Money) => "En liquide ou sur ton compte.",
+            Row::Open(Page::Items) => "Armes, soins, nourriture et tout le reste : cherche par son nom.",
+            Row::Open(Page::Cars) => "Il arrive devant toi, et tu es au volant.",
+            Row::Open(Page::Car) => "En faire apparaître un, ou réparer le plus proche de toi.",
             Row::Open(Page::Server) => "Parler à tout le monde, et les joueurs bannis.",
             Row::Open(Page::Homes) => "Dessine des intérieurs et mets-les en vente dans la ville.",
             Row::Open(Page::Player(_)) => "Choisis ce que tu veux faire.",
@@ -387,6 +436,14 @@ impl Panel {
             Row::Power(Order::Repair) => "Comme neuf.",
             Row::Power(Order::Upright) => "S'il est sur le toit ou sur le côté.",
             Row::Power(Order::Remove) => "Il disparaît pour tout le monde.",
+            Row::Power(Order::Give(_) | Order::Spawn(_)) => "",
+            Row::Bank if self.bank => "L'argent va sur ton compte.",
+            Row::Bank => "L'argent va dans ta poche.",
+            Row::Gift(_) if self.bank => "Sur ton compte, tout de suite.",
+            Row::Gift(_) => "Dans ta poche, tout de suite.",
+            Row::Item(f) if f.kind == "Arme" => "Avec toutes ses munitions.",
+            Row::Item(_) => "Un de plus à chaque fois, dans ton inventaire.",
+            Row::Vehicle(_) => "Pour le garder, enregistre-le ensuite à ton nom dans un atelier de peinture.",
             Row::Do(_, Deed::GoTo) => "Tu arrives à côté de lui.",
             Row::Do(_, Deed::Bring) => "Il arrive à côté de toi.",
             Row::Do(_, Deed::Heal) => "Toute sa santé, tout de suite.",
@@ -417,6 +474,7 @@ impl Panel {
             Row::Power(Order::Fly) => Some(s.flying),
             Row::Power(Order::God) => Some(s.god),
             Row::Power(Order::Ghost) => Some(s.ghost),
+            Row::Bank => Some(self.bank),
             _ => None,
         }
     }
@@ -439,9 +497,38 @@ impl Panel {
         if page == Page::Bans {
             (self.bans, self.next) = (None, 0);
         }
+        self.typing = page.finds().then(String::new);
+        self.find();
+    }
+
+    /// What was typed is searched for again.
+    fn find(&mut self) {
+        let row: fn(&'static Found) -> Row = if self.page == Page::Cars { Row::Vehicle } else { Row::Item };
+        let all = if self.page == Page::Cars { finder::cars() } else { finder::items() };
+        let text = self.typing.as_deref().filter(|_| self.page.finds());
+        self.found = text.map_or(vec![], |t| finder::search(all, t).into_iter().map(row).collect());
+        if self.found.len() > MOST_FOUND {
+            self.found.truncate(MOST_FOUND);
+            self.found.push(MORE);
+        } else if text.is_some() && self.found.is_empty() {
+            self.found.push(Row::Nothing("Rien ne porte ce nom"));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn look_for(&mut self, page: Page, text: &str) {
+        self.go(page);
+        self.typing = Some(text.into());
+        self.find();
+    }
+
+    /// What is searched for, on a page where one does.
+    pub fn searched(&self) -> Option<&str> {
+        self.typing.as_deref().filter(|_| self.page.finds())
     }
 
     fn back(&mut self) {
+        self.typing = None;
         match self.path.pop() {
             Some((page, focus)) => (self.page, self.focus, self.scroll) = (page, focus, 0.0),
             None => self.close(),
@@ -506,22 +593,61 @@ impl Panel {
                 out.push(Want::Homes(wish));
                 self.close();
             }
+            Row::Bank => self.bank = !self.bank,
+            Row::Gift(_) if self.gift.is_some() => {}
+            Row::Gift(n) => {
+                let number = self.number();
+                self.gift = Some((number, n, now + ANSWER_MS));
+                let body = format!("{{\"amount\":{n},\"bank\":{}}}", self.bank);
+                out.push(Want::Send(Outgoing::Call(Call { number, route: "admin.money".into(), body })));
+            }
+            Row::Item(f) => out.push(Want::Power(Order::Give(f.id as u32))),
+            Row::Vehicle(f) => {
+                out.push(Want::Power(Order::Spawn(f.id)));
+                self.close();
+            }
             Row::Nothing(_) => {}
         }
     }
 
+    fn number(&mut self) -> u32 {
+        self.count = self.count % (ASKS - 1) + 1;
+        CALL_ADMIN + self.count
+    }
+
     /// A typed character; whether the panel took it.
     pub fn char(&mut self, c: u32) -> bool {
+        let finds = self.page.finds();
+        let most = if finds { MOST_FIND } else { MOST_SAID };
         let Some(text) = self.typing.as_mut().filter(|_| self.open) else { return false };
         if let Some(ch) = char::from_u32(c).filter(|c| !c.is_control())
-            && text.len() + ch.len_utf8() <= MOST_SAID
+            && text.len() + ch.len_utf8() <= most
         {
             text.push(ch);
+            if finds {
+                (self.focus, self.scroll, self.note) = (0, 0.0, None);
+                self.find();
+            }
         }
         true
     }
 
     fn press(&mut self, key: u8, first: bool, now: u64, out: &mut Vec<Want>) {
+        if self.page.finds() {
+            let text = self.typing.get_or_insert_default();
+            match key {
+                vk::BACK if !text.is_empty() => {
+                    text.pop();
+                    (self.focus, self.scroll) = (0, 0.0);
+                    self.find();
+                }
+                vk::UP | vk::DOWN => self.focus = moved(self.focus, self.found.len(), key, first),
+                vk::ENTER if first => self.enter(now, out),
+                vk::BACK | vk::ESCAPE if first => self.back(),
+                _ => {}
+            }
+            return;
+        }
         if let Some(text) = &mut self.typing {
             match key {
                 vk::BACK => {
@@ -602,6 +728,16 @@ impl Panel {
     fn hear(&mut self, now: u64) {
         for (seq, says) in std::mem::take(&mut self.known.said) {
             self.heard = self.heard.max(seq);
+            if let Some((_, n, _)) = self.gift.filter(|g| g.0 == says.number) {
+                self.gift = None;
+                match &*says.body {
+                    _ if says.ok => self.say(format!("Tu as reçu {}.", crate::shops::dollars(n)), true, now),
+                    "too much money" => self.say("Tu en as déjà le maximum.", false, now),
+                    "unknown route" => self.say("Ce serveur ne le permet pas encore.", false, now),
+                    _ => self.say("Le serveur a refusé : réessaie dans un instant.", false, now),
+                }
+                continue;
+            }
             let Some((_, list, _)) = self.waiting.filter(|w| w.0 == says.number) else { continue };
             self.waiting = None;
             if !says.ok {
@@ -623,6 +759,10 @@ impl Panel {
         if self.waiting.is_some_and(|w| now >= w.2) {
             self.waiting = None;
         }
+        if self.gift.is_some_and(|g| now >= g.2) {
+            self.gift = None;
+            self.say("Le serveur ne répond pas.", false, now);
+        }
     }
 
     fn ask(&mut self, now: u64, out: &mut Vec<Want>) {
@@ -637,8 +777,7 @@ impl Panel {
         if self.waiting.is_some_and(|w| w.1 == list) {
             return;
         }
-        self.count = self.count % (ASKS - 1) + 1;
-        let number = CALL_ADMIN + self.count;
+        let number = self.number();
         self.waiting = Some((number, list, now + ANSWER_MS));
         self.next = now + PLAYERS_EVERY_MS;
         out.push(Want::Send(Outgoing::Call(Call { number, route: route.into(), body: "{}".into() })));
@@ -902,16 +1041,78 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn money_is_asked_of_the_server_once_at_a_time() {
+        let mut r = Rig::with_players();
+        r.choose(Row::Open(Page::Me));
+        r.choose(Row::Open(Page::Money));
+        r.choose(Row::Bank);
+        assert_eq!(r.p.switch(Row::Bank), Some(true));
+        r.out.clear();
+        r.choose(Row::Gift(10_000));
+        r.choose(Row::Gift(10_000));
+        let calls = |r: &Rig| -> Vec<Call> {
+            let call = |w: &Want| if let Want::Send(Outgoing::Call(c)) = w { Some(c.clone()) } else { None };
+            r.out.iter().filter_map(call).filter(|c| c.route == "admin.money").collect()
+        };
+        assert_eq!(calls(&r).iter().map(|c| &*c.body).collect::<Vec<_>>(), [r#"{"amount":10000,"bank":true}"#]);
+        r.out.retain(|w| matches!(w, Want::Send(Outgoing::Call(c)) if c.route == "admin.money"));
+        r.answer(true, "{}");
+        assert!(r.p.note(r.now).is_some_and(|n| n.good && n.text.contains("10")));
+        r.out.clear();
+        r.choose(Row::Gift(1_000));
+        r.out.retain(|w| matches!(w, Want::Send(Outgoing::Call(c)) if c.route == "admin.money"));
+        r.answer(false, "too much money");
+        assert!(r.p.note(r.now).is_some_and(|n| !n.good));
+        // No answer: it can be asked for again.
+        r.choose(Row::Gift(1_000));
+        r.now += ANSWER_MS;
+        r.poll(&[]);
+        assert!(r.p.gift.is_none() && r.p.note(r.now).is_some_and(|n| !n.good));
+    }
+
+    #[test]
+    fn a_thing_or_a_vehicle_is_found_by_typing_its_name() {
+        let mut r = Rig::with_players();
+        r.choose(Row::Open(Page::Me));
+        r.choose(Row::Open(Page::Items));
+        assert_eq!(r.poll(&[]), Taken { all: true, panel: true }, "the letters are not the game's");
+        assert!(r.p.rows().len() == MOST_FOUND + 1 && r.p.rows().last() == Some(&MORE));
+        "batte de".chars().for_each(|c| assert!(r.p.char(c as u32)));
+        assert_eq!(r.p.text(r.p.rows()[0]), ("Batte de baseball".into(), "Arme".into()));
+        r.out.clear();
+        r.tap(vk::ENTER);
+        assert!(matches!(r.out.pop(), Some(Want::Power(Order::Give(0x29E4_8687)))) && r.p.open, "and another one after it");
+        "zz".chars().for_each(|c| assert!(r.p.char(c as u32)));
+        assert_eq!(r.p.rows(), [Row::Nothing("Rien ne porte ce nom")]);
+        r.tap(vk::ENTER);
+        assert!(r.out.is_empty());
+        (0..2).for_each(|_| r.tap(vk::BACK));
+        assert_eq!((r.p.searched(), r.p.page), (Some("batte de"), Page::Items));
+        (0..9).for_each(|_| r.tap(vk::BACK));
+        assert_eq!((r.p.page, r.p.typing.as_deref()), (Page::Me, None), "nothing left to rub out: back");
+        r.tap(vk::BACK);
+        r.choose(Row::Open(Page::Car));
+        r.choose(Row::Open(Page::Cars));
+        "EMERUS".chars().for_each(|c| assert!(r.p.char(c as u32)));
+        r.out.clear();
+        r.tap(vk::ENTER);
+        assert!(matches!(r.out.pop(), Some(Want::Power(Order::Spawn(0x9132_b1fa_6b15_6c7c)))) && !r.p.open);
+        // Closed while one searches: nothing is typed any more.
+        assert!(!is_typing() && r.p.typing.is_none() && !r.p.char('a' as u32));
+    }
+
+    #[test]
     fn each_line_says_something() {
         let mut p = Rig::with_players().p;
         p.bans = Some(vec![Banned { name: "Max".into(), until: None, why: String::new() }]);
-        let pages = [Page::Root, Page::Go, Page::Players, Page::Player(4), Page::Kick(4), Page::BanFor(4), Page::Ban(4, Term::Day), Page::Me, Page::Car, Page::Server, Page::Bans, Page::Homes];
+        let pages = [Page::Root, Page::Go, Page::Players, Page::Player(4), Page::Kick(4), Page::BanFor(4), Page::Ban(4, Term::Day), Page::Me, Page::Money, Page::Items, Page::Cars, Page::Car, Page::Server, Page::Bans, Page::Homes];
         for page in pages {
-            p.page = page;
+            p.go(page);
+            p.bans = Some(vec![Banned { name: "Max".into(), until: None, why: String::new() }]);
             assert!(!p.title().is_empty());
             for row in p.rows() {
                 assert!(!p.text(row).0.is_empty(), "{row:?}");
-                assert!(row == Row::Back || !p.about(row).is_empty(), "{row:?}");
+                assert!(matches!(row, Row::Back | MORE) || !p.about(row).is_empty(), "{row:?}");
             }
         }
     }

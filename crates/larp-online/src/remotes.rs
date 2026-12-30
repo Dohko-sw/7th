@@ -729,7 +729,7 @@ impl RemotePed {
         }
         if let Some(p) = act.place {
             g.set_coords_no_offset(ped, p);
-        } else if posed && let Some(to) = beside(pos, pose) {
+        } else if let Some(to) = if posed { beside(pos, pose) } else { act.nudge } {
             g.nudge(ped, to);
         }
         if let Some(h) = act.heading.or(posed.then_some(pose.heading)) {
@@ -792,6 +792,10 @@ pub(crate) mod fake {
 
     #[derive(Debug, Default)]
     pub(crate) struct FakeGame {
+        pub presets: BTreeMap<Entity, u32>,
+        pub paints: BTreeMap<Entity, [u32; 2]>,
+        /// Another variant is not put on.
+        pub keeps_colours: bool,
         pub(crate) player: Option<Entity>,
         /// Who sits where, and what the player is getting into.
         pub(crate) seated: BTreeMap<Entity, (Entity, i32)>,
@@ -871,6 +875,10 @@ pub(crate) mod fake {
         pub(crate) clock: Option<(i32, i32)>,
         pub(crate) clock_held: bool,
         pub(crate) indoors: bool,
+        /// The two weathers and the part, and a game that knows one at a time only.
+        pub sky: (u32, u32, f32),
+        pub no_mix: bool,
+        pub on_map: Vec<crate::whereabouts::Seen>,
         pub(crate) no_wanted: u32,
         pub(crate) facts: crate::deeds::Facts,
         pub(crate) shooting: bool,
@@ -1207,11 +1215,22 @@ pub(crate) mod fake {
         fn fill_streets(&mut self, share: f32) {
             self.filled.push(share);
         }
-        fn preset(&mut self, _vehicle: Entity) -> Option<u32> {
-            Some(6)
+        fn preset(&mut self, vehicle: Entity) -> Option<u32> {
+            Some(self.presets.get(&vehicle).copied().unwrap_or(6))
+        }
+        fn paint(&mut self, vehicle: Entity) -> Option<[u32; 2]> {
+            Some(self.paints.get(&vehicle).copied().unwrap_or_default())
+        }
+        fn apply_paint(&mut self, vehicle: Entity, paint: [u32; 2]) -> bool {
+            self.log.push(format!("paint {vehicle:?} {paint:?}"));
+            self.paints.insert(vehicle, paint);
+            true
         }
         fn apply_preset(&mut self, vehicle: Entity, preset: u32) -> bool {
             self.log.push(format!("preset {vehicle:?} {preset}"));
+            if !self.keeps_colours {
+                self.presets.insert(vehicle, preset);
+            }
             true
         }
         fn kill(&mut self, ped: Entity) {
@@ -1551,6 +1570,24 @@ pub(crate) mod fake {
         }
         fn set_clock(&mut self, hour: i32, minute: i32) {
             self.clock = Some((hour, minute));
+        }
+        fn set_day_second(&mut self, second: u32) {
+            self.clock = Some((second as i32 / 3_600, second as i32 / 60 % 60));
+        }
+        fn set_weather(&mut self, weather: u32) {
+            self.sky = (weather, weather, 0.0);
+        }
+        fn mix_weather(&mut self, from: u32, to: u32, part: f32) -> bool {
+            if !self.no_mix {
+                self.sky = (from, to, part);
+            }
+            !self.no_mix
+        }
+        fn weather(&mut self) -> Option<(u32, u32)> {
+            Some((self.sky.0, self.sky.1))
+        }
+        fn show_players(&mut self, _now: u64, seen: &[crate::whereabouts::Seen]) {
+            self.on_map = seen.to_vec();
         }
         fn hold_clock(&mut self, on: bool) {
             self.clock_held = on;

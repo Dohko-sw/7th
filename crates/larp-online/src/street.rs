@@ -11,7 +11,11 @@
 //!   there two whole streets in one place: then all but one game take theirs away.
 //! - **Who leaves** gives what they made to the players who stay with it ([`Outgoing::Give`]).
 //!
-//! Alone, a player's street is the game's own and nothing is sent.
+//! - **Nobody drives about.** Vehicles stand where they are parked and the players drive; those the
+//!   game's own people drive are not made, and one that comes anyway goes. What scripts make, an
+//!   event of the street or the police after someone, is not touched.
+//!
+//! Alone, the rest of a player's street is the game's own and nothing is sent.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,16 +32,16 @@ use crate::remotes::RemotePeds;
 pub const RADIUS_M: f32 = 200.0;
 /// Shared are the vehicles this near to another player, and the people on foot. Vehicles from
 /// farther than they are made by the game: there before they can be seen to appear.
-const CARS_SEEN_M: f32 = 250.0;
-const PEOPLE_SEEN_M: f32 = 160.0;
+const CARS_SEEN_M: f32 = 180.0;
+const PEOPLE_SEEN_M: f32 = 120.0;
 /// How far this game's own are looked for.
 const LOOK_M: f32 = 330.0;
 /// Another player who is there all of a sudden and nearer than this: two streets in one place.
 const MEET_M: f32 = 280.0;
 const MEET_MS: u64 = 9_000;
 /// Shared at once, the player's own vehicles aside; the server takes 200 of a player.
-pub const CARS_MOST: usize = 85;
-pub const PEOPLE_MOST: usize = 100;
+pub const CARS_MOST: usize = 50;
+pub const PEOPLE_MOST: usize = 80;
 /// One of ours that is not shared is not left standing this near another player.
 const ALONE_M: f32 = 120.0;
 /// Two vehicles in one spot: one of them goes.
@@ -47,6 +51,8 @@ const GIVE_FROM_M: f32 = 170.0;
 const GIVE_TO_M: f32 = 130.0;
 const GIVE_AGAIN_MS: u64 = 2_000;
 const CHOOSE_EVERY_MS: u64 = 200;
+/// Alone, only for those that drive about.
+const LOOK_EVERY_MS: u64 = 1_000;
 const EMPTY_EVERY_MS: u64 = 250;
 /// New ones in one choice: the server takes so many claims a second.
 pub const NEW_AT_ONCE: usize = 8;
@@ -99,8 +105,6 @@ pub struct Street {
     next_local: u16,
     choose_at: u64,
     empty_at: u64,
-    /// Our own game was told to make fewer, at some time in this world.
-    touched: bool,
     /// The other players there in the last frame, and until when their street and ours are sorted.
     known: BTreeSet<u16>,
     meets_until: u64,
@@ -127,7 +131,6 @@ impl Default for Street {
             next_local: LOCALS,
             choose_at: 0,
             empty_at: 0,
-            touched: false,
             known: BTreeSet::new(),
             meets_until: 0,
             came_at: 0,
@@ -172,17 +175,7 @@ impl Street {
         self.go.clear();
         self.full = false;
         self.areas.step(&[]);
-        self.fill(g, 1.0);
-        self.touched = false;
-    }
-
-    fn fill(&mut self, g: &mut impl Game, share: f32) {
-        // Every frame from the first time on: fewer is asked for a frame at a time, and what was
-        // told to go is looked after there.
-        self.touched |= share < 1.0;
-        if self.touched {
-            g.fill_streets(share);
-        }
+        g.fill_streets(1.0);
     }
 
     /// One frame, before [`Cars::update`]. `me`: my number; `others`: the other players and where
@@ -229,7 +222,7 @@ impl Street {
         self.known = rest.iter().map(|o| o.0).collect();
 
         if self.choose_at <= now {
-            self.choose_at = now + CHOOSE_EVERY_MS;
+            self.choose_at = now + if rest.is_empty() { LOOK_EVERY_MS } else { CHOOSE_EVERY_MS };
             self.choose(g, now, me, &rest, view, cars, out);
         }
         self.make_room(g, now, ped, me, &rest, view, cars);
@@ -257,14 +250,16 @@ impl Street {
                 view.passers
             );
         }
-        self.fill(g, if self.full { 0.0 } else if none { 1.0 } else { part });
+        // Every frame: fewer is asked for a frame at a time, and what was told to go is looked after
+        // there.
+        g.fill_streets(if self.full { 0.0 } else if none { 1.0 } else { part });
+        let riding = g.vehicle_of(ped);
+        self.last_car = riding.or(self.last_car);
         // The police after the player are the game's own too: not while they are.
         if self.empty_at > now || self.go.is_empty() || g.facts(ped).stars > 0 {
             return;
         }
         self.empty_at = now + EMPTY_EVERY_MS;
-        let riding = g.vehicle_of(ped);
-        self.last_car = riding.or(self.last_car);
         let boarding = g.boarding(ped).and_then(|v| v.0);
         let mut keep: Vec<Entity> = [self.last_car, boarding].into_iter().flatten().collect();
         keep.extend(self.people.values().map(|p| p.ped).chain(cars.street()));
@@ -326,12 +321,20 @@ impl Street {
     #[allow(clippy::too_many_arguments)]
     fn choose(&mut self, g: &mut impl Game, now: u64, me: (u32, [f32; 3]), others: &[Other], view: &View, cars: &mut Cars, out: &mut Vec<Outgoing>) {
         self.go.clear();
-        let near = match others {
-            [] => Some(Vec::new()),
-            _ => g.streets(me.1, LOOK_M),
-        };
         // It cannot be told now: as it was.
-        let Some(near) = near else { return };
+        let Some(mut near) = g.streets(me.1, LOOK_M) else { return };
+        // Shared or not, they go from here, and so from the others'.
+        let driven = self.driven(&near);
+        near.retain(|n| {
+            let goes = driven.contains(&n.handle) || n.ride.is_some_and(|r| driven.contains(&r.vehicle));
+            if goes {
+                self.go.push(n.handle);
+            }
+            !goes
+        });
+        if others.is_empty() {
+            near.clear();
+        }
         for p in std::mem::take(&mut self.adopted) {
             match near.iter().find(|n| n.handle == p.ped) {
                 Some(n) => drop(self.people.insert(n.id, p)),
@@ -436,6 +439,17 @@ impl Street {
             }
         }
         self.give(now, me.1, others, &near, view, cars, out);
+    }
+
+    /// The vehicles the game's own people drive about. One with a player, a script's person or a guard
+    /// aboard, or that the player had or gets in, is none of them.
+    fn driven(&self, near: &[Near]) -> BTreeSet<Entity> {
+        let aboard = |n: &Near| n.ride.map(|r| r.vehicle);
+        let theirs = |n: &Near| n.player || n.mission || self.posts.contains(&n.handle);
+        let not: BTreeSet<Entity> = near.iter().filter(|n| theirs(n)).filter_map(aboard).chain(self.last_car).collect();
+        let drives = |n: &&Near| n.kind == Kind::Person && !n.dead && n.ride.is_some_and(|r| r.seat == i32::from(DRIVER));
+        let made: BTreeSet<Entity> = near.iter().filter(|n| n.kind == Kind::Vehicle && !n.mission && !n.train).map(|n| n.handle).collect();
+        near.iter().filter(drives).filter_map(aboard).filter(|v| made.contains(v) && !not.contains(v)).collect()
     }
 
     /// Those this player goes away from while another stays near them. A vehicle goes with its people.
@@ -571,14 +585,39 @@ pub(crate) mod tests {
         r.add(someone(1, Kind::Person, 5.0));
         let out: Vec<_> = (0..10).flat_map(|_| r.step(4, &[])).collect();
         assert!(!out.iter().any(|o| matches!(o, Outgoing::Claim { .. })), "{out:?}");
-        assert!(r.g.filled.is_empty() && r.g.emptied.is_empty());
+        assert!(r.g.filled.iter().all(|f| *f == 1.0) && r.g.emptied.is_empty());
+    }
+
+    #[test]
+    fn nobody_drives_about_but_scripts_and_players() {
+        let mut r = Run::new();
+        let sits = |id: u32, car: u64, seat: i32| Near { ride: Some(Ride { vehicle: [car, 0], seat }), ..someone(id, Kind::Person, 20.0) };
+        for (id, x) in [(1, 20.0), (2, 30.0), (3, 40.0), (4, 50.0), (5, 60.0), (6, 70.0)] {
+            r.add(someone(id, Kind::Vehicle, x));
+        }
+        // 1: one of the game's own at the wheel, and a passenger. 2: parked. 3: an event's. 4: a
+        // player's lift. 5: somebody sits in it. 6: someone's guard.
+        for p in [sits(11, 1, -1), sits(12, 1, 0), Near { mission: true, ..sits(13, 3, -1) }, sits(14, 4, -1), Near { player: true, ..sits(15, 4, 0) }, sits(16, 5, 0), sits(17, 6, -1)] {
+            r.add(p);
+        }
+        r.add(someone(20, Kind::Person, 8.0));
+        r.s.posts.insert([17, 0]);
+        for others in [&[][..], &[(9u16, [30.0, 0.0, 10.0])][..]] {
+            r.g.emptied.clear();
+            (0..12).for_each(|_| drop(r.step(4, others)));
+            for id in [1, 11, 12] {
+                assert!(goes(&r, id) && !r.cars.shares([id, 0]) && r.s.net_of([id, 0]).is_none(), "{id}");
+            }
+            assert!((2..7).chain([13, 14, 16, 17, 20]).all(|id| !goes(&r, id)));
+        }
+        assert!((2..5).all(|id| r.cars.shares([id, 0])), "what stays is shared");
     }
 
     #[test]
     fn what_another_player_sees_is_shared_with_who_sits_where() {
         let mut r = Run::new();
         r.add(someone(1, Kind::Vehicle, 20.0));
-        let driver = Near { ride: Some(Ride { vehicle: [1, 0], seat: -1 }), ..someone(2, Kind::Person, 20.0) };
+        let driver = Near { ride: Some(Ride { vehicle: [1, 0], seat: 0 }), ..someone(2, Kind::Person, 20.0) };
         r.add(driver);
         r.add(someone(3, Kind::Person, 8.0));
         // Not ours to share: a script's, a player, a dead person, one nobody else is near of.
@@ -591,9 +630,9 @@ pub(crate) mod tests {
         assert_eq!(out.iter().filter(|o| matches!(o, Outgoing::Claim { .. })).count(), 3, "{out:?}");
         assert!(!out.iter().any(|o| matches!(o, Outgoing::Release { .. })), "{out:?}");
         let car = r.cars.net_of([1, 0]).unwrap();
-        assert!(out.iter().any(|o| matches!(o, Outgoing::NodeOf { node: NODE_VEHICLE, data, .. } if *data == seventh_proto::vehicle(car, -1))));
+        assert!(out.iter().any(|o| matches!(o, Outgoing::NodeOf { node: NODE_VEHICLE, data, .. } if *data == seventh_proto::vehicle(car, 0))));
         assert!(out.iter().any(|o| matches!(o, Outgoing::MoveOf { net, .. } if *net == car)));
-        assert!(r.g.emptied.is_empty() && r.g.filled.is_empty(), "this game goes on making them");
+        assert!(r.g.emptied.is_empty() && r.g.filled.iter().all(|f| *f == 1.0), "this game goes on making them");
         // One dies: the others are told.
         r.g.street.iter_mut().find(|n| n.id == 3).unwrap().dead = true;
         let out: Vec<_> = (0..4).flat_map(|_| r.step(4, &other)).collect();
@@ -618,7 +657,7 @@ pub(crate) mod tests {
         let other = [(2u16, [10.0, 0.0, 10.0])];
         r.g.facts.stars = 2;
         let out: Vec<_> = (0..5).flat_map(|_| r.step(4, &other)).collect();
-        assert_eq!(out.iter().filter(|o| matches!(o, Outgoing::Claim { .. })).count(), 1, "the one off their place alone: {out:?}");
+        assert_eq!(out.iter().filter(|o| matches!(o, Outgoing::Claim { .. })).count(), 0, "one is in their place, the other seen by nobody: {out:?}");
         assert!(r.g.filled.iter().all(|f| *f == 0.0) && r.g.filled.len() == 5 && r.g.emptied.is_empty());
         r.g.facts.stars = 0;
         r.g.getting_in = Some((Some([9, 0]), -1));
@@ -647,7 +686,7 @@ pub(crate) mod tests {
         let mut r = Run::new();
         // Off our own place and in theirs, whose game has a whole street there.
         r.add(someone(1, Kind::Vehicle, 220.0));
-        r.add(someone(2, Kind::Vehicle, 30.0));
+        r.add(someone(2, Kind::Vehicle, 100.0));
         let other = [(9u16, [250.0, 0.0, 10.0])];
         (0..4).for_each(|_| drop(r.step(4, &other)));
         assert!(goes(&r, 1) && !goes(&r, 2));
@@ -671,7 +710,7 @@ pub(crate) mod tests {
         let mut r = Run::new();
         let car = [70, 0];
         r.g.add_vehicle(car, 0x70, AT);
-        r.view.cars.push(crate::cars::CarInfo { net: 50, model: None, pose: None, ahead: None, condition: None });
+        r.view.cars.push(crate::cars::CarInfo { net: 50, model: None, pose: None, ahead: None, condition: None, paint: None });
         // The other drives, this player with the lower number sits beside.
         r.view.riders.push((9, 50, -1));
         let other = [(9u16, AT)];
@@ -686,7 +725,7 @@ pub(crate) mod tests {
         r.cars.sits_for_test(50, -1);
         r.view.riders.push((2, 50, 0));
         drop(r.step(4, &[(2, AT)]));
-        assert!(r.g.filled.is_empty(), "all of it ours");
+        assert!(r.g.filled.iter().all(|f| *f == 1.0), "all of it ours");
     }
 
     #[test]
@@ -694,7 +733,7 @@ pub(crate) mod tests {
         let mut r = Run::new();
         r.add(someone(1, Kind::Vehicle, 40.0));
         let pose = Some(Pose { pos: [41.0, 0.0, 10.0], ..Pose::default() });
-        r.view.cars.push(crate::cars::CarInfo { net: 50, model: None, pose, ahead: pose, condition: None });
+        r.view.cars.push(crate::cars::CarInfo { net: 50, model: None, pose, ahead: pose, condition: None, paint: None });
         r.view.owners.insert(50, 9);
         drop(r.step(4, &[(9, [60.0, 0.0, 10.0])]));
         assert!(!r.cars.shares([1, 0]) && goes(&r, 1), "theirs is known already");
@@ -704,7 +743,7 @@ pub(crate) mod tests {
     fn who_goes_away_gives_what_stays_with_the_other() {
         let mut r = Run::new();
         r.add(someone(1, Kind::Vehicle, 20.0));
-        r.add(Near { ride: Some(Ride { vehicle: [1, 0], seat: -1 }), ..someone(2, Kind::Person, 20.0) });
+        r.add(Near { ride: Some(Ride { vehicle: [1, 0], seat: 0 }), ..someone(2, Kind::Person, 20.0) });
         r.add(someone(3, Kind::Person, 15.0));
         let other = [(9u16, [30.0, 0.0, 10.0])];
         (0..8).for_each(|_| drop(r.step(4, &other)));
@@ -719,7 +758,7 @@ pub(crate) mod tests {
         r.view.owned.clear();
         r.view.mine.clear();
         let nets = given;
-        r.view.cars.push(crate::cars::CarInfo { net: r.cars.net_of([1, 0]).unwrap(), model: None, pose: None, ahead: None, condition: None });
+        r.view.cars.push(crate::cars::CarInfo { net: r.cars.net_of([1, 0]).unwrap(), model: None, pose: None, ahead: None, condition: None, paint: None });
         let out: Vec<_> = (0..4).flat_map(|_| r.step(4, &other)).collect();
         assert!(r.g.deleted.contains(&[2, 0]) && r.g.deleted.contains(&[3, 0]), "{nets:?}");
         assert!(!out.iter().any(|o| matches!(o, Outgoing::Release { .. })), "{out:?}");
@@ -733,12 +772,12 @@ pub(crate) mod tests {
         let model = Some(Model { model: 0x101, look: 0 });
         r.g.loaded_models.extend([0x101, 0x55]);
         let pose = Some(Pose { pos: [20.0, 0.0, 10.0], vel: [9.0, 0.0, 0.0], ..Pose::default() });
-        r.view.cars.push(crate::cars::CarInfo { net: car, model, pose, ahead: pose, condition: None });
+        r.view.cars.push(crate::cars::CarInfo { net: car, model, pose, ahead: pose, condition: None, paint: None });
         r.view.driven.insert(car);
         let other = [(2u16, [30.0, 0.0, 10.0])];
         for _ in 0..40 {
             drop(r.step(4, &other));
-            let seat = Some(crate::remotes::Seat { car: r.cars.handle(car), seat: -1 });
+            let seat = Some(crate::remotes::Seat { car: r.cars.handle(car), seat: 0 });
             let info = crate::remotes::RemoteInfo {
                 net: driver, look: None, manner: Default::default(), pose, seat, way: None, dead: false,
                 npc: Some(Model { model: 0x55, look: 0 }), fresh: true,
@@ -750,11 +789,11 @@ pub(crate) mod tests {
         r.view.cars.clear();
         r.view.owned.extend([car, driver]);
         r.g.street.push(Near { handle: v, ..someone(v[0] as u32, Kind::Vehicle, 20.0) });
-        r.g.street.push(Near { handle: p, ride: Some(Ride { vehicle: v, seat: -1 }), ..someone(p[0] as u32, Kind::Person, 20.0) });
+        r.g.street.push(Near { handle: p, ride: Some(Ride { vehicle: v, seat: 0 }), ..someone(p[0] as u32, Kind::Person, 20.0) });
         let out: Vec<_> = (0..12).flat_map(|_| r.step(4, &other)).collect();
-        assert!(r.g.log.contains(&format!("real {p:?} true {:?}", Some(v))), "{:?}", r.g.log);
+        assert!(r.g.log.contains(&format!("real {p:?} true None")), "{:?}", r.g.log);
         assert!(!out.iter().any(|o| matches!(o, Outgoing::Release { .. } | Outgoing::Claim { .. })), "{out:?}");
-        assert!(out.iter().any(|o| matches!(o, Outgoing::NodeOf { net, node: NODE_VEHICLE, data } if *net == driver && *data == seventh_proto::vehicle(car, -1))));
+        assert!(out.iter().any(|o| matches!(o, Outgoing::NodeOf { net, node: NODE_VEHICLE, data } if *net == driver && *data == seventh_proto::vehicle(car, 0))));
         assert!(out.iter().any(|o| matches!(o, Outgoing::MoveOf { net, .. } if *net == car)));
         assert!(r.g.let_go.contains(&v) && !r.g.deleted.contains(&v) && !r.g.deleted.contains(&p));
     }
@@ -769,7 +808,7 @@ pub(crate) mod tests {
         r.g.seated.insert([2, 0], ([1, 0], -1));
         r.view.owned.remove(&net);
         let pose = Some(Pose { pos: [20.0, 0.0, 10.0], ..Pose::default() });
-        r.view.cars.push(crate::cars::CarInfo { net, model: Some(Model { model: 0x101, look: 0 }), pose, ahead: pose, condition: None });
+        r.view.cars.push(crate::cars::CarInfo { net, model: Some(Model { model: 0x101, look: 0 }), pose, ahead: pose, condition: None, paint: None });
         r.view.riders.push((9, net, -1));
         let out: Vec<_> = (0..6).flat_map(|_| r.step(4, &other)).collect();
         assert!(r.g.log.contains(&format!("get out {:?}", [2u64, 0])));

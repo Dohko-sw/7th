@@ -1,6 +1,6 @@
 [package]
 name = "seventh-launcher"
-version = "0.9.9"
+version = "0.9.9+1"
 edition = "2024"
 publish = false
 description = "7th launcher: the private fork's launcher, a new interface on the larp-launcher library"

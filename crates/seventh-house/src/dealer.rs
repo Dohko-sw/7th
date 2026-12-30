@@ -17,6 +17,10 @@ pub const HOME: &str = "car.home";
 pub const BUY: &str = "car.buy";
 /// [`Give`]: one of theirs given up for good; answers [`Showroom`].
 pub const DROP: &str = "car.drop";
+/// [`Register`]: the vehicle one drives is in one's name from then on; answers [`Registered`]. Asked
+/// by the game, at a paint shop. What is in nobody's name is kept in no garage.
+pub const REGISTER: &str = "car.register";
+pub const REGISTER_PRICE: i64 = 2_000;
 /// The page to its own game: `{"at":[x,y]}`, that point on the map.
 pub const WAY: &str = "ui.way";
 /// In front of a refusal that is to be shown as it is.
@@ -98,6 +102,22 @@ pub struct Buy {
     pub home: i64,
     /// By card, else in cash.
     pub card: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Register {
+    /// As it was shown: another one is refused.
+    pub price: i64,
+    /// By card, else in cash.
+    pub card: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Registered {
+    /// [`Owned::id`].
+    pub id: i64,
+    /// What is on the account now.
+    pub money: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

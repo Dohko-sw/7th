@@ -33,10 +33,13 @@ const fn id(hash: u64, name: &'static str, cells: usize) -> Id {
 const PED_DENSITY: Id = id(0x20E1_0293_D13A_DD21, "SET_PED_DENSITY_MULTIPLIER_THIS_FRAME", 1);
 const SCENARIO_DENSITY: Id = id(0x5E3F_C767_85AA_9EBC, "SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME", 1);
 const WANDERING_DENSITY: Id = id(0x1DF5_91DA_54F2_AAC0, "_SET_WANDERING_PED_DENSITY_MULTIPLIER_THIS_FRAME", 1);
-/// Those of the roads and the parked ones.
+/// Those that drive about. The first two are how FasterMP empties the roads (GPL-3.0).
 const VEHICLE_DENSITY: Id = id(0x03D8_4ECC_9F9C_8B14, "SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME", 1);
+const RANDOM_DENSITY: Id = id(0x6F1E_15F3_E06E_2BBB, "SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME", 1);
+/// Those that are parked.
+const PARKED_DENSITY: Id = id(0xC729_E2B5_0120_5689, "SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME", 1);
 const ROADS_DENSITY: Id = id(0x48E2_4B32_73B0_167D, "_SET_VEHICLE_DENSITY_MULTIPLIER_ON_ROADS_THIS_FRAME", 1);
-/// `(f)`, kept until set again.
+/// `(f)`, kept until set again. The second sets two: of those that drive about, and of the parked.
 const PEOPLE_CAP: Id = id(0x370C_EFE9_9581_8886, "_SET_MAX_AMBIENT_PED_DENSITY_MULTIPLIER", 1);
 const TRAFFIC_CAP: Id = id(0x5500_241F_DEFF_E663, "_SET_VEHICLE_DENSITY_MULTIPLIER_CAP", 1);
 /// `(v min, v max, b on, b)`: where cars are parked.
@@ -58,11 +61,13 @@ const FIT_ITEM: Id = id(0xF8D9_720A_B963_3C40, "_ADD_MOD_ITEM_TO_VEHICLE", 3);
 const UNFIT_ITEM: Id = id(0xBAF4_5734_DD93_7C4E, "_REMOVE_MOD_ITEM_FROM_VEHICLE", 3);
 
 /// Every command this module calls.
-pub const COMMANDS: [Id; 18] = [
+pub const COMMANDS: [Id; 20] = [
     PED_DENSITY,
     SCENARIO_DENSITY,
     WANDERING_DENSITY,
     VEHICLE_DENSITY,
+    RANDOM_DENSITY,
+    PARKED_DENSITY,
     ROADS_DENSITY,
     PEOPLE_CAP,
     TRAFFIC_CAP,
@@ -683,6 +688,8 @@ struct Making {
     /// The caps as the game had them, while ours are in place, and what ours are.
     people: Option<(f32, f32)>,
     traffic: Option<(f32, f32)>,
+    /// The one of those that drive about as the game had it, while they have their own.
+    roads: Option<f32>,
     said: u64,
     none_since: Option<u64>,
     /// When the parked cars, trains, boats and patrols were last turned off.
@@ -1069,26 +1076,30 @@ impl Crowd {
 
     // ---- how many the game makes ----------------------------------------------------------------
 
-    /// How many people and vehicles the game makes of its own, from 0.0 (none) to 1.0 (as many as it
-    /// likes), once a frame. It takes nobody away: [`Crowd::clear`] does, while this is at 0. At 1.0
-    /// all is as it was; call it so once before leaving the online world.
-    pub fn populate(&mut self, people: f32, traffic: f32, command: Command) {
-        self.populate_at(self.now(), people, traffic, command);
+    /// How many people, parked vehicles and vehicles that drive about the game makes of its own, from
+    /// 0.0 (none) to 1.0 (as many as it likes), once a frame. It takes nobody away: [`Crowd::clear`]
+    /// does, while this is at 0. At 1.0 all is as it was.
+    pub fn populate(&mut self, people: f32, traffic: f32, roads: f32, command: Command) {
+        self.populate_at(self.now(), people, traffic, roads, command);
     }
 
-    fn populate_at(&mut self, now: u64, people: f32, traffic: f32, mut command: Command) {
+    fn populate_at(&mut self, now: u64, people: f32, traffic: f32, roads: f32, mut command: Command) {
         let share = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 1.0 };
         let (people, traffic) = (share(people), share(traffic));
+        let roads = share(roads).min(traffic);
         self.settle(now, &mut command);
         if people < 1.0 {
             for i in [PED_DENSITY, SCENARIO_DENSITY, WANDERING_DENSITY] {
                 run(&mut command, i, &[f32_cell(people)]);
             }
         }
-        if traffic < 1.0 {
-            for i in [VEHICLE_DENSITY, ROADS_DENSITY] {
-                run(&mut command, i, &[f32_cell(traffic)]);
+        if roads < 1.0 {
+            for i in [VEHICLE_DENSITY, RANDOM_DENSITY, ROADS_DENSITY] {
+                run(&mut command, i, &[f32_cell(roads)]);
             }
+        }
+        if traffic < 1.0 {
+            run(&mut command, PARKED_DENSITY, &[f32_cell(traffic)]);
         }
         // What is set for a frame is lost if the game starts its frame after us; the caps are not.
         let again = now.saturating_sub(self.making.said) >= CAPS_AGAIN_MS;
@@ -1101,7 +1112,20 @@ impl Crowd {
         };
         let (people_at, traffic_at) = (self.places.people_cap, self.places.traffic_cap);
         cap(&mut self.making.people, people, again, PEOPLE_CAP, || known(people_at), &mut command);
-        cap(&mut self.making.traffic, traffic, again, TRAFFIC_CAP, || known(traffic_at), &mut command);
+        let was = self.making.roads.unwrap_or_else(|| known(traffic_at));
+        cap(&mut self.making.traffic, traffic, again, TRAFFIC_CAP, || was, &mut command);
+        // No command sets the cap of those that drive about alone.
+        if self.caps {
+            let want = if roads < traffic {
+                self.making.roads = Some(was);
+                Some(was * roads)
+            } else {
+                self.making.roads.take().map(|was| was * traffic)
+            };
+            if let Some(want) = want.filter(|w| read::<f32>(traffic_at) != Some(*w)) {
+                crate::engine::write_f32(traffic_at, want);
+            }
+        }
 
         if traffic > 0.0 {
             self.making.none_since = None;
@@ -1767,7 +1791,7 @@ mod tests {
         }
         // From then on only the frames go by.
         for now in (1_516..4_000).step_by(16) {
-            c.populate_at(now, 1.0, 1.0, &mut |h, a| asked.take(h, a));
+            c.populate_at(now, 1.0, 1.0, 1.0, &mut |h, a| asked.take(h, a));
         }
         let all = std::mem::take(&mut asked.0);
         assert_eq!(all.iter().filter(|a| a.0 == "DELETE_PED").count(), TRIES as usize);
@@ -1803,21 +1827,21 @@ mod tests {
         let mut c = f.crowd();
         let mut asked = Asked::default();
         let mut at = |now: u64, people: f32, traffic: f32| {
-            c.populate_at(now, people, traffic, &mut |h, a| asked.take(h, a));
+            c.populate_at(now, people, traffic, traffic, &mut |h, a| asked.take(h, a));
             std::mem::take(&mut asked.0)
         };
         let one = |v: f32| vec![f32_cell(v)];
         assert!(at(0, 1.0, 1.0).is_empty(), "the game's own, untouched");
         let first = at(16, 0.0, 0.5);
-        assert_eq!(first.len(), 7);
+        assert_eq!(first.len(), 9);
         assert!(first.contains(&(PEOPLE_CAP.name, one(0.0))) && first.contains(&(TRAFFIC_CAP.name, one(1.0))));
-        assert_eq!(at(32, 0.0, 0.5).len(), 5, "the frame's only");
+        assert_eq!(at(32, 0.0, 0.5).len(), 7, "the frame's only");
         assert_eq!(at(48, 0.0, 0.0).last(), Some(&(TRAFFIC_CAP.name, one(0.0))));
         assert!(!at(3_000, 0.0, 0.0).iter().any(|a| a.0 == GENERATORS.name));
         let off = at(3_048, 0.0, 0.0);
         let parked = off.iter().find(|a| a.0 == GENERATORS.name).unwrap();
         assert_eq!(parked.1[4..], [0, 0]);
-        assert_eq!(off.iter().filter(|a| a.0.contains("RANDOM") && a.1 == [0]).count(), 3);
+        assert_eq!(off.iter().filter(|a| a.0.contains("RANDOM") && !a.0.contains("DENSITY") && a.1 == [0]).count(), 3);
         assert!(at(5_100, 0.0, 0.0).contains(&(PEOPLE_CAP.name, one(0.0))), "said again");
         assert!(!at(63_000, 0.0, 0.0).iter().any(|a| a.0 == GENERATORS.name));
         assert!(at(63_100, 0.0, 0.0).iter().any(|a| a.0 == GENERATORS.name));
@@ -1832,6 +1856,29 @@ mod tests {
         // Another player's street passed through: the parked cars are not touched.
         at(70_016, 1.0, 0.0);
         assert_eq!(at(71_000, 1.0, 1.0), [(TRAFFIC_CAP.name, one(2.0))]);
+    }
+
+    #[test]
+    fn nobody_drives_about_while_the_rest_is_the_games() {
+        let mut f = Fake::new();
+        f.root.put(12 * 8, 2.0f32);
+        let mut c = f.crowd();
+        let roads = |c: &Crowd| read::<f32>(c.places.traffic_cap).unwrap();
+        let mut asked = Asked::default();
+        for now in [0, 16, 5_000, 70_000] {
+            c.populate_at(now, 1.0, 1.0, 0.0, &mut |h, a| asked.take(h, a));
+            let all = std::mem::take(&mut asked.0);
+            let names: Vec<_> = all.iter().map(|a| a.0).collect();
+            assert_eq!(names, [VEHICLE_DENSITY.name, RANDOM_DENSITY.name, ROADS_DENSITY.name], "neither people, parked cars nor trains");
+            assert!(all.iter().all(|a| a.1 == [0]));
+            assert_eq!(roads(&c), 0.0);
+        }
+        // Another player's game makes this street.
+        c.populate_at(70_016, 0.5, 0.5, 0.0, &mut |h, a| asked.take(h, a));
+        assert!(asked.0.contains(&(TRAFFIC_CAP.name, vec![f32_cell(1.0)])), "half of what the game had");
+        assert_eq!(roads(&c), 0.0);
+        c.populate_at(70_032, 1.0, 1.0, 1.0, &mut |h, a| asked.take(h, a));
+        assert_eq!(roads(&c), 2.0);
     }
 
     /// A list as the title keeps one, its entries by key, and what an entry holds.

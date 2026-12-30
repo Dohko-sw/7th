@@ -39,7 +39,7 @@ fn side(bones: usize) -> Side {
         model: None,
         seat: None,
         way: None,
-        condition: None,
+        condition: None, paint: None,
         dead: false,
         timeline: Timeline::default(),
         last_rx: 0,

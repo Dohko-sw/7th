@@ -19,7 +19,7 @@ use seventh_proto::{ENTITY_VEHICLE, EVENT_ENTER_VEHICLE, EVENT_LEAVE_VEHICLE, Mo
 
 use crate::condition::{Change, Shown, Told};
 use crate::crowd::{Kind, Near};
-use seventh_proto::NODE_CONDITION;
+use seventh_proto::{NODE_CONDITION, NODE_PAINT};
 use seventh_proto::condition::{C_ENGINE, C_WRECK, Condition};
 use crate::engine::PedTask;
 use crate::guest::Guest;
@@ -72,6 +72,9 @@ const KEEP_EVERY_MS: u64 = 2_000;
 const STATE_MS: u64 = 100;
 const STATE_STANDS_MS: u64 = 1_000;
 const STATE_STREET_MS: u64 = 100;
+/// How often a vehicle's colours are looked at, and how often a copy is asked to have them.
+const LOOK_EVERY_MS: u64 = 1_000;
+const LOOK_TRIES: u8 = 5;
 
 /// The pedals of the players' copies nearer than this are pressed. Those of the street's, many, only
 /// while they roll by themselves: standing or placed, the handbrake of their idle driver does.
@@ -91,6 +94,8 @@ pub struct CarInfo {
     /// Where it is now, as far as its last speed says.
     pub ahead: Option<Pose>,
     pub condition: Option<Condition>,
+    /// What it was painted since it was made.
+    pub paint: Option<[u32; 2]>,
 }
 
 /// What the tick knows of vehicles this frame.
@@ -133,6 +138,8 @@ struct Mine {
     street: bool,
     told: Told,
     read_at: u64,
+    paint: [u32; 2],
+    look_at: u64,
 }
 
 #[derive(Debug, Default)]
@@ -152,8 +159,43 @@ struct Copy {
     kept_at: Option<u64>,
     /// Has the paint and parts it should.
     painted: bool,
+    colours: Colours,
     shown: Shown,
     pressed: bool,
+}
+
+/// The variant and the paints a copy was last asked to have, until it has them.
+#[derive(Debug, Default)]
+struct Colours {
+    look: u32,
+    paint: [u32; 2],
+    tries: u8,
+    at: u64,
+}
+
+impl Colours {
+    /// `empty`: nobody sits in it, for another variant is put on as a whole.
+    fn step(&mut self, g: &mut impl Game, now: u64, net: u16, car: Entity, look: u32, paint: [u32; 2], empty: bool) {
+        if (self.look, self.paint) != (look, paint) {
+            *self = Colours { look, paint, ..Colours::default() };
+        }
+        if self.tries >= LOOK_TRIES || now < self.at {
+            return;
+        }
+        self.at = now + LOOK_EVERY_MS;
+        if look != 0 && g.preset(car) != Some(look) {
+            if empty {
+                self.tries += 1;
+                g.apply_preset(car, look);
+                if self.tries == LOOK_TRIES {
+                    tracing::info!("online: vehicle {net} does not take its colours {look:#010x}: the game has {:x?}", g.preset(car));
+                }
+            }
+        } else if paint != [0; 2] && g.paint(car) != Some(paint) {
+            self.tries += 1;
+            g.apply_paint(car, paint);
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -258,7 +300,7 @@ impl Cars {
         let local = self.next_local;
         out.push(Outgoing::Claim { local, kind: ENTITY_VEHICLE });
         let model = Model { model, look: g.preset(car).unwrap_or(0) };
-        self.mine.push(Mine { car, local, net: None, asked_at: now, model, said: false, sent: None, used_at: now, street, told: Told::default(), read_at: 0 });
+        self.mine.push(Mine { car, local, net: None, asked_at: now, model, said: false, sent: None, used_at: now, street, told: Told::default(), read_at: 0, paint: [0; 2], look_at: 0 });
     }
 
     /// It stands on a parking place now ([`crate::homes`]): no longer the player's to share.
@@ -370,6 +412,18 @@ impl Cars {
                 continue;
             }
             m.read_at = now;
+            // Known a while after it was made, and another once it was repainted.
+            if m.said && now.saturating_sub(m.look_at) >= LOOK_EVERY_MS {
+                m.look_at = now;
+                if let Some(look) = g.preset(m.car).filter(|l| *l != m.model.look) {
+                    m.model.look = look;
+                    out.push(Outgoing::NodeOf { net, node: NODE_MODEL, data: m.model.encode() });
+                }
+                if let Some(paint) = g.paint(m.car).filter(|p| *p != m.paint) {
+                    m.paint = paint;
+                    out.push(Outgoing::NodeOf { net, node: NODE_PAINT, data: seventh_proto::paint(paint) });
+                }
+            }
             let me = Some(ped).filter(|_| mine && g.in_seat(m.car, DRIVER as i32) == Some(ped));
             let Some(mut c) = g.condition(m.car, m.told.open(), me) else { continue };
             if me.is_none() {
@@ -390,6 +444,7 @@ impl Cars {
             for m in &mut self.mine {
                 (m.net, m.said, m.sent, m.asked_at) = (None, false, None, now);
                 m.told = Told::default();
+                (m.paint, m.look_at) = Default::default();
                 self.next_local = self.next_local.wrapping_add(1).max(1);
                 m.local = self.next_local;
                 out.push(Outgoing::Claim { local: m.local, kind: ENTITY_VEHICLE });
@@ -467,8 +522,8 @@ impl Cars {
             if street {
                 g.let_go(car);
             }
-            let model = Model { model, look: 0 };
-            self.mine.push(Mine { car, local: 0, net: Some(net), asked_at: now, model, said: true, sent: None, used_at: now, street, told: Told::anew(), read_at: 0 });
+            let model = Model { model, look: g.preset(car).unwrap_or(0) };
+            self.mine.push(Mine { car, local: 0, net: Some(net), asked_at: now, model, said: true, sent: None, used_at: now, street, told: Told::anew(), read_at: 0, paint: [0; 2], look_at: 0 });
         }
         // Answered too late, or from before a loading: nobody has it.
         for &net in view.owned.iter().filter(|n| !self.people.contains(n) && !self.mine.iter().any(|m| m.net == Some(**n))) {
@@ -570,6 +625,10 @@ impl Cars {
                 g.keep_vehicle(car, true);
             }
             let driven = view.driven.contains(&v.net);
+            if c.made {
+                let empty = riding != Some(car) && !view.riders.iter().any(|r| r.1 == v.net);
+                c.colours.step(g, now, v.net, car, model.look, v.paint.unwrap_or_default(), empty);
+            }
             if let Some(want) = v.condition {
                 if let Some(horn) = c.shown.horn(&want) {
                     g.change(car, horn);
@@ -1038,7 +1097,7 @@ mod tests {
     }
 
     fn info(net: u16, x: f32) -> CarInfo {
-        CarInfo { net, model: Some(Model { model: 5, look: 0 }), pose: Some(pose(x, 0.0)), ahead: Some(pose(x, 0.0)), condition: None }
+        CarInfo { net, model: Some(Model { model: 5, look: 0 }), pose: Some(pose(x, 0.0)), ahead: Some(pose(x, 0.0)), condition: None, paint: None }
     }
 
     fn world() -> (FakeGame, Cars) {
@@ -1108,6 +1167,59 @@ mod tests {
         g.seated.clear();
         g.existing.remove(&CAR);
         assert_eq!(step(&mut c, &mut g, 3032, &view), [Outgoing::Release { net: 41 }]);
+    }
+
+    #[test]
+    fn the_colours_are_told_when_they_are_known_and_when_they_change() {
+        let (mut g, mut c) = world();
+        let mut view = View { session: 1, ..View::default() };
+        g.seated.insert(ME, (CAR, -1));
+        // Just made: the game does not say yet what it is.
+        g.presets.insert(CAR, 0);
+        step(&mut c, &mut g, 1_000, &view);
+        view.mine.insert(1, 40);
+        view.owned.insert(40);
+        step(&mut c, &mut g, 1_016, &view);
+        let looks = |out: &[Outgoing]| -> Vec<(u8, Vec<u8>)> {
+            let of = out.iter().filter_map(|o| if let Outgoing::NodeOf { net: 40, node, data } = o { Some((*node, data.clone())) } else { None });
+            of.filter(|n| matches!(n.0, NODE_MODEL | NODE_PAINT)).collect()
+        };
+        g.presets.insert(CAR, 77);
+        let mut run = |g: &mut FakeGame, from: u64| (0..30).flat_map(|i| step(&mut c, g, from + i * 100, &view)).collect::<Vec<_>>();
+        assert_eq!(looks(&run(&mut g, 2_100)), [(NODE_MODEL, Model { model: 5, look: 77 }.encode())]);
+        g.paints.insert(CAR, [8, 9]);
+        assert_eq!(looks(&run(&mut g, 6_000)), [(NODE_PAINT, seventh_proto::paint([8, 9]))]);
+        assert!(looks(&run(&mut g, 10_000)).is_empty(), "once");
+    }
+
+    #[test]
+    fn a_copy_is_asked_for_its_colours_until_it_has_them() {
+        let (mut g, mut c) = world();
+        let mut view = View { session: 1, cars: vec![info(9, 5.0)], ..View::default() };
+        view.cars[0].model = Some(Model { model: 5, look: 77 });
+        view.cars[0].paint = Some([8, 0]);
+        let asked = |g: &FakeGame, what: &str| g.log.iter().filter(|l| l.starts_with(what)).count();
+        let mut now = 0;
+        let mut run = |g: &mut FakeGame, c: &mut Cars, view: &View, n: u32| (0..n).for_each(|_| {
+            now += 100;
+            step(c, g, now, view);
+        });
+        run(&mut g, &mut c, &view, 60);
+        let car = c.handle(9).unwrap();
+        assert_eq!((g.presets[&car], g.paints[&car], asked(&g, "preset"), asked(&g, "paint")), (77, [8, 0], 1, 1));
+        // Known better later, while someone is in it: once they are out.
+        view.cars[0].model = Some(Model { model: 5, look: 78 });
+        view.riders = vec![(3, 9, -1)];
+        run(&mut g, &mut c, &view, 30);
+        assert_eq!(asked(&g, "preset"), 1);
+        view.riders.clear();
+        run(&mut g, &mut c, &view, 30);
+        assert_eq!((g.presets[&car], asked(&g, "preset")), (78, 2));
+        // One the game will not put on is not asked for forever.
+        g.keeps_colours = true;
+        view.cars[0].model = Some(Model { model: 5, look: 79 });
+        run(&mut g, &mut c, &view, 200);
+        assert_eq!(asked(&g, "preset"), 2 + LOOK_TRIES as usize);
     }
 
     #[test]

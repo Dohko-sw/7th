@@ -629,19 +629,19 @@ pub fn paint(p: &mut Painter, behind: bool) {
         let server_now = sh.server_now(now);
         let mates: Vec<u16> = sh.party.iter().filter_map(|p| p.group.as_ref()).flat_map(|g| &g.members).map(|m| m.net).collect();
         let heist = crate::heist::on(&sh).cloned();
-        let tags: Vec<(String, Option<u16>, [f32; 3], bool)> = sh
+        let tags: Vec<(String, [f32; 3], bool)> = sh
             .remotes
             .values()
             .filter(|r| r.kind == seventh_proto::ENTITY_PLAYER)
             .filter_map(|r| {
                 let t = server_now?;
                 let pose = r.timeline.at(t.wrapping_sub(crate::tick::PEOPLE_DELAY_MS))?;
-                Some((r.name.clone(), r.level, pose.pos, r.net))
+                Some((r.name.clone(), pose.pos, r.net))
             })
             // The other side of a heist is not told where one is.
-            .filter_map(|(name, level, at, net)| match &heist {
-                Some((p, _)) => p.mates.iter().any(|m| m.net == net).then_some((name, level, at, true)),
-                None => Some((name, level, at, mates.contains(&net))),
+            .filter_map(|(name, at, net)| match &heist {
+                Some((p, _)) => p.mates.iter().any(|m| m.net == net).then_some((name, at, true)),
+                None => Some((name, at, mates.contains(&net))),
             })
             .collect();
         let badge = badge(&sh.state, sh.rtt_ms, sh.players_online(), sh.count.map(|c| c.1), sh.socket_error.as_deref());
@@ -663,7 +663,9 @@ pub fn paint(p: &mut Painter, behind: bool) {
         if !behind && !map_shows() {
             crate::rings::paint(p, cam, w, h);
         }
-        for (name, level, pos, mate) in &tags {
+        // With the game's own key for one's health, and gone with it.
+        let seen = crate::rank::meter().hud(now);
+        for (name, pos, mate) in tags.iter().filter(|_| seen > 0.0) {
             let dist = my_pos.map(|m| ((pos[0] - m[0]).powi(2) + (pos[1] - m[1]).powi(2) + (pos[2] - m[2]).powi(2)).sqrt());
             if dist.is_some_and(|d| d > TAG_RANGE_M) {
                 continue;
@@ -673,8 +675,10 @@ pub fn paint(p: &mut Painter, behind: bool) {
             if !(-0.1..=1.1).contains(&nx) || !(-0.1..=1.1).contains(&ny) {
                 continue;
             }
-            tag(p, nx * w, ny * h, name, *level, dist, *mate);
+            p.set_opacity(seen);
+            tag(p, nx * w, ny * h, name, *mate);
         }
+        p.set_opacity(1.0);
     }
 
     // The level, the chat and its input line, the badge.
@@ -718,19 +722,10 @@ pub fn paint(p: &mut Painter, behind: bool) {
     }
 }
 
-/// A player's name over their head, their level in its emblem before it; blue for one of the group.
-fn tag(p: &mut Painter, x: f32, y: f32, name: &str, level: Option<u16>, dist: Option<f32>, mate: bool) {
-    let far = dist.map(|d| format!("{d:.0} m")).unwrap_or_default();
-    let (nw, fw) = (p.measure(name, TAG, false), p.measure(&far, look::HINT, false));
-    let r = crate::rank::SMALL_R;
-    let lead = if level.is_some() { 2.0 * r + 6.0 } else { 0.0 };
-    let mut at = x - (lead + nw + 8.0 + fw) * 0.5;
-    if let Some(level) = level {
-        crate::rank::small(p, [at + r, y - 6.0], level);
-        at += lead;
-    }
-    look::outlined(p, name, at, y, TAG, if mate { look::BLUE } else { look::PAPER });
-    look::outlined(p, &far, at + nw + 8.0, y, look::HINT, look::SOFT);
+/// A player's name over their head, and nothing else; blue for one of the group.
+fn tag(p: &mut Painter, x: f32, y: f32, name: &str, mate: bool) {
+    let w = p.measure(name, TAG, false);
+    look::outlined(p, name, x - w * 0.5, y, TAG, if mate { look::BLUE } else { look::PAPER });
 }
 
 const TAG: TypeToken = TypeToken { size: 17.0, line: 24.0, semibold: true };
@@ -849,8 +844,8 @@ pub(crate) mod tests {
     #[test]
     fn name_tags_the_chat_and_the_corner_as_pictures() {
         shots("7-tags", |p| {
-            for (i, (name, level)) in [("Ana", Some(7)), ("Zoë", Some(128)), ("Marcus", Some(1000)), ("Invité", None)].into_iter().enumerate() {
-                tag(p, 700.0 + 170.0 * i as f32, 300.0 + 90.0 * i as f32, name, level, Some(12.0), i == 1);
+            for (i, name) in ["Ana", "Zoë", "Marcus", "Invité"].into_iter().enumerate() {
+                tag(p, 700.0 + 170.0 * i as f32, 300.0 + 90.0 * i as f32, name, i == 1);
             }
             let said = [("Zoë", "on se retrouve à la plage ?"), ("7th", "Lou est entré dans le monde"), ("Marcus", "j'arrive dans deux minutes")];
             talk(p, look::LEFT, &said.map(|(a, b)| (a.into(), b.into())), Some("j'y suis"));

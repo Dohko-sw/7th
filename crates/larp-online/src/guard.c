@@ -300,6 +300,34 @@ int larp_online_icon_spots(uintptr_t pool_at, float *xy, int max) {
     }
 }
 
+/* How the map shows the icon `id`: its own style, its sprite, how it is shown, how many styles were
+ * put on it and up to 4 of them. 0: there is none. -1: not readable. */
+int larp_online_icon_is(uintptr_t pool_at, uint32_t id, uint32_t out[8]) {
+    __try {
+        uintptr_t pool = *(uintptr_t *)pool_at;
+        uintptr_t storage, b, sprite;
+        uint32_t k;
+        const uint32_t *style;
+        MEMORY_BASIC_INFORMATION mem;
+        if (!pool) return 0;
+        storage = *(uintptr_t *)pool;
+        if (!storage || *(uint32_t *)(pool + 8) != BLIP_SIZE || (id >> 8) >= *(uint32_t *)(pool + 12)) return -1;
+        b = storage + (uintptr_t)(id >> 8) * BLIP_SIZE;
+        if (!VirtualQuery((const void *)b, &mem, sizeof mem) || mem.State != MEM_COMMIT) return -1;
+        if (*(uint32_t *)(b + 320) != id) return 0;
+        sprite = *(uintptr_t *)(b + 0x128);
+        out[0] = *(uint32_t *)(b + 0x88);
+        out[1] = sprite ? *(uint32_t *)(sprite + 8) : 0;
+        out[2] = *(uint32_t *)(b + 0x8C);
+        out[3] = *(uint32_t *)(b + 68);
+        style = *(const uint32_t **)(b + 72);
+        for (k = 0; k < 4; ++k) out[4 + k] = style && k < out[3] ? style[k] : 0;
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
 /* ---- the bones of a body (pose/title.rs) ----
  *
  * A skeleton: +0x00 its bones, each a turn, a place and a size of four floats, first each under its

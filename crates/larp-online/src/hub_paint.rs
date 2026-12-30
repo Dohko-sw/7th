@@ -11,6 +11,7 @@ use crate::hub::{Hub, Page, Row};
 use crate::look::{self, BLUE, INK, LEFT, Mark, PANEL_W, PAPER, ROW_H, SOFT};
 use crate::menu_paint::fit;
 
+const SEARCH_H: f32 = 52.0;
 const HEAD_H: f32 = 100.0;
 const ABOUT_H: f32 = 66.0;
 const HINTS_H: f32 = 44.0;
@@ -79,6 +80,8 @@ pub(crate) struct Sheet {
     pub under: Option<(String, String)>,
     /// `None` on the first page: the name is its title.
     pub title: Option<String>,
+    /// What is searched for, on a page one types on; empty: what to type.
+    pub search: Option<String>,
     pub lines: Vec<Line>,
     pub focus: usize,
     pub scroll: f32,
@@ -143,6 +146,7 @@ pub(crate) fn paint(p: &mut Painter, h: &mut Hub, now: u64) {
         xp,
         under: None,
         title: (h.page != Page::Root).then(|| h.title()),
+        search: None,
         lines: rows.iter().map(|r| line(*r)).collect(),
         focus: h.focus,
         scroll: h.scroll,
@@ -161,10 +165,11 @@ pub(crate) fn sheet(p: &mut Painter, s: &Sheet, now: u64) -> f32 {
     let y = look::top(p);
     let n = s.lines.len();
     let title_h = if s.title.is_none() { 8.0 } else { look::TITLE_H };
-    let room = look::above_map(p) - y - HEAD_H - title_h - ABOUT_H - HINTS_H;
+    let search_h = if s.search.is_some() { SEARCH_H } else { 0.0 };
+    let room = look::above_map(p) - y - HEAD_H - title_h - search_h - ABOUT_H - HINTS_H;
     let most = ((room / ROW_H) as usize).max(3);
     let shown = n.min(most);
-    let tall = HEAD_H + title_h + ROW_H * shown as f32 + ABOUT_H;
+    let tall = HEAD_H + title_h + search_h + ROW_H * shown as f32 + ABOUT_H;
     look::panel(p, Rect::new(0.0, y, PANEL_W, tall));
     SEEN.call_once(|| tracing::info!("online: the panel is drawn, {:.0}x{:.0} units at {:.2}, {most} lines at most", p.full_w(), p.full_h(), p.s));
     head(p, s, Rect::new(0.0, y, PANEL_W, HEAD_H), (tall - HEAD_H) * look::LEAN);
@@ -173,6 +178,11 @@ pub(crate) fn sheet(p: &mut Painter, s: &Sheet, now: u64) -> f32 {
     if let Some(title) = &s.title {
         let of = if shown < n { format!("{} / {n}", s.focus + 1) } else { String::new() };
         top = look::title(p, Rect::new(0.0, y + HEAD_H, PANEL_W, title_h), title, &of);
+    }
+
+    if let Some(text) = &s.search {
+        search(p, text, Rect::new(LEFT, top + 6.0, PANEL_W - 2.0 * LEFT, SEARCH_H - 16.0));
+        top += search_h;
     }
 
     // The lines: the one chosen is always in view, with one more on each side of it.
@@ -189,7 +199,9 @@ pub(crate) fn sheet(p: &mut Painter, s: &Sheet, now: u64) -> f32 {
     p.wrap(&s.foot, LEFT, y + 28.0, PANEL_W - 2.0 * LEFT, look::TEXT, s.foot_ink);
 
     let close = larp_settings_core::controls::key_label_fr(s.key).into_owned();
-    let keys: &[(&str, &str)] = if s.typing {
+    let keys: &[(&str, &str)] = if s.search.is_some() {
+        &[("Entrée", "Prendre"), ("Échap", "Revenir")]
+    } else if s.typing {
         &[("Entrée", "Valider"), ("Échap", "Annuler")]
     } else if s.title.is_none() {
         &[("Entrée", "Choisir"), (&close, "Fermer")]
@@ -199,6 +211,25 @@ pub(crate) fn sheet(p: &mut Painter, s: &Sheet, now: u64) -> f32 {
     look::hints(p, LEFT, y + ABOUT_H + 24.0, keys);
     p.set_opacity(1.0);
     first as f32
+}
+
+/// Where one types what they look for.
+fn search(p: &mut Painter, text: &str, r: Rect) {
+    p.rect(r, INK.with_alpha(150), r.h * 0.5);
+    p.border(r, BLUE, 1.5, r.h * 0.5, None);
+    let c = [r.x + 22.0, r.y + r.h * 0.5 - 1.0];
+    p.border(Rect::new(c[0] - 6.5, c[1] - 6.5, 13.0, 13.0), BLUE, 2.0, 6.5, None);
+    p.segment([c[0] + 4.6, c[1] + 4.6], [c[0] + 9.0, c[1] + 9.0], 2.2, BLUE);
+    let (x, base) = (r.x + 42.0, r.y + r.h * 0.5 + look::ROW.size * 0.36);
+    if text.is_empty() {
+        p.text("Tape un nom…", x, base, look::ROW, SOFT, false);
+        return;
+    }
+    let mut text = format!("{text}_");
+    while p.measure(&text, look::ROW, false) > r.right() - 18.0 - x && text.chars().count() > 1 {
+        text.remove(0);
+    }
+    p.text(&text, x, base, look::ROW, PAPER, false);
 }
 
 fn line(p: &mut Painter, l: &Line, chosen: bool, marked: bool, r: Rect) {

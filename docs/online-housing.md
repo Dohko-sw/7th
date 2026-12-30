@@ -261,12 +261,14 @@ Each part is optional, for a group's base and for a player's home alike.
   turned as the last. Two whose vehicles (2.2 by 5 m) would meet, or one on the way out, are drawn in
   red and not saved (`Yard::refused`); the server only checks how many and how far.
 - **Putting a vehicle away** (`homes/garage.rs`, route `garage.in`): the driver, with nobody else
-  aboard, within 10 m of the point, in no wreck. A vehicle no one registered becomes the garage's;
-  one that is registered is taken only by who has the keys of its garage. The game deletes it once
-  the server has written it.
-- **Whose they are**: the character's, or the group's for a base. Each garage has its own vehicles;
-  one taken out of a garage can be put in another of the same owner. None is lost when a home is
-  sold: it goes to another garage or place of the owner, else it stays listed in the dealer's app.
+  aboard, within 10 m of the point, in no wreck, and in someone's name: one that is in nobody's is
+  refused. The game deletes it once the server has written it.
+- **Registering** (`car.register`): at the paint shop's circle, at the wheel, 2 000 $ in cash or by
+  card puts the vehicle in the character's name, 40 at most. One the dealer sold is registered.
+- **Whose they are**: a character's, or the group's when it was bought into its base. A home keeps
+  those of whoever it opens to; a base also its members' own, which stay theirs: the others may
+  drive them, not give them up. One taken out can be put in any other garage that may keep it. None is lost when a home is
+  sold: it goes to another garage or place of the owner, else to their group's garage, else it stays listed in the dealer's app.
 - **Which one**: a garage with one vehicle gives it at once, one with several asks.
 - **Taking one out** (`garage.out`, then `garage.is` once the server knows the new entity): refused
   while something stands in the rectangle. A vehicle out that is destroyed, lost or left behind by a

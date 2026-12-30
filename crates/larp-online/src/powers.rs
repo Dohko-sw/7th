@@ -17,10 +17,11 @@ use std::sync::{Mutex, MutexGuard};
 
 use serde_json::Value;
 use seventh_proto::phone::Call;
-use seventh_proto::ENTITY_VEHICLE;
+use seventh_proto::{ENTITY_VEHICLE, names};
 
 use crate::cars::{Cars, DRIVER};
 use crate::crowd::Kind;
+use crate::engine::PedTask;
 use crate::natives::{Entity, Game};
 use crate::net::{CALL_ADMIN, Outgoing, Shared};
 
@@ -60,6 +61,11 @@ const NO_GROUND_MS: u64 = 6_000;
 const CALM_MS: u64 = 400;
 const FALL_MS: u64 = 60_000;
 const BESIDE_M: f32 = 8.0;
+/// Where a vehicle appears: this far ahead and over the ground, hidden while the game loads it.
+const AHEAD_M: f32 = 5.0;
+const OVER_GROUND_M: f32 = 0.7;
+const NEW_MS: u64 = 1_800;
+const MAKES_MS: u64 = 25_000;
 const ANSWER_MS: u64 = 10_000;
 const AGAIN_MS: u64 = 2_000;
 
@@ -75,6 +81,10 @@ pub enum Order {
     Repair,
     Upright,
     Remove,
+    /// A thing of the inventory, or a weapon with its rounds.
+    Give(u32),
+    /// A vehicle of this model, the player at its wheel.
+    Spawn(u64),
 }
 
 /// What the panel and the line at the bottom show of it.
@@ -201,8 +211,19 @@ impl How {
     }
 }
 
+/// A vehicle on its way.
+#[derive(Debug)]
+struct Making {
+    model: u64,
+    at: [f32; 4],
+    since: u64,
+    ticket: Option<u32>,
+    made: Option<(Entity, u64)>,
+}
+
 #[derive(Debug, Default)]
 pub struct Powers {
+    making: Option<Making>,
     how: How,
     god: bool,
     ghost: bool,
@@ -288,6 +309,7 @@ impl Powers {
         let seconds = now.saturating_sub(std::mem::replace(&mut self.last, now)).min(100) as f32 / 1000.0;
         self.hear(net);
         if here.gone {
+            self.drop_made(g);
             (self.how, self.god, self.ghost, self.frozen, self.heal) = Default::default();
             self.wear(g, now, None);
             self.hold(g, now, None);
@@ -318,6 +340,10 @@ impl Powers {
                 }
             }
         }
+        if dead || here.moved || here.inside || here.draws || !here.admin {
+            self.drop_made(g);
+        }
+        self.make(g, now, ped);
         if std::mem::take(&mut self.heal) && !dead {
             g.heal(ped, 1.0);
         }
@@ -381,6 +407,21 @@ impl Powers {
                 g.clear_tasks(ped);
                 self.how = How::Seek { to, from, since: now, look: 0, look_since: now, seen: None };
             }
+            Order::Give(item) => {
+                let text = give(g, ped, item);
+                self.say(&text.0, text.1);
+            }
+            Order::Spawn(_) if here.inside => self.say("Sors d'abord du logement.", false),
+            Order::Spawn(_) if self.how != How::Free => self.say("Arrête d'abord ton vol.", false),
+            Order::Spawn(_) if g.vehicle_of(ped).is_some() => self.say("Descends d'abord du véhicule.", false),
+            Order::Spawn(_) if self.making.is_some() => self.say("Le précédent arrive encore.", false),
+            Order::Spawn(model) => {
+                let (Some(at), Some(way)) = (g.coords(ped), g.heading(ped)) else { return self.say("Attends un instant.", false) };
+                let (s, c) = way.to_radians().sin_cos();
+                let at = [at[0] - s * AHEAD_M, at[1] + c * AHEAD_M, at[2] - BODY_M + OVER_GROUND_M, way];
+                self.making = Some(Making { model, at, since: now, ticket: None, made: None });
+                self.say("Ton véhicule arrive…", true);
+            }
             Order::Repair | Order::Upright | Order::Remove => match vehicle(g, ped, net, cars) {
                 Err(why) => self.say(why, false),
                 Ok(v) => {
@@ -401,6 +442,44 @@ impl Powers {
                     self.say(text, true);
                 }
             },
+        }
+    }
+
+    fn drop_made(&mut self, g: &mut impl Game) {
+        if let Some(Making { made: Some((car, _)), .. }) = self.making.take() {
+            g.delete_vehicle(car);
+        }
+    }
+
+    fn make(&mut self, g: &mut impl Game, now: u64, ped: Entity) {
+        let Some(m) = &mut self.making else { return };
+        if m.made.is_none() && m.ticket.is_none() && g.request_model(m.model) {
+            m.ticket = g.start_vehicle(m.model, [m.at[0], m.at[1], m.at[2]], m.at[3]);
+        }
+        let mut failed = now.saturating_sub(m.since) >= MAKES_MS;
+        if let Some(t) = m.ticket.filter(|_| m.made.is_none()) {
+            match g.poll_ped(t) {
+                PedTask::Waiting => {}
+                PedTask::Refused => failed = true,
+                PedTask::Done(car) => {
+                    g.keep_vehicle(car, false);
+                    g.hide_vehicle(car, true);
+                    m.made = Some((car, now));
+                }
+            }
+        }
+        if failed {
+            tracing::warn!("online: admin: vehicle {:#018x} was not made", m.model);
+            self.drop_made(g);
+            self.say("Ce véhicule n'a pas pu apparaître.", false);
+        } else if let Some((car, _)) = m.made.filter(|m| now >= m.1 + NEW_MS) {
+            g.hide_vehicle(car, false);
+            g.put_in_seat(ped, car, DRIVER.into());
+            g.engine_on(car);
+            let name = seventh_house::vehicles::name(m.model);
+            tracing::info!("online: admin: {name} is made");
+            self.making = None;
+            self.say(&format!("{name} : tu es au volant."), true);
         }
     }
 
@@ -583,6 +662,31 @@ fn xyz(at: [f32; 4]) -> [f32; 3] {
     [at[0], at[1], at[2]]
 }
 
+/// One more of a thing, or a weapon and its rounds: what to say of it. The things of the character
+/// ([`crate::things`]) see it as anything found, and the server keeps it.
+fn give(g: &mut impl Game, ped: Entity, item: u32) -> (String, bool) {
+    if seventh_proto::things::weapons().any(|w| w == item) {
+        let name = names::weapon(item).name;
+        if !g.has_weapon(ped, item) {
+            g.give_weapon(ped, item, 1);
+        }
+        if let Some((has, most)) = g.rounds(ped, item)
+            && has < most
+        {
+            g.raise_rounds(ped, item, most);
+        }
+        return (format!("{name} : c'est à toi."), true);
+    }
+    let name = names::item(item).map_or("Objet", |n| n.name);
+    let Some(bag) = g.belongings() else { return ("L'inventaire ne répond pas.".into(), false) };
+    let (slot, has) = bag.stacks.iter().find(|s| s.0 == item).map_or((0, 0), |s| (s.1, s.2.max(0)));
+    if g.set_stack(item, slot, (has + 1).min(u32::MAX as i64) as u32) {
+        (format!("{name} : tu en as {}.", has + 1), true)
+    } else {
+        (format!("{name} : le jeu ne le donne pas."), false)
+    }
+}
+
 /// The one the player sits in, or the closest; none that is another player's or that one sits in.
 fn vehicle(g: &mut impl Game, ped: Entity, net: &Shared, cars: &Cars) -> Result<Entity, &'static str> {
     let v = match g.vehicle_of(ped) {
@@ -705,6 +809,58 @@ mod tests {
                 _ => None,
             })
         }
+    }
+
+    #[test]
+    fn a_vehicle_comes_ahead_with_the_player_at_its_wheel() {
+        let mut r = Rig::new();
+        r.g.coords.insert(ME, [100.0, 200.0, 10.0]);
+        let model = 0x9132_b1fa_6b15_6c7c;
+        r.g.loaded_models.insert(model);
+        r.ask(&[Order::Spawn(model)]);
+        assert!(r.said().1);
+        r.ask(&[Order::Spawn(model)]);
+        assert!(!r.said().1, "one at a time");
+        r.run(NEW_MS + 500);
+        assert!(r.said().0.starts_with("Emerus"));
+        let car = r.g.vehicle_of(ME).expect("at its wheel");
+        let at = r.g.coords[&car];
+        assert!((at[0] - 100.0).hypot(at[1] - 200.0) <= AHEAD_M + 0.1 && (at[2] - 9.7).abs() < 0.01, "{at:?}");
+        // Not from another one, nor from the sky, nor indoors.
+        r.ask(&[Order::Spawn(model)]);
+        assert!(!r.said().1);
+        let mut r = Rig::new();
+        r.g.loaded_models.insert(model);
+        r.here.inside = true;
+        r.ask(&[Order::Spawn(model)]);
+        assert!(!r.said().1 && r.p.making.is_none());
+        // The world goes away meanwhile: nothing is left behind.
+        r.here.inside = false;
+        r.ask(&[Order::Spawn(model)]);
+        r.run(500);
+        let (car, _) = r.p.making.as_ref().unwrap().made.unwrap();
+        r.here.gone = true;
+        r.run(100);
+        assert!(r.p.making.is_none() && r.g.deleted.contains(&car));
+    }
+
+    #[test]
+    fn a_thing_is_given_one_at_a_time_and_a_weapon_with_its_rounds() {
+        let mut r = Rig::new();
+        let kit = 0xD280_1C3F;
+        r.ask(&[Order::Give(kit)]);
+        assert!(!r.said().1, "no inventory yet");
+        r.g.bag = Some(crate::bag::Bag::default());
+        for n in 1..=2 {
+            r.ask(&[Order::Give(kit)]);
+            assert_eq!(r.said(), (format!("Trousse de soins : tu en as {n}."), true));
+        }
+        assert_eq!(r.g.belongings().unwrap().stacks.iter().find(|s| s.0 == kit).map(|s| s.2), Some(2));
+        r.ask(&[Order::Give(0x29E4_8687)]);
+        assert!(r.said().0.starts_with("Batte") && r.g.has_weapon(ME, 0x29E4_8687));
+        r.here.admin = false;
+        r.ask(&[Order::Give(kit)]);
+        assert!(r.p.said.is_none(), "for nobody else");
     }
 
     #[test]
@@ -953,7 +1109,7 @@ mod tests {
         // The car of another, then ours with another in it.
         let view = |net: u16, owner: u16, kind: u8, seat| RemoteView {
             net, owner, kind, seat, name: "Bob".into(), look: None, level: None, manner: Default::default(), model: None, way: None,
-            condition: None, dead: false, timeline: Default::default(), last_rx: 0,
+            condition: None, paint: None, dead: false, timeline: Default::default(), last_rx: 0,
         };
         r.cars = Cars::with_copy(5, CAR);
         r.g.seated.insert(ME, (CAR, DRIVER as i32));

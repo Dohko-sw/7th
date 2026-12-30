@@ -148,6 +148,8 @@ function told(m: Move): Row {
       const [shop, ...item] = m.note.split(', ')
       return { ...row, icon: CreditCard, title: shop || 'Achat', under: item.join(', ') || 'Carte bancaire' }
     }
+    case 'gift':
+      return { ...row, icon: Banknote, title: 'Administration', under: 'Argent reçu' }
     case 'heist':
       return { ...row, icon: Swords, title: 'Braquage', under: m.note.includes('gagné') ? 'Partie gagnée' : 'Partie perdue' }
     default:

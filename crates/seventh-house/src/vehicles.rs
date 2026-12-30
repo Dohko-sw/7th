@@ -19,6 +19,15 @@ const CLASSES: [(&str, &str); 9] = [
     ("Motorcycles & Bicycles", "Motos et vélos"),
     ("Vans & Buses", "Vans"),
 ];
+/// Those the dealer has none of.
+const OTHERS: [(&str, &str); 6] = [
+    ("Boats", "Bateaux"),
+    ("Planes", "Avions"),
+    ("Helicopters", "Hélicoptères"),
+    ("Police & Service", "Police et services"),
+    ("Emergency & Military", "Secours et armée"),
+    ("Industrial & Utility", "Utilitaires"),
+];
 /// How the dealer's photos are made, for the server ([`crate::talk::What::Picture`]): never a number
 /// of the furniture's.
 pub const PHOTOS: i64 = 501;
@@ -64,6 +73,13 @@ pub fn name(model: u64) -> String {
 /// What it is called, if anything says so.
 pub fn known_name(model: u64) -> Option<&'static str> {
     known().get(&model).map(String::as_str)
+}
+
+/// Every one there is, once: its model, its name and its category as the players read them.
+pub fn all() -> Vec<(u64, &'static str, &'static str)> {
+    let class = |c: &str| CLASSES.iter().chain(&OTHERS).find(|x| x.0 == c).map_or("Véhicule", |x| x.1);
+    let all: HashMap<u64, &str> = lines().map(|l| (l.model, class(l.class))).collect();
+    all.into_iter().filter_map(|(m, c)| Some((m, known_name(m)?, c))).collect()
 }
 
 /// The dealer's catalogue.
@@ -116,7 +132,8 @@ mod tests {
 
     #[test]
     fn vehicles_have_names() {
-        assert!(known().len() > 250);
+        assert!(known().len() > 250 && all().len() == known().len());
+        assert!(all().iter().all(|v| v.2 != "Véhicule"), "a category without a name");
         assert_eq!((name(0x9132_b1fa_6b15_6c7c), name(1)), ("Emerus".to_string(), "Véhicule".to_string()));
     }
 }

@@ -3,7 +3,8 @@
 //!
 //! The order aims well ahead on the player's way and is given again when that way turns, when most
 //! of it is walked or when the ped does not move; the pace is held every frame, a little more than
-//! the player's while the ped is behind. The rules and their numbers were measured by others:
+//! the player's while the ped is behind. The game takes over a second to have a ped set off, so what
+//! is missing is made up for by moving it, from the first frame on ([`Act::nudge`]). The rules and their numbers were measured by others:
 //! VI:MP's `client/follow.h` and `client/gait.h`, and sixm's `walk.rs` (FasterMP), both
 //! GPL-3.0-or-later.
 //!
@@ -76,6 +77,11 @@ const SLIDE_MPS: f32 = 0.5;
 const TURN_FROM: f32 = 6.0 * std::f32::consts::PI / 180.0;
 const TURN_TO: f32 = 0.5 * std::f32::consts::PI / 180.0;
 const TURN_RATE: f32 = 4.0;
+/// While the player goes: what is missing goes away at this rate a second, and this little of it is
+/// left alone; the ground under its feet is this game's unless it is farther off than that.
+const CLOSES_BY: f32 = 9.0;
+const CLOSE_ENOUGH_M: f32 = 0.05;
+const GROUND_M: f32 = 0.25;
 /// A jump's own animation is left alone this long.
 const JUMP_MS: u64 = 300;
 
@@ -92,6 +98,8 @@ pub struct Go {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Act {
     pub place: Option<[f32; 3]>,
+    /// Moved a little, whatever it does going on.
+    pub nudge: Option<[f32; 3]>,
     pub heading: Option<f32>,
     pub velocity: Option<[f32; 3]>,
     pub go: Option<Go>,
@@ -197,6 +205,16 @@ impl Walker {
         let from = act.place.unwrap_or(own.pos);
         if self.goes {
             self.walk(now, from, pose, speed, &mut act);
+            if act.place.is_none() && dt > 0.0 && dist > CLOSE_ENOUGH_M {
+                let part = 1.0 - (-CLOSES_BY * dt).exp();
+                let up = if d[2].abs() > GROUND_M { d[2] } else { 0.0 };
+                let to = [own.pos[0] + d[0] * part, own.pos[1] + d[1] * part, own.pos[2] + up * part];
+                act.nudge = Some(to);
+                // Its speed is the one it has of its own.
+                self.last = Some((to, now));
+                let turned = turn(own.heading, pose.heading);
+                act.heading = Some((own.heading + turned * part).rem_euclid(std::f32::consts::TAU));
+            }
         } else {
             self.stand(now, dt, was, own, from, pose, &mut act);
         }
@@ -333,7 +351,7 @@ mod tests {
         }
 
         fn take(&mut self, a: Act, dt: f32) {
-            if let Some(p) = a.place {
+            if let Some(p) = a.place.or(a.nudge) {
                 self.own.pos = p;
             }
             if let Some(h) = a.heading {
@@ -439,9 +457,22 @@ mod tests {
         ped.deaf = true;
         follow(&mut ped, &mut w, 1.6, 0.0, |t| [t * 1.4, 0.0]);
         assert!(w.orders >= 2, "{}", w.orders);
-        // Held by something: brought along in the end.
-        follow(&mut ped, &mut w, 10.0, 0.0, |t| [t * 1.4, 0.0]);
-        assert!(w.placed >= 1);
+        // It never sets off: brought along all the same.
+        let worst = follow(&mut ped, &mut w, 10.0, 1.0, |t| [t * 1.4, 0.0]);
+        assert!(worst < 0.4 && w.placed == 0, "{worst}");
+    }
+
+    #[test]
+    fn who_sets_off_is_followed_from_the_first_frames() {
+        // The game has the ped stand for over a second.
+        for speed in [1.6, 3.5, 6.5] {
+            let (mut ped, mut w) = (Ped::at(0.0), Walker::default());
+            ped.deaf = true;
+            let worst = follow(&mut ped, &mut w, 1.3, 0.0, |t| [t * speed, 0.0]);
+            assert!(worst < speed * 0.16 && w.placed == 0, "{speed} m/s: {worst} m, over 160 ms behind");
+            // And it still counts as one that did not set off.
+            assert!(w.speed < STUCK_MPS, "{}", w.speed);
+        }
     }
 
     #[test]

@@ -13,9 +13,11 @@ use std::time::Duration;
 
 use seventh_house::heist;
 use seventh_proto::condition::Condition;
+use seventh_proto::tdiff;
 use seventh_proto::client::Client;
 use seventh_proto::pose::Bones;
-use seventh_proto::blob::{KIND_ANSWER, KIND_CHARACTER, KIND_DEED, KIND_DUES, KIND_GROUP, KIND_HOME, KIND_HOME_SAYS, KIND_LEVEL, KIND_PHONE, KIND_PHONE_SAYS, KIND_ROSTER, KIND_THINGS, KIND_THINGS_SAYS};
+use seventh_proto::blob::{KIND_ANSWER, KIND_CHARACTER, KIND_DEED, KIND_DUES, KIND_GROUP, KIND_HOME, KIND_HOME_SAYS, KIND_LEVEL, KIND_PHONE, KIND_PHONE_SAYS, KIND_ROSTER, KIND_SKY, KIND_THINGS, KIND_THINGS_SAYS, KIND_WHERE};
+use seventh_proto::world::{Sky, Whereabouts, decode_where};
 use seventh_proto::fight::{EVENT_HIT, Hit};
 use seventh_proto::group::Party;
 use seventh_proto::level::{Deed, Gain, Why, level_of};
@@ -121,6 +123,7 @@ pub struct RemoteView {
     pub way: Option<Way>,
     /// Of a vehicle, once its owner's game said it.
     pub condition: Option<Condition>,
+    pub paint: Option<[u32; 2]>,
     pub dead: bool,
     pub timeline: Timeline,
     /// Local time of the last pose sample received for it.
@@ -214,6 +217,10 @@ pub struct Shared {
     pub socket_error: Option<String>,
     /// What the other players have in hand, those that do, and whether they aim it.
     pub weapons: BTreeMap<u16, (u32, bool)>,
+    /// The hour and the weather for everyone, and where the other players are however far
+    /// ([`crate::sky`], [`crate::whereabouts`]).
+    pub sky: Option<Sky>,
+    pub places: Arc<Vec<Whereabouts>>,
     /// The server passes poses on, and those of the others not taken yet: whose, the shared clock
     /// when it came. Beside the rest, which is copied every frame.
     pub relays_bones: bool,
@@ -268,6 +275,7 @@ const ADMIN_KEPT: usize = 16;
 const HOMES_KEPT: usize = 128;
 /// Silence after WELCOME that counts as a lost connection.
 pub const LOST_AFTER_MS: u64 = 8_000;
+const LATE_EVERY_MS: u64 = 60_000;
 /// Between tries to resolve or bind.
 const RESOLVE_RETRY_MS: u64 = 10_000;
 /// The server only streams who is near, so how many are on it is asked for, this often.
@@ -314,6 +322,8 @@ impl Shared {
             notices: VecDeque::new(),
             socket_error: None,
             weapons: BTreeMap::new(),
+            sky: None,
+            places: Default::default(),
             relays_bones: false,
             bones: Default::default(),
             fights: Default::default(),
@@ -389,6 +399,8 @@ struct Session {
     session: u32,
     chat_seq: u64,
     ways: BTreeMap<u16, Way>,
+    /// How old what came of the other players was, in ms, since this local time.
+    late: (u64, Vec<u32>),
     welcomed_logged: bool,
     /// Asked and not answered yet.
     asked: Vec<(u32, Ask)>,
@@ -413,6 +425,7 @@ impl Session {
             spawn_seq: 0,
             session: 1,
             ways: BTreeMap::new(),
+            late: (0, Vec::new()),
             chat_seq: 0,
             welcomed_logged: false,
             asked: Vec::new(),
@@ -439,6 +452,26 @@ impl Session {
         if let Some(Msg::Snapshot { moved, .. }) = Msg::decode(b) {
             for m in &moved {
                 self.last_rx.insert(m.net, now);
+                let of = self.client.remotes.get(&m.net).filter(|r| r.kind == ENTITY_PLAYER);
+                let new = of.is_some_and(|r| r.timeline.last_t().is_none_or(|t| tdiff(m.t, t) > 0));
+                if let Some(t) = self.client.server_now(now).filter(|_| new) {
+                    self.late.1.push(tdiff(t, m.t).max(0) as u32);
+                }
+            }
+        }
+        if now.saturating_sub(self.late.0) >= LATE_EVERY_MS {
+            let mut all = std::mem::take(&mut self.late.1);
+            self.late.0 = now;
+            if !all.is_empty() {
+                all.sort_unstable();
+                let at = |part: usize| all[(all.len() - 1) * part / 100];
+                tracing::info!(
+                    "online: the others' moves of the last minute came {} ms after they were made, 95 of 100 within {} ms, at worst {} ms; {:?} ms to the server and back",
+                    at(50),
+                    at(95),
+                    at(100),
+                    self.client.clock.rtt_ms
+                );
             }
         }
         self.client.on_datagram(b, now);
@@ -546,6 +579,7 @@ impl Session {
                     seat,
                     way: self.ways.get(net).copied(),
                     condition: r.nodes.get(&NODE_CONDITION).and_then(|(_, d)| Condition::decode(d)),
+                    paint: r.nodes.get(&seventh_proto::NODE_PAINT).and_then(|(_, d)| seventh_proto::read_paint(d)),
                     dead,
                     timeline: r.timeline.clone(),
                     last_rx: self.last_rx.get(net).copied().unwrap_or(0),
@@ -567,6 +601,8 @@ impl Session {
             shared.answer = None;
             shared.party = None;
             shared.dues.clear();
+            shared.sky = None;
+            shared.places = Default::default();
             shared.things = None;
             shared.heist = None;
         }
@@ -575,6 +611,8 @@ impl Session {
                 KIND_ROSTER => self.on_roster(shared, &body),
                 KIND_ANSWER => self.on_answer(shared, &body),
                 KIND_LEVEL => on_level(shared, &body, now),
+                KIND_SKY => shared.sky = Sky::decode(&body).or(shared.sky),
+                KIND_WHERE => shared.places = Arc::new(decode_where(&body).unwrap_or_default()),
                 KIND_GROUP => on_party(shared, &body, now),
                 KIND_DUES => shared.dues = Dues::decode(&body).unwrap_or_default().0,
                 KIND_THINGS_SAYS => match things::Says::decode(&body) {
@@ -1128,7 +1166,7 @@ mod tests {
         for (net, kind) in [(1u16, ENTITY_PLAYER), (2, ENTITY_PLAYER), (3, seventh_proto::ENTITY_VEHICLE)] {
             sh.remotes.insert(
                 net,
-                RemoteView { net, owner: net, kind, name: String::new(), look: None, level: None, manner: Manner::default(), model: None, seat: None, way: None, condition: None, dead: false, timeline: Timeline::default(), last_rx: 0 },
+                RemoteView { net, owner: net, kind, name: String::new(), look: None, level: None, manner: Manner::default(), model: None, seat: None, way: None, condition: None, paint: None, dead: false, timeline: Timeline::default(), last_rx: 0 },
             );
         }
         assert_eq!(sh.players_online(), 3, "two came in since the last answer; a car is nobody");

@@ -21,6 +21,7 @@ use crate::natives::{id, vector_cells, vector_from};
 
 unsafe extern "C" {
     fn larp_online_places(size_at: usize, groups_at: usize, out: *mut Place, max: i32) -> i32;
+    fn larp_online_icon_is(pool_at: usize, id: u32, out: *mut [u32; 8]) -> i32;
     fn larp_online_icon_spots(pool_at: usize, xy: *mut [f32; 2], max: i32) -> i32;
 }
 
@@ -65,11 +66,12 @@ const NEAR: f32 = 25.0;
 /// `blip_style_store_priority`, the game's own style for its clothes shops and barbers.
 const STYLE_SHOP: u32 = 0xB10E_6543;
 /// `blip_style_mission`: its icon stays on the big map at every zoom. For the gun shops, which did
-/// not show with the other one; the second keeps them off the small map's edge, the third leaves
-/// the picture its colours (FasterMP, `mods/sixm/src/map_numbers.rs`).
+/// not show with the other one; the second keeps them off the small map's edge, the third paints
+/// their pin. The icon itself is never painted: on a pin it takes the pin's colour, and is not seen
+/// (FasterMP, `mods/sixm/src/race.rs` and `docs/modding/reference.md`).
 const STYLE_FAR: u32 = 0x63B8_3205;
 const NOT_ON_THE_EDGE: u32 = 0xF629_9840;
-const WHITE_ONLY: u32 = 0x3D9C_88B0;
+const PIN_RED: u32 = 0x93EF_B87C;
 
 /// The game's hash of a name.
 pub(crate) const fn joaat(name: &str) -> u32 {
@@ -292,7 +294,7 @@ extern "system" fn provided(this: *const Provider, _: u64) -> *const c_char {
     unsafe { (*this).text }
 }
 
-fn named(command: Command, icon: u32, text: &str) {
+pub(crate) fn named(command: Command, icon: u32, text: &str) {
     let Ok(text) = CString::new(text) else { return };
     let methods = [0, 0, 0, provided as *const () as usize];
     let provider = Provider { methods: &methods, text: text.as_ptr() };
@@ -381,6 +383,8 @@ pub(crate) struct Atlas {
     /// The signs of homes still to put on the map, and those that are.
     homes: VecDeque<Sign>,
     homes_made: Vec<u32>,
+    /// The kinds an icon of was described in the log.
+    said_of: HashSet<Kind>,
     tables: Tables,
     places_at: u64,
     queue: VecDeque<(u32, bool)>,
@@ -420,6 +424,7 @@ impl Atlas {
             made: Vec::new(),
             homes: VecDeque::new(),
             homes_made: Vec::new(),
+            said_of: HashSet::new(),
             sprites: HashMap::new(),
         }
     }
@@ -570,11 +575,26 @@ impl Atlas {
             let Some((kind, at)) = self.icons.as_mut().and_then(VecDeque::pop_front) else { return };
             if let Some(icon) = self.icon(command, kind, at) {
                 self.made.push(icon);
+                self.show_one(kind, icon);
             }
             if self.icons.as_ref().is_some_and(VecDeque::is_empty) {
                 tracing::info!("online: {} icons of ours on the map", self.made.len());
             }
         }
+    }
+
+    /// Says how the game has one icon of a kind: that of the gun shops was not seen, whatever was
+    /// asked for, and nothing said why.
+    fn show_one(&mut self, kind: Kind, icon: u32) {
+        let Some(pool) = self.tables.icons.filter(|_| matches!(kind, Kind::Guns | Kind::Barber) && self.said_of.insert(kind)) else { return };
+        let mut is = [0u32; 8];
+        // SAFETY: guarded read of the pool the checked site reads; the buffer is as long as it says.
+        let known = unsafe { larp_online_icon_is(pool, icon, &mut is) };
+        let [style, sprite, shows, many, on @ ..] = is;
+        tracing::info!(
+            "online: icon {} is {known}: style {style:08x}, sprite {sprite:08x}, shown as {shows:x}, {many} more styles {on:08x?}",
+            kind.label()
+        );
     }
 
     /// The icons of the homes, made again when one changed.
@@ -612,7 +632,7 @@ impl Atlas {
             let _ = command(id::SET_BLIP_SPRITE.hash, &[icon as u64, sprite as u64, 1]);
         }
         if far {
-            for style in [NOT_ON_THE_EDGE, WHITE_ONLY] {
+            for style in [NOT_ON_THE_EDGE, PIN_RED] {
                 let _ = command(id::BLIP_ADD_MODIFIER.hash, &[icon as u64, style as u64]);
             }
         }
@@ -636,7 +656,7 @@ impl Tables {
     }
 }
 
-fn remove(command: Command, icon: u32) {
+pub(crate) fn remove(command: Command, icon: u32) {
     if command(id::DOES_BLIP_EXIST.hash, &[icon as u64]).is_some_and(|r| r[0] & 0xFF != 0) {
         // The game clears the handle it is given the address of.
         let mut cell = icon as u64;

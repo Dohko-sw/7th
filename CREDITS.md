@@ -2,7 +2,7 @@
 
 ## 7th: what this build is
 
-7th (0.9.9) is a fork of **Larp More Better 0.9.0 "Moonshot"** (upstream commit
+7th (0.9.9.1) is a fork of **Larp More Better 0.9.0 "Moonshot"** (upstream commit
 `033aa7c`, GPL-3.0-or-later), itself the chain of releases below. Every
 upstream credit stands; this section says only what 7th changed on top and
 what was gained, with the measurement behind each figure when there is one.
@@ -18,7 +18,7 @@ engine research with its numbers is `docs/rd-v1.md`.
 | Native benchmark | A camera flight over seven scenes (109 s) started from the launcher; one record per present, real frames joined into scenes scored the VItals way (FPS, 1 % low, p99, hitches with causes, microstutters), and per frame the CPU phase split from the flight ring (game, submit window, present wait, pipeline waits, streaming), GPU busy, draws, VRAM, RAM, pipelines waiting. `run.json`, `frames.csv`, `rapport.txt` in `benchmarks\<stamp>\`. | Numbers instead of a stopwatch: the reference 1.0 (DLSS quality + RR, FG off, 1080p, RTX 5070 Ti, i9-10900K) reads 34.2 fps, CPU 28.4 ms per frame against GPU 20.2 ms, 96 % of the CPU inside the submit window; that is what the 1.0 work aims at (60 fps native). |
 | In-game interface | The F10 panel redone in French in the VItals style (opaque panel on the left edge, tabs, toggles, steppers), a live strip and a results screen for the benchmark, a key-binding panel that takes every key and mouse button with the two mouse sensitivities, new bindable controls, a full-screen pipeline compilation screen. | Everything the fork adds is reachable in the game, in French, without the launcher. |
 | Launcher | A new store-style launcher (`7th-launcher.exe`): home with play and preset, grouped settings with French titles and help, Mods tab (VISE installed from its releases on request), Benchmark tab (runs, comparison of two runs), pipeline cache preparation, a first-launch configuration (game folder, saves, shaders), one window at a time, round icon on both executables. | One place for the whole install; nothing is sent anywhere without the user's click. |
-| Deferred lists (engine D) | The engine prepares the pictures on threads of its own from the start of the session; before, a trial could leave it in the slow mode for a minute or two. | 38.7 fps against 36.3 for the 7th engine before it, frame generation off (RTX 5070 Ti, i9-10900K; four runs of the old one, four of an engine with the same change at 38.6, one of this one). Not compared with upstream 0.9.0. |
+| Deferred lists (engine D) | The engine prepares the pictures on threads of its own from the start of the session; before, a trial could leave it in the slow mode for a minute or two. | No separate figure. The 38.7 fps against 36.3 once given here (frame generation off, RTX 5070 Ti, i9-10900K) compared a build with fat LTO to one without, so it mixes this change with the compiler's. The published 0.9.9 was built without fat LTO; 0.9.9.1 has it and was not measured. Not compared with upstream 0.9.0. |
 | Online mode | One open world for several players, its files installed by the launcher on request. The people behind the counters are told by their models, from Kerosene's list of people (MIT, by way of FasterMP). | Optional; the story mode is the same without it. |
 
 The online mode's arrival in freeroam, its map and its ped creation follow
@@ -103,6 +103,8 @@ methods worked out by others, adapted here under GPL-3.0-or-later:
   (`pedals.rs`, `shield.rs`, `guest.rs`, `cars.rs`, after `carinput.rs`, `puppets.rs`, `race.rs`,
   `crossings.rs` and `world.rs`; portions based on GotTwoApples by TideOPL and contributors), with
   VI:MP (`animsync.h`, `drivetrainread.h`, `boomshield.h`) and ViceLink (`vehicles.rs`: the proofs).
+- FasterMP also for the shared weather (`sky.rs`: its names, what may follow what, a change by
+  parts) and the players' dots on the map (`whereabouts.rs`, after `playerblips.rs`).
 - FasterMP also for the one clock of the traffic lights (`house/shapes/signals.rs`), who makes the
   street of a place and how a passer-by goes on in another player's game (`street.rs`).
 - VISE (MIT, `core/src/cash.cpp`): the money functions, through FasterMP.

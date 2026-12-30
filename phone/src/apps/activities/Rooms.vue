@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { Plus, UsersRound } from 'lucide-vue-next'
 import { state } from '../../store'
-import { enter, free, full, mapOf, mine, noMaps, open, told, versus } from './activities'
+import { enter, free, full, mapOf, mine, noMaps, open, places, told, versus } from './activities'
 import Mine from './Mine.vue'
 
 const sections = computed(() => {
@@ -32,7 +32,7 @@ const make = (): void => open({ kind: 'make', group: false })
           ><small v-if="r.state !== 'waits'" class="time">{{ told(r) }}</small></span
         >
         <span class="side"
-          ><span><UsersRound />{{ r.players.length }}/{{ r.size * 2 }}</span
+          ><span><UsersRound />{{ r.players.length }}/{{ places(r) }}</span
           ><button :disabled="!free || full(r)" @click="enter('join', { room: r.id })">{{ full(r) ? 'Complet' : 'Rejoindre' }}</button></span
         >
       </div>

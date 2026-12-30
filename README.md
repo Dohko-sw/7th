@@ -1,4 +1,4 @@
-# 7th 0.9.9
+# 7th 0.9.9.1
 
 7th permet de faire tourner sur PC (Windows 11, 64 bits) un titre Xbox Series
 que vous possédez déjà. Il apporte son propre launcher, un panneau de réglages
@@ -23,7 +23,7 @@ interface is in French. GPL-3.0. No game files are included.*
 | Premier lancement | Le launcher demande une seule fois le dossier du jeu, propose d'importer une sauvegarde, puis de préparer les shaders | Rien à régler à la main |
 | Mémoire vidéo | Sur les cartes de moins de 19,5 Go, la mémoire gardée vide par le moteur est plafonnée et rendue après un délai | Moins de VRAM gaspillée pendant les longues sessions |
 | Processeur | Les attentes du moteur (carte graphique, génération d'images, limiteur, manette) dorment au lieu de tourner à vide | Moins de travail inutile pour le processeur |
-| Images par seconde | Le moteur prépare les images sur ses propres threads dès le début de la partie | Environ 6 % de plus que le moteur 7th précédent, mesuré sur un seul PC |
+| Images par seconde | Le moteur prépare les images sur ses propres threads dès le début de la partie | Départ direct dans le mode rapide. Le gain en FPS n'est pas chiffré séparément (voir plus bas) |
 | Image | L'éclairage indirect abandonne plus vite une ombre périmée | La traînée sombre derrière les véhicules est corrigée |
 | Benchmark | Un vol de caméra de 109 secondes sur sept scènes, avec FPS, 1 % low, saccades, processeur, carte graphique et mémoire | Des réglages proposés selon les FPS que vous visez |
 | Touches | Réglables en jeu (F10) et dans la page Touches du launcher, gardées après un redémarrage, avec une copie locale | Vos touches ne se perdent plus |
@@ -39,10 +39,12 @@ interface is in French. GPL-3.0. No game files are included.*
   de 50 minutes sur une carte de 16 Go faisait passer la mémoire vidéo de 9,2 à
   12,2 Go, dont 1,6 Go de mémoire gardée vide. C'est cette part que 7th
   plafonne. La même session n'a pas encore été refaite depuis.
-- **FPS.** 38,7 images par seconde contre 36,3 pour le moteur 7th précédent, sans
-  génération d'images, sur une RTX 5070 Ti et un i9-10900K. La version 0.9.9 n'a
-  été mesurée qu'une fois. Aucun gain n'est annoncé face à la 0.9.0 d'origine :
-  elle n'a pas été mesurée avec le même benchmark.
+- **FPS.** Nous annoncions 38,7 images par seconde contre 36,3 pour la 0.9.9, soit
+  6 % de plus. **C'était inexact.** Les 38,7 venaient d'un moteur compilé avec
+  l'optimisation maximale, les 36,3 d'un moteur compilé normalement : l'écart mêle
+  le nouveau code et la compilation. De plus, la 0.9.9 publiée n'avait pas cette
+  optimisation. La 0.9.9.1 l'a, mais ses fichiers n'ont pas été mesurés. Aucun gain
+  n'est annoncé face à la 0.9.0 d'origine.
 - **Processeur.** Le changement porte sur les attentes. Son effet n'a pas été
   chiffré.
 
@@ -64,12 +66,27 @@ Vous y trouvez un monde ouvert sans les missions de l'histoire, jusqu'à cinq
 personnages gardés sur le serveur, des niveaux, des groupes, des activités, des
 boutiques, des véhicules à acheter, un compte en banque et un téléphone (**F2**). Le menu en ligne est sur **F5**. On y
 voit marcher et conduire les autres joueurs, et on peut monter à plusieurs dans
-un véhicule. Les joueurs proches partagent les mêmes passants et la même
-circulation ; `/pnj` dans le chat coupe ce partage s'il pose problème.
+un véhicule. Les joueurs proches partagent les mêmes passants ; `/pnj` dans le
+chat coupe ce partage s'il pose problème.
 
-**Nouveau dans la 0.9.9 :**
+**Nouveau dans la 0.9.9.1 :**
 
-- **Braquage en équipes :** depuis l'appli Activités du téléphone, deux équipes de 3 à 6 joueurs
+- **Plus de circulation :** aucune voiture ne roule toute seule. Les passants, les véhicules garés et
+  les évènements de rue restent.
+- **Moins de retard :** l'autre joueur part dès que son mouvement arrive, sans attendre l'animation
+  de marche du jeu.
+- **Même monde pour tous :** la météo, l'heure et les couleurs des véhicules sont les mêmes chez tous.
+- **Joueurs sur la carte :** chacun est visible sur la carte et la mini-carte, à toute distance.
+- **Pseudos :** au-dessus des têtes, le pseudo seul, affiché en même temps que votre santé.
+- **Enregistrer un véhicule :** un atelier de peinture le met à votre nom pour 2 000 $. Seul un
+  véhicule enregistré se range dans un garage ou sur une place de parking.
+- **Braquage :** équipes au choix, de 1 contre 1 à 6 contre 6, égales ou non.
+- **Armureries :** leur icône sur la carte est refaite.
+- **Administrateurs :** argent, objets et véhicules à la demande, avec une recherche (F6).
+
+**Depuis la 0.9.9 :**
+
+- **Braquage en équipes :** depuis l'appli Activités du téléphone, deux équipes
   s'affrontent. L'une défend l'argent de sa base, l'autre le vole et s'échappe avec.
 - **Concession :** 181 véhicules à acheter depuis le téléphone, en carte ou en liquide. Ils sont
   gardés dans votre garage ou sur votre place de parking.
@@ -95,7 +112,7 @@ administrateurs du serveur. Un joueur les visite, les achète et les utilise.
 
 **Depuis la 0.9.8.1 :**
 
-- **Une seule rue pour tous :** les passants et la circulation ne sont plus en
+- **Une seule rue pour tous :** les passants ne sont plus en
   double. Un seul jeu les crée pour les joueurs proches, et les feux tricolores
   suivent la même horloge.
 - **Passager :** le véhicule d'un autre joueur roule avec ses roues, son volant
@@ -130,7 +147,7 @@ administrateurs du serveur. Un joueur les visite, les achète et les utilise.
 ## Installation
 
 1. Sur la page [Releases](https://github.com/Dohko-sw/7th/releases),
-   téléchargez `7th-0.9.9-windows-x64.zip`.
+   téléchargez `7th-0.9.9.1-windows-x64.zip`.
 2. Dézippez-le dans un dossier à lui, par exemple `C:\Jeux\7th`. Évitez
    `Program Files` : le launcher écrit à côté de lui.
 3. Ouvrez `7th-launcher.exe`. Au premier lancement, il vous demande :
@@ -147,7 +164,7 @@ Vos fichiers du jeu ne sont ni copiés ni modifiés, et la sauvegarde d'origine
 reste à sa place.
 
 Vous avez la 0.9.6 ou une version plus récente ? Le launcher vous propose la mise à jour. Depuis
-la 0.9.5, dézippez la 0.9.9 par-dessus : vos réglages et vos sauvegardes restent en place.
+la 0.9.5, dézippez la 0.9.9.1 par-dessus : vos réglages et vos sauvegardes restent en place.
 
 Windows peut afficher « Windows a protégé votre ordinateur », car les
 exécutables ne sont pas signés. Vérifiez d'abord que votre téléchargement est
@@ -155,7 +172,7 @@ intact : dans PowerShell, cette commande doit donner la même valeur que
 `SHA256SUMS.txt`, publié avec la release.
 
 ```powershell
-Get-FileHash .\7th-0.9.9-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\7th-0.9.9.1-windows-x64.zip -Algorithm SHA256
 ```
 
 **Prérequis :** Windows 11 64 bits et une carte compatible DirectX 12 Ultimate.

@@ -44,6 +44,10 @@ pub const KIND_HOME_SAYS: u8 = 18;
 /// What a character owns: see `things`. THINGS comes from the game, the other from the server.
 pub const KIND_THINGS: u8 = 19;
 pub const KIND_THINGS_SAYS: u8 = 20;
+/// Server to client: the hour and the weather, and where the other players are, see `world`. A game
+/// that does not know them leaves them.
+pub const KIND_SKY: u8 = 21;
+pub const KIND_WHERE: u8 = 22;
 
 /// The largest blob a receiver accepts (a resource file, a big event).
 pub const MAX_BLOB: usize = 4 << 20;
