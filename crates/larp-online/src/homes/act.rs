@@ -49,12 +49,12 @@ const STANDS_M: f32 = 0.72;
 /// Head over hips: more than that, one does not lie.
 const UPRIGHT_M: f32 = 0.5;
 
-const CHECK_MS: u64 = 150;
-const FIRST_CHECK_MS: u64 = 500;
+const CHECK_MS: u64 = 60;
+const FIRST_CHECK_MS: u64 = 120;
 /// The animation does not start: another way. It runs, but the body is not as it should yet.
-const STARTS_MS: u64 = 1_500;
+const STARTS_MS: u64 = 900;
 const SITS_MS: u64 = 4_500;
-const MOVES: u8 = 14;
+const MOVES: u8 = 24;
 /// Close enough.
 const FITS_M: f32 = 0.03;
 const DRIFT_M: f32 = 0.02;
@@ -112,18 +112,22 @@ impl Place {
 /// How an animation is started: the first that works is kept for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum How {
-    At,
+    /// Where the body is, already seated or lying: nothing of standing up in the seat is seen.
     InPlace,
+    /// The same with the way into it.
+    Enter,
+    /// The game's own way to a place. Never seen starting on a body that is held still.
+    At,
     Clip,
 }
 
 impl How {
     fn all(held: Held) -> &'static [How] {
         match held {
-            Held::Seat => &[How::At, How::InPlace, How::Clip],
-            Held::Flat => &[How::At, How::InPlace],
+            Held::Seat => &[How::InPlace, How::Enter, How::Clip],
+            Held::Flat => &[How::InPlace, How::Enter],
             // The game's own people do these where they stand.
-            Held::Floor => &[How::InPlace, How::At],
+            Held::Floor => &[How::Enter, How::At],
         }
     }
 }
@@ -367,7 +371,7 @@ impl Acts {
             move_: 0,
             name: "",
             hash: 0,
-            how: How::At,
+            how: How::InPlace,
             step: Step::Starting,
             came: a.now,
             since: a.now,
@@ -488,7 +492,8 @@ impl On {
         g.set_heading(self.ped, self.heading);
         let from = self.place.from();
         match self.how {
-            How::At => g.scenario(self.ped, self.hash, Some((from, self.heading)), self.place.does.held() == Held::Seat),
+            How::At => g.scenario(self.ped, self.hash, Some((from, self.heading)), true),
+            How::Enter => g.scenario(self.ped, self.hash, None, true),
             How::InPlace => g.scenario(self.ped, self.hash, None, false),
             How::Clip => self.runs = g.play_clip(self.ped, LAST_DICT, LAST_CLIP),
         }
@@ -589,7 +594,7 @@ impl On {
             }
             return;
         }
-        let root: [f32; 3] = std::array::from_fn(|k| self.root[k] + off[k] * 0.7);
+        let root: [f32; 3] = std::array::from_fn(|k| self.root[k] + off[k] * 0.8);
         // Further than a body is long, it is not a body that sits there.
         if len(sub(root, self.place.at)) < 2.2 {
             self.root = root;

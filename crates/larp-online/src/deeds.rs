@@ -25,6 +25,8 @@ const IN_PLACE_M: f32 = 35.0;
 const IN_PLACE_HEIGHT_M: f32 = 12.0;
 const AWAY_M: f32 = 60.0;
 const ROBBERY_MS: u64 = 900_000;
+/// After the last threat, the police come to a robbery no more.
+const POLICE_MS: u64 = 120_000;
 
 /// The player and what is around, a few times a second.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -61,6 +63,7 @@ struct Robbing {
     at: [f32; 3],
     since: u64,
     threat_ms: u64,
+    threat_at: u64,
     stars: u8,
     alarm: bool,
     money: Option<i64>,
@@ -74,6 +77,8 @@ pub struct Deeds {
     shooting: bool,
     chase: Option<Running>,
     robbery: Option<Robbing>,
+    /// The chase is that of a robbery.
+    hunted: bool,
 }
 
 fn target(kind: Kind) -> Option<Target> {
@@ -109,6 +114,11 @@ impl Deeds {
         *self = Deeds::default();
     }
 
+    /// Online the police come for robberies only: whether they may now.
+    pub fn police(&self) -> bool {
+        self.hunted
+    }
+
     /// Once a frame in freeroam, in the character's body: what was just done.
     pub fn step(&mut self, g: &mut impl Game, now: u64, ped: Entity) -> Vec<Deed> {
         if self.who != Some(ped) {
@@ -134,12 +144,19 @@ impl Deeds {
             if self.chase.take().is_some() || self.robbery.take().is_some() {
                 tracing::info!("online: {}: nothing done", if f.arrested { "arrested" } else { "dead" });
             }
+            self.hunted = false;
             return Vec::new();
         }
         let Some(pos) = g.coords(ped) else { return Vec::new() };
         let mut out = Vec::new();
         out.extend(self.robbery(g, now, pos, &f));
         out.extend(self.chase(now, &f));
+        // From the first look at a weapon held in a place, for the alarm to count.
+        let robs = self.robbery.is_some_and(|r| r.threat_ms > 0 && now.saturating_sub(r.threat_at) < POLICE_MS);
+        let hunted = robs || self.hunted && self.chase.is_some();
+        if hunted != std::mem::replace(&mut self.hunted, hunted) {
+            tracing::info!("online: the police {}", if hunted { "may come: a robbery" } else { "come no more" });
+        }
         for d in &out {
             tracing::info!("online: done: {d:?}");
         }
@@ -215,6 +232,7 @@ impl Deeds {
                     at,
                     since: now,
                     threat_ms: 0,
+                    threat_at: now,
                     stars: f.stars,
                     alarm: false,
                     money: g.money(),
@@ -225,6 +243,7 @@ impl Deeds {
         let r = self.robbery.as_mut()?;
         if f.threat && f.inside && flat(r.at, pos) <= IN_PLACE_M {
             r.threat_ms += LOOK_EVERY_MS;
+            r.threat_at = now;
             if r.threat_ms == THREAT_MS {
                 tracing::info!("online: a robbery: {:?}, place {}", r.target, r.place);
             }
@@ -371,6 +390,43 @@ mod tests {
         r.go([at[0] + 80.0, at[1], at[2]]);
         r.pass(1_000);
         assert_eq!(r.done, [Deed::Robbed { target: Target::Shop, place, haul: 450 }]);
+    }
+
+    #[test]
+    fn the_police_come_for_a_robbery_until_its_chase_is_over() {
+        let (_, at) = a_place(Kind::Jeweller);
+        let mut r = Run::new();
+        r.g.facts.threat = true;
+        r.pass(5_000);
+        assert!(!r.d.police(), "in the street");
+        r.go(at);
+        r.g.facts.inside = true;
+        r.pass(500);
+        assert!(r.d.police(), "before it counts as one");
+        r.pass(1_500);
+        (r.g.facts.stars, r.g.facts.threat) = (2, false);
+        r.pass(3_000);
+        r.g.facts.inside = false;
+        r.go([at[0] + 400.0, at[1], at[2]]);
+        r.pass(300_000);
+        assert!(r.d.police(), "the chase goes on");
+        r.g.facts.stars = 0;
+        r.pass(5_000);
+        assert!(!r.d.police() && r.done.len() == 2, "{:?}", r.done);
+        // One given up without anybody called, and one that ends in death.
+        for stars in [0, 3] {
+            r.go(at);
+            (r.g.facts.inside, r.g.facts.threat) = (true, true);
+            r.pass(2_000);
+            (r.g.facts.threat, r.g.facts.stars) = (false, stars);
+            r.pass(1_000);
+            assert!(r.d.police());
+            r.g.dead = stars > 0;
+            r.pass(if stars > 0 { 500 } else { POLICE_MS + 500 });
+            assert!(!r.d.police(), "{stars}");
+            r.go([at[0] + 400.0, at[1], at[2]]);
+            r.pass(3_000);
+        }
     }
 
     #[test]

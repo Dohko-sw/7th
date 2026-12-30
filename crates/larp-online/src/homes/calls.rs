@@ -129,6 +129,8 @@ pub(super) struct Calls {
     /// One is sent at a time: the server drops an unfinished one for the next.
     ups: VecDeque<(What, Vec<u8>, For)>,
     out: Vec<Call>,
+    /// How often the server had to be asked again later.
+    pub busy: u32,
 }
 
 pub(super) fn json(v: &impl Serialize) -> String {
@@ -204,6 +206,7 @@ impl Calls {
         let a = self.waiting.remove(i);
         if !ok {
             if [BUSY, "server busy"].contains(&body) && a.tries < TRIES {
+                self.busy += 1;
                 self.waiting.push(Asked { again: Some(now + AGAIN_MS), until: now + ANSWER_MS, tries: a.tries + 1, ..a });
                 return None;
             }

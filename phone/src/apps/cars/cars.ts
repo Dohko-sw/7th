@@ -63,8 +63,11 @@ export const guide = (at: [number, number]): void => say('ui.way', { at })
 
 export async function load(): Promise<void> {
   try {
-    const [list, room] = await Promise.all([ask<Class[]>('car.list'), ask<Showroom>('car.home')])
-    Object.assign(shop, { classes: list, room, down: '' })
+    // The catalogue shows as soon as it is there, what one has when it follows.
+    const list = ask<Class[]>('car.list').then((l) => void (shop.classes = l))
+    const room = ask<Showroom>('car.home').then((r) => void (shop.room = r))
+    await Promise.all([list, room])
+    shop.down = ''
   } catch (e) {
     shop.down = (e as Error).message
   }
@@ -100,8 +103,8 @@ export async function buy(car: Model, garage: Garage, card: boolean): Promise<bo
 
 // ---- the photos --------------------------------------------------------------------------------
 
-const PACK = 24
-const SOON_MS = 80
+const PACK = 48
+const SOON_MS = 16
 const key = (id: string, back: boolean): string => (back ? '-' : '+') + id
 /** The address of each, null when there is none. */
 const photos = reactive(new Map<string, string | null>())
@@ -142,5 +145,9 @@ export function askAgain(): void {
 onPush((m) => {
   if (m.push === 'car.photo') photos.set(key(m.id as string, !!m.back), (m.url as string) || null)
   else if (m.push === 'car.none') (m.ids as string[]).forEach((id) => shop.none.add(id))
-  else if (m.push === 'who') Object.assign(shop, { room: null, layers: [] })
+  else if (m.push === 'who') {
+    Object.assign(shop, { room: null, layers: [] })
+    // Before anybody opens the app.
+    if (m.name) void load()
+  }
 })

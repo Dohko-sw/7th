@@ -343,7 +343,7 @@ fn everyone_sees_the_photos_an_administrator_took() {
     a.c.lost();
     server.calls = Calls::default();
 
-    // Zoé is no administrator: nothing is asked of the server before the page shows some.
+    // Zoé is no administrator: at first nothing is asked of the server before the page shows some.
     let mut z = Trial::new(&zoe, &[]);
     z.c = Cars { dir: Some(zoe.clone()), ..Cars::default() };
     server.asked = 0;
@@ -360,8 +360,19 @@ fn everyone_sees_the_photos_an_administrator_took() {
     assert!(of(&z, other).is_null() && of(&z, 0xBAD).is_null(), "there is none anywhere");
     assert_eq!(server.kept.len(), 6);
     server.talk(&mut z, false, |_, _| is_photo(&zoe, but[1], true));
-    assert!(!file(&zoe, but[1], false, "jpg").exists() && !file(&zoe, but[0], true, "jpg").exists(), "only what was shown");
     assert_eq!(std::fs::read(file(&zoe, but[1], true, "jpg")).unwrap(), std::fs::read(file(&ana, but[1], true, "jpg")).unwrap());
+
+    // The others follow, unasked; and all of them for who never opened the page.
+    let all_six = |dir: &Path| theirs.iter().all(|k| photo_of(*k).is_some_and(|(id, back)| is_photo(dir, id, back)));
+    server.talk(&mut z, false, |_, _| all_six(&zoe));
+    let bob = folder("cars-bob");
+    let mut b = Trial::new(&bob, &[]);
+    b.c = Cars { dir: Some(bob.clone()), ..Cars::default() };
+    server.calls = Calls::default();
+    b.c.share(b.now, &mut server.calls, false);
+    b.now += FETCH_AFTER_MS;
+    server.talk(&mut b, false, |_, _| all_six(&bob));
+    assert!(b.said.is_empty());
 
     // The next time it comes from the folder, without a server.
     let mut z = Trial::new(&zoe, &[]);
@@ -385,11 +396,11 @@ fn everyone_sees_the_photos_an_administrator_took() {
     z.c = Cars { dir: Some(zoe.clone()), listed: true, album: Album::of(zoe.clone(), Kind::Cars), ..Cars::default() };
     z.c.share.kind = Kind::Cars;
     assert!(z.c.got(z.now, &For::CarPictures, &Err("route inconnue".into())));
-    ask([but[2]].into_iter(), false);
+    ask([other].into_iter(), false);
     z.hear();
-    assert!(is(&z.said[0], but[2], false) && z.said[0]["url"].is_null());
+    assert!(is(&z.said[0], other, false) && z.said[0]["url"].is_null());
     assert!(!z.c.got(z.now, &For::Pictures, &Err("non".into())), "the furniture's");
-    for dir in [ana, zoe] {
+    for dir in [ana, zoe, bob] {
         let _ = std::fs::remove_dir_all(dir);
     }
 }

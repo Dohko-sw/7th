@@ -58,6 +58,8 @@ const MISSES: u32 = 6;
 const ASKED_MS: u64 = 60_000;
 /// Which there are on the server is asked again after this, when the page shows some that are missing.
 const LIST_MS: u64 = 60_000;
+/// In the world for so long before the photos nobody waits for begin to come.
+const FETCH_AFTER_MS: u64 = 15_000;
 /// Models looked for in the game's own list, a frame.
 const LOOKS: usize = 4;
 /// What is taken away: asked again this often, and so many times.
@@ -248,6 +250,9 @@ pub(in crate::homes) struct Cars {
     share: Share,
     /// When the server was last asked which it has.
     list_at: u64,
+    /// When all of the server's begin to come here, and whether it was asked which there are.
+    fetch_at: Option<u64>,
+    fetches: bool,
     /// Shown by the page and not there yet; and what the album is reading for it, in order.
     wanted: HashSet<u64>,
     reading: VecDeque<Vec<u64>>,
@@ -423,18 +428,19 @@ impl Cars {
     /// Every frame in the world: the photos the page shows come from the server, and those an
     /// administrator took go there.
     pub fn share(&mut self, now: u64, calls: &mut Calls, admin: bool) {
-        if admin {
+        // Everyone has them before they open the dealer's page, once the world is there.
+        if admin || now >= *self.fetch_at.get_or_insert(now + FETCH_AFTER_MS) {
             self.open();
         }
         if !self.listed {
             return;
         }
-        let waits = self.wanted.iter().any(|k| !self.share.there.contains(k));
-        if waits && now >= self.list_at + LIST_MS {
+        let waits = self.wanted.iter().any(|k| !self.share.there.contains(k)) || !std::mem::replace(&mut self.fetches, true);
+        if waits && (self.list_at == 0 || now >= self.list_at + LIST_MS) {
             self.list_at = now;
             self.share.look_again();
         }
-        if let Some(a) = self.album.as_ref().filter(|_| admin || !self.wanted.is_empty()) {
+        if let Some(a) = &self.album {
             self.share.step(now, &self.have, &self.wanted, admin, a, calls);
         }
         self.count(admin);

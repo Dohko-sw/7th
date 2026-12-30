@@ -924,7 +924,8 @@ const PULL_MPS: f32 = 12.0;
 /// Standing where it should, it is left alone: in under the first, out over the second.
 const REST: (f32, f32) = (0.3, 0.6);
 /// Placed every frame from here on, moved by its speed again from there.
-const CARRY_M: (f32, f32) = (30.0, 25.0);
+/// One that is placed does not turn its wheels: not where that is seen.
+const CARRY_M: (f32, f32) = (60.0, 50.0);
 /// Angles this far off are written; a copy on its wheels keeps its own lean unless it differs more.
 const ANGLE: f32 = 2.0 * std::f32::consts::PI / 180.0;
 const LEAN: (f32, f32) = (0.07, 0.12);
@@ -1403,7 +1404,7 @@ mod tests {
         assert_eq!(places, 1, "put there once, then driven");
         assert!(w.rests);
         // Far from the player it is placed; far off its pose too.
-        assert!(w.step(13_000, &own, &pose(170.0, 9.0), &pose(170.0, 9.0), 60.0, false).place.is_some());
+        assert!(w.step(13_000, &own, &pose(170.0, 9.0), &pose(170.0, 9.0), 70.0, false).place.is_some());
         assert!(w.step(13_016, &own, &pose(300.0, 9.0), &pose(300.0, 9.0), 10.0, false).place.is_some());
     }
 

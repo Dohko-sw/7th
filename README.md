@@ -1,4 +1,4 @@
-# 7th 0.9.9.1
+# 7th 0.9.9.2
 
 7th permet de faire tourner sur PC (Windows 11, 64 bits) un titre Xbox Series
 que vous possédez déjà. Il apporte son propre launcher, un panneau de réglages
@@ -43,7 +43,8 @@ interface is in French. GPL-3.0. No game files are included.*
   6 % de plus. **C'était inexact.** Les 38,7 venaient d'un moteur compilé avec
   l'optimisation maximale, les 36,3 d'un moteur compilé normalement : l'écart mêle
   le nouveau code et la compilation. De plus, la 0.9.9 publiée n'avait pas cette
-  optimisation. La 0.9.9.1 l'a, mais ses fichiers n'ont pas été mesurés. Aucun gain
+  optimisation. Elle y est depuis la 0.9.9.1, mais les fichiers publiés n'ont pas été
+  mesurés. Aucun gain
   n'est annoncé face à la 0.9.0 d'origine.
 - **Processeur.** Le changement porte sur les attentes. Son effet n'a pas été
   chiffré.
@@ -69,7 +70,18 @@ voit marcher et conduire les autres joueurs, et on peut monter à plusieurs dans
 un véhicule. Les joueurs proches partagent les mêmes passants ; `/pnj` dans le
 chat coupe ce partage s'il pose problème.
 
-**Nouveau dans la 0.9.9.1 :**
+**Nouveau dans la 0.9.9.2 :**
+
+- **Police :** elle ne vient que pour un braquage et la poursuite qui suit.
+- **Véhicules de valeur :** leur traceur GPS n'alerte plus la police.
+- **Tirs des autres joueurs :** c'est l'arme qu'ils tiennent qui tire, pour un son entier.
+- **Mouvements et combats :** un à-coup de connexion ne retarde plus les gestes pendant plusieurs
+  secondes. Les roues des autres véhicules tournent jusqu'à 60 m.
+- **S'asseoir et s'allonger :** l'animation commence tout de suite, au bon endroit.
+- **Concession :** le catalogue s'affiche sans attendre, et les photos se chargent en avance.
+- **Soleil et ombres :** ils avancent en continu, sans à-coups.
+
+**Depuis la 0.9.9.1 :**
 
 - **Plus de circulation :** aucune voiture ne roule toute seule. Les passants, les véhicules garés et
   les évènements de rue restent.
@@ -147,7 +159,7 @@ administrateurs du serveur. Un joueur les visite, les achète et les utilise.
 ## Installation
 
 1. Sur la page [Releases](https://github.com/Dohko-sw/7th/releases),
-   téléchargez `7th-0.9.9.1-windows-x64.zip`.
+   téléchargez `7th-0.9.9.2-windows-x64.zip`.
 2. Dézippez-le dans un dossier à lui, par exemple `C:\Jeux\7th`. Évitez
    `Program Files` : le launcher écrit à côté de lui.
 3. Ouvrez `7th-launcher.exe`. Au premier lancement, il vous demande :
@@ -164,7 +176,7 @@ Vos fichiers du jeu ne sont ni copiés ni modifiés, et la sauvegarde d'origine
 reste à sa place.
 
 Vous avez la 0.9.6 ou une version plus récente ? Le launcher vous propose la mise à jour. Depuis
-la 0.9.5, dézippez la 0.9.9.1 par-dessus : vos réglages et vos sauvegardes restent en place.
+la 0.9.5, dézippez la 0.9.9.2 par-dessus : vos réglages et vos sauvegardes restent en place.
 
 Windows peut afficher « Windows a protégé votre ordinateur », car les
 exécutables ne sont pas signés. Vérifiez d'abord que votre téléchargement est
@@ -172,7 +184,7 @@ intact : dans PowerShell, cette commande doit donner la même valeur que
 `SHA256SUMS.txt`, publié avec la release.
 
 ```powershell
-Get-FileHash .\7th-0.9.9.1-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\7th-0.9.9.2-windows-x64.zip -Algorithm SHA256
 ```
 
 **Prérequis :** Windows 11 64 bits et une carte compatible DirectX 12 Ultimate.

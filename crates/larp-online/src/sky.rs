@@ -6,10 +6,11 @@ use seventh_proto::world::Sky;
 use crate::natives::Game;
 
 const DAY_MIN: i32 = 24 * 60;
-/// The game's own clock goes on at the same pace: put right only once it is this many of its
-/// minutes away, for each time the shadows jump.
+/// The game's own clock stands still online (put right 200 times in a quarter of an hour, each time
+/// by two of its minutes, and the shadows jumped with it): it is carried on from here, a few of its
+/// seconds at a time, so that the sun goes evenly. Further off than this, it is said in the log.
 const OFF_MIN: i32 = 2;
-const CLOCK_EVERY_MS: u64 = 1_000;
+const CLOCK_EVERY_MS: u64 = 100;
 const MIX_EVERY_MS: u64 = 100;
 /// The game's scripts, or a loading, may have changed it.
 const CHECK_EVERY_MS: u64 = 3_000;
@@ -18,6 +19,8 @@ const CHECK_EVERY_MS: u64 = 3_000;
 pub struct Skies {
     clock_at: u64,
     put_right: u32,
+    /// The second of the day the game was last given.
+    given: Option<u32>,
     at: u64,
     /// The weather it is, and what the game calls it once that is known.
     set: Option<(u32, Option<(u32, u32)>)>,
@@ -29,7 +32,7 @@ impl Skies {
     /// Once a frame. `t`: the shared clock; `inside`: in an interior, which has its own ([`crate::house::night`]).
     pub fn step(&mut self, g: &mut impl Game, now: u64, sky: Option<&Sky>, t: Option<u32>, inside: bool) {
         if inside {
-            (self.set, self.at, self.clock_at) = (None, 0, 0);
+            (self.set, self.at, self.clock_at, self.given) = (None, 0, 0, None);
             return;
         }
         let (Some(sky), Some(t)) = (sky, t) else { return };
@@ -45,8 +48,12 @@ impl Skies {
     fn clock(&mut self, g: &mut impl Game, second: u32) {
         let Some((h, m)) = g.clock() else { return };
         let off = (h * 60 + m - second as i32 / 60).rem_euclid(DAY_MIN);
-        if off.min(DAY_MIN - off) >= OFF_MIN {
+        let off = off.min(DAY_MIN - off);
+        if off > 0 || self.given != Some(second) {
             g.set_day_second(second);
+            self.given = Some(second);
+        }
+        if off >= OFF_MIN {
             self.put_right += 1;
             if self.put_right == 1 || self.put_right.is_multiple_of(200) {
                 tracing::info!("online: sky: {:02}:{:02} for everyone, it was {h:02}:{m:02} here ({} times)", second / 3_600, second / 60 % 60, self.put_right);
@@ -135,12 +142,19 @@ mod tests {
         g.clock = Some((9, 0));
         run(&mut s, &mut g, &sky(), 0, 1_000, false);
         assert_eq!(g.clock, Some((12, 0)));
-        g.clock = Some((12, 1));
-        run(&mut s, &mut g, &sky(), 1_000, 2_000, false);
-        assert_eq!(g.clock, Some((12, 1)), "a minute off is let be");
+        // One that stands still is carried on, never by more than a minute.
+        let mut last = 0;
+        for t in (1_000..21_000).step_by(20) {
+            s.step(&mut g, t, Some(&sky()), Some(t as u32), false);
+            let (h, m) = g.clock.unwrap();
+            let is = h * 60 + m;
+            assert!(t == 1_000 || (0..=1).contains(&(is - last)), "{is} after {last}");
+            last = is;
+        }
+        assert_eq!(g.clock, Some((12, 10)));
         let night = Sky { second: 86_399, ..sky() };
         g.clock = Some((0, 0));
         run(&mut s, &mut g, &night, 0, 1_000, false);
-        assert_eq!(g.clock, Some((0, 0)), "midnight is a minute after 23:59");
+        assert_eq!(g.clock, Some((0, 0)));
     }
 }

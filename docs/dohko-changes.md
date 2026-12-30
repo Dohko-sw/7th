@@ -423,7 +423,7 @@ covers them.
 - **Where it starts.** Both entry points call
   `larp_gpu::vitals::init("7th", seventh_version())` before the title loads:
   the hosted `run.rs` and the native `native/run.rs`. The version label is
-  `0.9.9.1-7th+<commit>`, so VItals' "compare with another runtime" tells
+  `0.9.9.2-7th+<commit>`, so VItals' "compare with another runtime" tells
   builds apart. Log line at startup: `vitals: frame facts published ...`.
 - **Install side.** VItals is a ViceHook `.asi`; it goes in `mods\` with VISE
   active (VISE carries the ViceHook compatibility). The launcher library got a
@@ -654,3 +654,15 @@ What the batch changes, as a 7th-only feature set on top of 0.9.0.
 - **Heists** of 1 to 6 on each side, as many or not, from two players on.
 - **Administrators** give themselves money, things and vehicles, searched by name.
 - The protocol is still 14.
+
+## Online: police for robberies only, whole gunshots (0.9.9.2, 2026-12-30)
+
+- **The police come for a robbery and its chase only**; a dear vehicle's GPS tracker does not call them.
+- **A copy fires the weapon it holds**, where a bullet made between two places had its sound cut. When
+  the game does not take it, the old way is used.
+- **One late pose counts little**: it no longer delays all of a player's moves for seconds.
+- **Others' vehicles are driven up to 60 m**, not placed, so their wheels turn.
+- **The hour goes on evenly**, with the sun and the shadows.
+- **Sitting and lying** start already in place.
+- **The dealer's photos** come ahead of the page.
+- None of it was seen in the game yet. The protocol is still 14.

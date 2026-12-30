@@ -20,7 +20,13 @@ use super::title::Frame;
 pub const LEAST_MS: f64 = 25.0;
 pub const MOST_MS: f64 = 245.0;
 const SPARE_MS: f64 = 8.0;
-const RELEASE: f64 = 0.035;
+const RELEASE: f64 = 0.06;
+/// What one arrival alone needed, of so many, counts up to this much over the rest: one hitch, on the
+/// line or in the other's game, is a moment without a new pose, not seconds of everything later.
+const NEEDS: usize = 24;
+const ALONE_MS: f64 = 45.0;
+/// Those that come together were held up together.
+const TOGETHER_MS: u64 = 6;
 /// The cursor runs at most this much faster or slower than the clock; further off, or after such
 /// a frame, it jumps.
 const HURRY: f64 = 0.15;
@@ -45,8 +51,9 @@ pub struct Play {
     samples: VecDeque<Bones>,
     /// The player's rig, of the last pose.
     pub rig: Rig,
-    /// What the poses need.
+    /// What the poses need, and what the last arrivals did.
     room: f64,
+    needs: VecDeque<f64>,
     /// The cursor, behind the shared clock.
     behind: f64,
     last: Option<(u64, u32)>,
@@ -67,6 +74,7 @@ impl Play {
             samples: VecDeque::new(),
             rig: Rig::default(),
             room: LEAST_MS,
+            needs: VecDeque::new(),
             behind,
             last: None,
             heard: 0,
@@ -115,6 +123,7 @@ impl Play {
         }
         if gap <= APART_MS {
             let need = (late + gap) as f64 + SPARE_MS;
+            let need = self.needed(need, !self.needs.is_empty() && now.saturating_sub(self.heard) <= TOGETHER_MS);
             self.room = (self.room - gap as f64 * RELEASE).max(need).clamp(LEAST_MS, MOST_MS);
         }
         let i = self.samples.partition_point(|s| tdiff(s.t, b.t) < 0);
@@ -124,6 +133,22 @@ impl Play {
         }
         self.heard = now;
         self.taken += 1;
+    }
+
+    fn needed(&mut self, need: f64, together: bool) -> f64 {
+        match self.needs.back_mut().filter(|_| together) {
+            Some(last) => *last = last.max(need),
+            None => self.needs.push_back(need),
+        }
+        if self.needs.len() > NEEDS {
+            self.needs.pop_front();
+        }
+        let (mut most, mut next) = (f64::MIN, f64::MIN);
+        for &n in &self.needs {
+            (most, next) = if n > most { (n, most) } else { (most, next.max(n)) };
+        }
+        // The first ones: nothing is known of the line yet.
+        if self.needs.len() < 4 { most } else { most.min(next + ALONE_MS) }
     }
 
     /// One frame. `ready`: the bones can be shown. False: it is over, the body is followed as
@@ -340,6 +365,15 @@ pub(crate) mod tests {
         assert!((40..=80).contains(&most), "{most} ms");
         let (_, dry, most) = watch(20, 16, 0, |_, _| vec![18]);
         assert!(dry == 0 && most <= 45, "{most} ms");
+    }
+
+    #[test]
+    fn one_hitch_does_not_make_the_next_seconds_late() {
+        // Every ten seconds nothing comes for a quarter of a second, then all of it at once.
+        let line = |ms: u64, _: &mut Rng| vec![if ms % 10_000 > 9_750 { 18 + 10_000 - ms % 10_000 } else { 18 }];
+        let (_, dry, most) = watch(40, 16, 0, line);
+        assert!(most <= 45 + ALONE_MS as u32 + 5, "{most} ms");
+        assert!(dry <= 4 * 16, "{dry} frames");
     }
 
     #[test]

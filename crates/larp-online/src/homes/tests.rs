@@ -441,7 +441,7 @@ fn the_dealer_s_vehicles_are_photographed_from_the_panel_and_the_player_goes_bac
     r.h.cars = studio::Cars::pretend(dir, &[model]);
     wish(Wish::Cars);
     r.frames(3);
-    assert!(!r.h.cars.is_on() && r.out.is_empty());
+    assert!(!r.h.cars.is_on() && r.out.iter().all(|c| c.route != talk::EDIT));
 }
 
 #[test]

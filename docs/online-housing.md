@@ -322,8 +322,11 @@ player is at it.
 - **Onto the seat.** Once it sits or lies, it is moved until its hips are 10 cm over the seat (12 over
   a mattress), by where the game says the bone is, and turned by quarters if its legs go another way.
   What was found is kept for that animation until the game is left.
-- **When one does not start.** At a place first, then where the body is, then for a seat one clip that
-  is known to look right; then the body is given back and the player is told.
+- **When one does not start** (0.9 s). Where the body is, already seated or lying; then the same with
+  the way into it; then for a seat one clip that is known to look right; then the body is given back
+  and the player is told. The game's own way to a place was first up to 0.9.9.1 and never started
+  on a held body: one stood in the chair for 1.5 s, then sat down while being moved. On the floor
+  the way into it comes first.
 - **How it ends.** Getting up plays the way out and goes back to where one stood. A death, a trip, a
   fall, a lost interior give the body back at once (`Acts::stop`).
 - **What it does.** Sleep gives 2 % of the health back every 6 seconds. A shower wets, and takes blood
@@ -403,7 +406,10 @@ while a photo is missing here and on the server.
 - **Shared** like the furniture's (the same `album.rs` and `share.rs`, `Kind::Cars`), with keys of
   `vehicles::photo_key` and `vehicles::PHOTOS` as `made`; every player may read these. The phone asks
   `ui.photos` and gets `car.photo` for each, from `vehicle-pictures-<PHOTOS>` or from the server, and
-  `car.none` with the vehicles the game's own list does not have.
+  `car.none` with the vehicles the game's own list does not have. Once a player is in the world for
+  15 s, all of them come little by little behind the rest, so the folder has them before the app is
+  opened; those the page shows come first, 3 at once and up to 12 while the server follows. The
+  server counts them apart (`PICTURE_RATE`, 160 pieces a second).
 - **Not seen in the game yet.** Lamps: `room::RINGS` and `KEYS`; a better way is a higher `PHOTOS`.
 
 ## The homes' page

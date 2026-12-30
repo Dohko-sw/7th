@@ -336,6 +336,11 @@ pub mod id {
     pub const GET_FINAL_RENDERED_CAM_ROT: Id = id(0x7A22_D935_9FD9_7A42, "GET_FINAL_RENDERED_CAM_ROT", 1);
     /// `(v from, v to, i damage, b, h weapon, ped whose, b, f -1, b)`
     pub const SHOOT_SINGLE_BULLET_BETWEEN_COORDS: Id = id(0x389F_90D3_7989_AB34, "SHOOT_SINGLE_BULLET_BETWEEN_COORDS", 12);
+    /// `(ped, v at, i exact, f, i which of its weapons, f damage)`: the weapon in its hand fires.
+    pub const SHOOT_TRIGGER_AT_COORDS: Id = id(0xEAAB_194F_B3A8_0D82, "_SHOOT_TRIGGER_AT_COORDS", 8);
+    /// `(vehicle, b)`
+    pub const SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER: Id = id(0x12C6_863A_44A5_C057, "SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER", 3);
+    pub const SET_VEHICLE_IS_STOLEN: Id = id(0x200D_A365_93CD_037E, "SET_VEHICLE_IS_STOLEN", 3);
     /// `(ped, i ms, b)`
     /// `(ped, v to, v at, f pace, f near, i 1, i 16, h, entity)`: goes there with its weapon raised
     /// at the other place, without firing (FasterMP, seen in the game: lower with other numbers).
@@ -564,7 +569,10 @@ const STILL: [u32; 15] = [
 ];
 
 /// Every command, for the check at install.
-pub const ALL: [Id; 251] = [
+pub const ALL: [Id; 254] = [
+    id::SHOOT_TRIGGER_AT_COORDS,
+    id::SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER,
+    id::SET_VEHICLE_IS_STOLEN,
     id::SET_NEW_WAYPOINT_AT_COORD,
     id::REQUEST_SET_DOOR_FLAGS,
     id::CLOSE_DOOR,
@@ -1105,7 +1113,14 @@ pub trait Game {
     fn view(&mut self) -> Option<([f32; 3], [f32; 3])> {
         None
     }
-    /// A shot of `by` as one sees and hears it, without damage.
+    /// The weapon `by` holds fires at a place, without damage; false: it cannot be asked.
+    fn fire(&mut self, _by: Entity, _to: [f32; 3]) -> bool {
+        false
+    }
+    /// The vehicle the ped uses counts as theirs, not as stolen: the game's stolen-car tracker, which
+    /// calls the police, leaves it alone (FasterMP, `owned_cars.rs`).
+    fn no_tracker(&mut self, _ped: Entity) {}
+    /// A bullet of `by` from one place to another, without damage.
     fn show_shot(&mut self, _by: Entity, _from: [f32; 3], _to: [f32; 3], _weapon: u32) {}
     /// On the ground for so long, and up again.
     fn knock_down(&mut self, _ped: Entity, _ms: u32) {}
@@ -1297,8 +1312,8 @@ pub trait Game {
 
     // What a body does at furniture.
     /// Starts one of the game's scenarios, until another task: at a place and a heading (radians),
-    /// on a seat when `seated`; or where the ped is.
-    fn scenario(&mut self, _ped: Entity, _hash: u32, _at: Option<([f32; 3], f32)>, _seated: bool) {}
+    /// or where the ped is. `enters`: with the way into it, at a place the game's own way there.
+    fn scenario(&mut self, _ped: Entity, _hash: u32, _at: Option<([f32; 3], f32)>, _enters: bool) {}
     fn in_scenario(&mut self, _ped: Entity, _hash: u32) -> bool {
         false
     }
@@ -2225,6 +2240,20 @@ impl Game for GameNatives {
         Some((at, vector_from(&self.call(&id::GET_FINAL_RENDERED_CAM_ROT, &[2])?)))
     }
 
+    fn fire(&mut self, by: Entity, to: [f32; 3]) -> bool {
+        // FasterMP fired one shot a call so, its flash and its sound the weapon's own; what follows
+        // the place is as there, but for the damage: none, where less than none would be the weapon's.
+        let v = vector_cells(to);
+        self.call(&id::SHOOT_TRIGGER_AT_COORDS, &e2(by, &[v[0], v[1], 1, f32_cell(1.0), 0, f32_cell(0.0)])).is_some()
+    }
+
+    fn no_tracker(&mut self, ped: Entity) {
+        // On the way in as well: the game notes a theft then.
+        let Some(car) = self.call(&id::GET_VEHICLE_PED_IS_USING, &e2(ped, &[0])).and_then(Self::entity_of) else { return };
+        let _ = self.call(&id::SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER, &e2(car, &[1]));
+        let _ = self.call(&id::SET_VEHICLE_IS_STOLEN, &e2(car, &[0]));
+    }
+
     fn show_shot(&mut self, by: Entity, from: [f32; 3], to: [f32; 3], weapon: u32) {
         let (a, b) = (vector_cells(from), vector_cells(to));
         let args = [a[0], a[1], b[0], b[1], 0, 1, weapon as u64, by[0], by[1], 1, f32_cell(-1.0), 0];
@@ -2709,17 +2738,17 @@ impl Game for GameNatives {
         let _ = self.call(&id::SET_MODEL_AS_NO_LONGER_NEEDED, &[model]);
     }
 
-    fn scenario(&mut self, ped: Entity, hash: u32, at: Option<([f32; 3], f32)>, seated: bool) {
+    fn scenario(&mut self, ped: Entity, hash: u32, at: Option<([f32; 3], f32)>, enters: bool) {
         // Both as FasterMP calls them (`race_organizers.rs`, `scenario.rs`): -1 is until told
         // otherwise, -1.0 whatever the game has. This one takes degrees.
         let (until, any) = (-1i32 as u32 as u64, f32_cell(-1.0));
         let _ = match at {
             Some((at, heading)) => {
                 let v = vector_cells(at);
-                let args = [hash as u64, v[0], v[1], f32_cell(heading.to_degrees()), until, seated as u64, 0, 0, any, 0];
+                let args = [hash as u64, v[0], v[1], f32_cell(heading.to_degrees()), until, enters as u64, 0, 0, any, 0];
                 self.call(&id::TASK_START_SCENARIO_AT_POSITION, &e2(ped, &args))
             }
-            None => self.call(&id::TASK_START_SCENARIO_IN_PLACE_HASH, &e2(ped, &[hash as u64, until, 1, 0, any, 0])),
+            None => self.call(&id::TASK_START_SCENARIO_IN_PLACE_HASH, &e2(ped, &[hash as u64, until, enters as u64, 0, any, 0])),
         };
     }
 
@@ -2870,7 +2899,8 @@ impl Game for GameNatives {
     }
 
     fn weather(&mut self) -> Option<(u32, u32)> {
-        self.weather_state().map(|(a, b, _)| (a, b))
+        // The next one of the game's own round is named long before anything of it shows.
+        self.weather_state().map(|(a, b, part)| (if part >= 0.98 { b } else { a }, if part <= 0.02 { a } else { b }))
     }
 
     fn hold_clock(&mut self, on: bool) {
@@ -2920,7 +2950,7 @@ mod tests {
         assert_eq!(id::GET_IS_LOADING_SCREEN_ACTIVE.hash, larp_weather::game::id::GET_IS_LOADING_SCREEN_ACTIVE);
         assert_eq!(id::IS_SCREEN_FADED_OUT.hash, larp_weather::game::id::IS_SCREEN_FADED_OUT);
         assert_eq!(id::GET_GAME_TIMER.hash, larp_weather::game::id::GET_GAME_TIMER);
-        assert_eq!(ALL.len(), 251);
+        assert_eq!(ALL.len(), 254);
         assert_eq!(PHONE_ACTION, crate::clothes::joaat("input_", "phone"));
         // As FasterMP has seen them work: jump, enter, attack, aim, strike, grapple.
         assert_eq!(STILL[4..10], [0xD9D0_E1C0, 0xCEFD_9220, 0x07CE_1E61, 0xF84F_A74F, 0xB2F3_77E8, 0x2277_FAE9]);

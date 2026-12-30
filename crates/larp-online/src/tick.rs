@@ -94,6 +94,7 @@ pub const POSE_EVERY_MS: u64 = 33;
 /// With another player this near, every frame up to 60 a second.
 const CLOSE_M: f32 = 45.0;
 const CLOSE_POSE_EVERY_MS: u64 = 15;
+const TRACKER_MS: u64 = 200;
 pub const SECOND_MS: u64 = 1_000;
 /// The game timer standing still this long while the world is up: the game is paused, unpause it.
 pub const PAUSE_STALL_MS: u64 = 300;
@@ -351,6 +352,9 @@ pub struct Machine {
     /// The character in the world last.
     was: i64,
     deeds: Deeds,
+    /// They may come, as the game was last told.
+    police: bool,
+    tracker_at: u64,
     shops: Shops,
     probe: crate::house::probe::Probe,
     night: crate::house::night::Night,
@@ -417,6 +421,8 @@ impl Machine {
             bag_at: 0,
             was: 0,
             deeds: Deeds::default(),
+            police: false,
+            tracker_at: 0,
             shops: Shops::default(),
             probe: Default::default(),
             night: Default::default(),
@@ -986,12 +992,20 @@ impl Machine {
         self.watch_black(now, shown);
         self.watch_pause(g, now);
         g.no_solo(ped);
+        // The GPS tracker of the dear vehicles calls the police and shows as soon as one is stolen.
         if let Some(ped) = ped
-            && now.saturating_sub(self.last_second) >= SECOND_MS
+            && now >= self.tracker_at
         {
-            self.last_second = now;
-            // Not in the menu, nor on the way in.
-            if self.phase == Phase::Freeroam && !self.heist.is_on() {
+            self.tracker_at = now + TRACKER_MS;
+            g.no_tracker(ped);
+        }
+        // For robberies alone; not in the menu, nor on the way in.
+        let police = self.phase == Phase::Freeroam && !self.heist.is_on() && self.deeds.police();
+        if let Some(ped) = ped
+            && (police != self.police || now.saturating_sub(self.last_second) >= SECOND_MS)
+        {
+            (self.last_second, self.police) = (now, police);
+            if police {
                 g.allow_wanted();
             } else {
                 g.no_wanted(ped);
@@ -1662,9 +1676,10 @@ mod tests {
         r.frames(4);
         assert!(matches!(r.out.as_slice(), [Outgoing::Move(_)]), "a pose every 50 ms: {:?}", r.out);
         let police = |r: &Run| (r.g.no_wanted, r.g.log.iter().filter(|l| *l == "police").count());
-        let before = police(&r);
+        let (before, marks) = (police(&r), r.g.untracked);
         r.frames(63);
-        assert_eq!(police(&r), (before.0, before.1 + 1), "the police may come, said once a second");
+        assert_eq!(police(&r), (before.0 + 1, before.1), "no police, said once a second");
+        assert!((4..=6).contains(&(r.g.untracked - marks)), "no vehicle of the player's is stolen");
         assert!(r.g.upkeeps > 0);
         // A new spawn from the server: we go there.
         r.net.spawn = Some(([500.0, 500.0, 10.0, 0.0], 2));

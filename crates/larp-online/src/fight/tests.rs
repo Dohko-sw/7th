@@ -414,6 +414,24 @@ fn a_shot_is_shown_from_the_copys_hand_and_harms_nobody() {
 }
 
 #[test]
+fn a_copy_fires_its_own_weapon_and_a_bullet_makes_up_for_one_that_did_not() {
+    for works in [true, false] {
+        let mut r = Ring::new();
+        r.g.copies_fire = works;
+        let copy = r.copy();
+        r.g.copies_hold.insert(copy, PISTOL);
+        r.net.weapons.insert(BETO, (PISTOL, true));
+        for _ in 0..10 {
+            r.told(Act::Shot([0.0, 62.0, 10.0]));
+            r.frames(8);
+        }
+        let (fired, bullets) = (r.g.fired.len(), r.g.shots.len());
+        // Three as the weapon is, three with rounds in it, then bullets; none is lost.
+        assert_eq!((fired, bullets), if works { (10, 0) } else { (6, 10) });
+    }
+}
+
+#[test]
 fn the_passers_by_and_those_not_shown_strike_nobody_here() {
     let mut r = Ring::new();
     // Their number may be anybody's who is not here.

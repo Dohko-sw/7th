@@ -880,6 +880,10 @@ pub(crate) mod fake {
         pub no_mix: bool,
         pub on_map: Vec<crate::whereabouts::Seen>,
         pub(crate) no_wanted: u32,
+        /// Whom a weapon of theirs was made to fire, and where; whether it does.
+        pub(crate) fired: Vec<(Entity, [f32; 3])>,
+        pub(crate) copies_fire: bool,
+        pub(crate) untracked: u32,
         pub(crate) facts: crate::deeds::Facts,
         pub(crate) shooting: bool,
         pub(crate) ways: BTreeMap<Entity, crate::natives::Ways>,
@@ -1412,7 +1416,10 @@ pub(crate) mod fake {
         fn repair(&mut self, _vehicle: Entity) {
             self.facts.vehicle = self.facts.vehicle.map(|(v, _)| (v, 1.0));
         }
-        fn shooting(&mut self, _ped: Entity) -> bool {
+        fn shooting(&mut self, ped: Entity) -> bool {
+            if self.player != Some(ped) {
+                return self.copies_fire && self.fired.iter().any(|f| f.0 == ped);
+            }
             self.shooting
         }
         fn is_gun(&mut self, weapon: u32) -> bool {
@@ -1461,6 +1468,13 @@ pub(crate) mod fake {
         }
         fn view(&mut self) -> Option<([f32; 3], [f32; 3])> {
             self.view
+        }
+        fn no_tracker(&mut self, _ped: Entity) {
+            self.untracked += 1;
+        }
+        fn fire(&mut self, by: Entity, to: [f32; 3]) -> bool {
+            self.fired.push((by, to));
+            true
         }
         fn show_shot(&mut self, by: Entity, from: [f32; 3], to: [f32; 3], weapon: u32) {
             self.shots.push((by, from, to, weapon));

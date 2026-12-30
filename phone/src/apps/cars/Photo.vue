@@ -8,13 +8,13 @@ const url = computed(() => photo(props.id, props.back))
 const here = ref(false)
 watch(url, () => (here.value = false))
 
-// Asked for once it is on the screen, or just under it.
+// Asked for some screens before it is reached.
 const box = ref<HTMLElement | null>(null)
 let eye: IntersectionObserver | undefined
 onMounted(() => {
   eye = new IntersectionObserver((seen) => (seen.at(-1)?.isIntersecting ? want : unwant)(props.id, props.back), {
     root: box.value!.closest('.scroll'),
-    rootMargin: '60px 0px',
+    rootMargin: '900px 0px',
   })
   eye.observe(box.value!)
 })
