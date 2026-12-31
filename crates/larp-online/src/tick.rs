@@ -365,8 +365,10 @@ pub struct Machine {
     homes: crate::homes::Homes,
     heist: crate::heist::Heist,
     powers: crate::powers::Powers,
+    films: crate::film::Films,
     stage: Stage,
     parlour: crate::parlour::Parlour,
+    display: crate::display::Display,
     wish: Wish,
     booth: crate::photo::Booth,
     menu_since: u64,
@@ -435,8 +437,10 @@ impl Machine {
             homes: Default::default(),
             heist: Default::default(),
             powers: Default::default(),
+            films: Default::default(),
             stage: Stage::default(),
             parlour: Default::default(),
+            display: Default::default(),
             wish: Wish::default(),
             booth: crate::photo::Booth::new(cfg.photos.clone()),
             menu_since: 0,
@@ -484,13 +488,15 @@ impl Machine {
         }
         self.run(g, now, net, out);
         // Here, for all the ways out of an interior end up here.
+        self.showcase(g, now);
         if self.parlour.is_on() {
             crate::house::stay_in();
         }
         let inside = self.homes.away() || self.probe.away() || self.parlour.is_on();
         self.night.step(g, now, inside);
         if self.handed_at.is_some() {
-            self.skies.step(g, now, net.sky.as_ref(), net.server_now(now), inside);
+            let t = net.server_now(now);
+            self.skies.step(g, now, self.films.sky(net.sky.as_ref(), t).as_ref(), t, inside);
             let seen = if self.phase == Phase::Freeroam { others(net, now) } else { Vec::new() };
             g.show_players(now, &seen);
         }
@@ -529,8 +535,16 @@ impl Machine {
             inside: self.homes.away() || !self.probe.is_idle(),
             draws: self.homes.draws_outside(),
         };
-        self.powers.step(g, now, ped, net, here, crate::powers::Asked::take(now), &self.cars, out);
+        let mut asked = crate::powers::Asked::take(now);
+        if self.films.rolls() {
+            asked.hands = Default::default();
+        }
+        self.powers.step(g, now, ped, net, here, asked, &self.cars, out);
         self.powers.show();
+        let busy = here.gone || here.inside || here.draws || self.parlour.is_on() || self.display.is_on();
+        let films = crate::film::Here { admin: here.admin, busy, flying: self.powers.flies() };
+        self.films.step(g, now, ped, films, crate::film::take_cuts());
+        self.films.show();
         let dead = ped.is_some_and(|p| g.is_dead(p));
         let free = !here.gone && self.handed_at.is_some();
         if self.heist.hold(g, ped, dead, free, net) {
@@ -798,6 +812,18 @@ impl Machine {
         }
     }
 
+    /// What a shop shows in three dimensions, for as long as its list is offered.
+    fn showcase(&mut self, g: &mut impl Game, now: u64) {
+        let free = self.phase == Phase::Freeroam && !self.homes.away() && !self.probe.away() && !self.homes.draws();
+        let want = if free { crate::showcase::want() } else { None };
+        let ped = g.player_ped();
+        let aspect = crate::homes::page::aspect();
+        let shows = self.display.step(g, now, ped, self.body.look(), aspect, want.as_ref());
+        if want.is_some() {
+            crate::showcase::told(shows);
+        }
+    }
+
     /// What the character owns, and what the inventory menu puts on and takes off.
     fn belongings(&mut self, g: &mut impl Game, now: u64, id: i64, ped: Entity, net: &Shared, out: &mut Vec<Outgoing>) {
         if !self.body.changed() {
@@ -970,6 +996,7 @@ impl Machine {
         self.homes.world_gone(g);
         self.stage.world_gone(g);
         self.parlour.leave(&mut self.homes.scene);
+        self.display.world_gone(g);
         g.world_gone();
         if self.phase != Phase::Connecting {
             self.phase = Phase::WaitWorld;
@@ -2145,7 +2172,7 @@ mod tests {
         desk().ready = true;
         wait("freeroam", &mut g, &mut m, &mut |_, m| m.phase == Phase::Freeroam);
         wait("an administrator", &mut g, &mut m, &mut |_, _| crate::homes::is_admin());
-        say(1, FromPage::ShellNew { ready: false });
+        say(1, FromPage::ShellNew { ready: None });
         wait("drawing", &mut g, &mut m, &mut |g, _| desk().mode() == Mode::Editor && void(g));
         say(2, FromPage::Save { name: "Studio".into() });
         let mut kept = String::new();
@@ -2260,7 +2287,7 @@ mod tests {
 
         let mut p = join();
         p.until("an administrator", &mut |_| crate::homes::is_admin());
-        say(1, FromPage::ShellNew { ready: false });
+        say(1, FromPage::ShellNew { ready: None });
         p.until("drawing", &mut |p| desk().mode() == Mode::Editor && void(p));
         say(2, FromPage::Save { name: "Hangar".into() });
         p.until("saved", &mut |_| desk().take_out().iter().any(|t| matches!(t, larp_phone::Tell::Say(s) if s.contains("Hangar"))));

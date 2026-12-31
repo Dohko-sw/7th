@@ -292,6 +292,11 @@ impl Title {
         self.players.step(now, seen, command);
     }
 
+    /// The game's own place nearest to `at`, among those opened, and how far.
+    pub fn place_near(&self, at: [f32; 3]) -> Option<(crate::atlas::Known, f32)> {
+        self.atlas.place_near(at)
+    }
+
     /// The game's own places with a service ([`crate::shops`]).
     pub fn spots(&self) -> &[crate::atlas::Spot] {
         self.atlas.spots()

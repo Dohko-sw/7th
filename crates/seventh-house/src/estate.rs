@@ -22,6 +22,10 @@ pub const LEAVE: &str = "est.leave";
 pub const PHOTO: &str = "est.photo";
 /// [`Which`]: the player is sent to look at it, and back where they were. The core answers.
 pub const VISIT: &str = "est.visit";
+/// [`Give`]: a flat of a home of theirs; answers [`Estate`].
+pub const FLAT: &str = "est.flat";
+/// The same for a flat of the group's base; answers the group's page.
+pub const CREW_FLAT: &str = "crew.flat";
 /// In front of a refusal that is to be shown as it is.
 pub const WHY: &str = "est: ";
 
@@ -83,6 +87,34 @@ pub struct Mine {
     pub rent: i64,
     /// What they get for it if they sell it.
     pub back: i64,
+    /// It is a flat, given to them by `of`.
+    #[serde(default)]
+    pub flat: bool,
+    /// Those of a home of theirs, to be given.
+    #[serde(default)]
+    pub flats: Vec<Flat>,
+}
+
+/// A flat of a building, for whoever gives it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Flat {
+    pub n: u8,
+    /// Who has it.
+    pub who: Option<String>,
+    /// How many doors of the world, whether it has an interior of ours, and a storage in the world.
+    pub doors: usize,
+    pub inside: bool,
+    pub chest: bool,
+}
+
+/// A flat to someone, or (None) taken back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Give {
+    /// The building.
+    pub id: i64,
+    pub n: u8,
+    /// A character's name.
+    pub who: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

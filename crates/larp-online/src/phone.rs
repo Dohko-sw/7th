@@ -207,7 +207,7 @@ impl Hand {
                 return None;
             }
             "ui.peek" => {
-                self.peek = data["on"].as_bool().unwrap_or(false);
+                self.peek = data["on"].as_bool().unwrap_or(false) && !crate::film::hides();
                 self.show();
                 return None;
             }

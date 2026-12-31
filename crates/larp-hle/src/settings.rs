@@ -643,6 +643,54 @@ fn tree_tessellation_overridden(explicit: Option<f64>, allowed: bool) -> bool {
     !allowed && explicit.is_some_and(|v| v != 0.0)
 }
 
+/// What reflections, fog and shadows are at least on a large card while the player chose
+/// nothing for them. The title's own values for its console trace the fog at a clamped
+/// resolution, draw see-through shadows at half of it and leave the sun's fine and long
+/// shadows out, which shows as blocks. The texts are those of the PS5 Pro preset.
+const PICTURE_FLOOR: [(&str, &str); 13] = [
+    ("reflection_quality", "high"),
+    ("mirror_quality", "high"),
+    ("volumetrics_raymarch_resolution_unclamped", "on"),
+    ("directional_shadow_quality", "high"),
+    ("shadow_soft_shadows", "high"),
+    ("shadow_alpha_shadow_quality", "high"),
+    ("shadow_alpha_tinted_shadows", "on"),
+    ("shadow_grass_shadows", "high"),
+    ("shadow_long_shadows", "on"),
+    ("shadow_particle_shadows", "on"),
+    ("directional_screen_space_shadow_quality", "2"),
+    ("subsurface_scatter_quality", "high"),
+    ("fur_display_quality", "high"),
+];
+/// A card of this much memory has the time and the room for it.
+const PICTURE_FLOOR_CARD: u64 = 12_000 << 20;
+
+fn picture_floor_from(asked: Option<&str>, card: Option<u64>) -> bool {
+    if env_flag_off(asked) { false } else { env_flag_on(asked) || card.is_some_and(|bytes| bytes >= PICTURE_FLOOR_CARD) }
+}
+
+/// `LARP_PICTURE_FLOOR`: unset on large cards only, 0 never, 1 on any card.
+fn picture_floor() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    !cfg!(test)
+        && *ON.get_or_init(|| {
+            let card = larp_gpu::adapter_info().map(|(_, bytes)| bytes);
+            let on = picture_floor_from(std::env::var("LARP_PICTURE_FLOOR").ok().as_deref(), card);
+            tracing::info!(on, card_mb = card.map(|bytes| bytes >> 20), "settings: reflections, fog and shadows are held at high or above unless chosen");
+            on
+        })
+}
+
+/// The floor's value for `def`, if the title's own is below it. Never lowers one.
+fn raised(def: &Setting, title: Option<f64>, on: bool) -> Option<f64> {
+    if !on {
+        return None;
+    }
+    let (_, text) = PICTURE_FLOOR.iter().find(|(key, _)| *key == def.key)?;
+    let least = def.choices.iter().find(|choice| choice.text == *text)?.value;
+    title.is_some_and(|value| value < least).then_some(least)
+}
+
 fn effective_block_value(
     key: &str,
     explicit: Option<f64>,
@@ -2310,7 +2358,7 @@ unsafe fn put_ours(s: &mut State, block: *mut u8) -> (Option<f64>, Option<u32>) 
 fn resolve_block_value(o: &Opt, explicit: Option<f64>) -> Option<f64> {
     let value = effective_block_value(
         o.def.key,
-        explicit,
+        explicit.or_else(|| raised(o.def, o.title, picture_floor())),
         larp_gpu::dlss::external_active(),
         keep_game_taa(),
         o.title,
@@ -2851,6 +2899,45 @@ mod tests {
         assert_eq!(effective_block_value("taa", Some(0.0), true, false, Some(2.0), false), Some(0.0));
         // Without an external upscaler, explicit taa = 0 is honored.
         assert_eq!(effective_block_value("taa", Some(0.0), false, true, Some(2.0), false), Some(0.0));
+    }
+
+    #[test]
+    fn the_picture_floor_raises_what_the_title_has_lower_and_nothing_else() {
+        use super::{PICTURE_FLOOR, effective_block_value, raised};
+        for (key, text) in PICTURE_FLOOR {
+            let def = SETTINGS.iter().find(|s| s.key == key).unwrap_or_else(|| panic!("no setting {key}"));
+            let least = def.choices.iter().find(|c| c.text == text).unwrap_or_else(|| panic!("{key} has no {text}")).value;
+            assert!(!matches!(def.when, super::When::Start(_)), "{key} is built at start");
+            assert_eq!(raised(def, Some(0.0), true), Some(least), "{key}");
+            assert_eq!(raised(def, Some(0.0), false), None, "{key}");
+            // The title's own is never lowered, and one not read yet is not guessed.
+            for title in [Some(least), Some(least + 1.0), None] {
+                assert_eq!(raised(def, title, true), None, "{key} {title:?}");
+            }
+            // The clamps still have the last word, and pass the floor through by default.
+            assert_eq!(effective_block_value(key, raised(def, Some(0.0), true), true, true, Some(0.0), false), Some(least), "{key}");
+        }
+        for key in ["local_shadow_quality", "global_illumination_quality", "tree_quality", "taa"] {
+            let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
+            assert_eq!(raised(def, Some(0.0), true), None, "{key}");
+        }
+    }
+
+    #[test]
+    fn the_picture_floor_is_for_large_cards_unless_asked() {
+        use super::picture_floor_from;
+        let card = |gb: u64| Some(gb << 30);
+        for (asked, memory, on) in [
+            (None, card(16), true),
+            (None, Some(12_227 << 20), true),
+            (None, card(8), false),
+            (None, None, false),
+            (Some("0"), card(16), false),
+            (Some("off"), card(16), false),
+            (Some("1"), card(8), true),
+        ] {
+            assert_eq!(picture_floor_from(asked, memory), on, "{asked:?} {memory:?}");
+        }
     }
 
     #[test]

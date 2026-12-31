@@ -26,13 +26,15 @@ const KEYS: [string, string][] = [
     </header>
     <nav>
       <button v-for="s in steps" :key="s.is" :class="{ on: s.is === view.step }" @click="lay({ do: 'step', step: s.is })">
-        <component :is="s.icon" size="1.375rem" />
-        <span><b>{{ s.label }}</b><small>{{ s.says }}</small></span>
-        <Check v-if="s.done" size="1.25rem" color="var(--sky)" />
+        <component :is="s.icon" size="1.375rem" /><b>{{ s.label }}</b>
+        <Check v-if="s.done" class="done" size="1rem" />
       </button>
     </nav>
     <div class="body">
-      <p class="soft">{{ step.about }}</p>
+      <div v-if="step.about">
+        <p class="says">{{ step.says }}</p>
+        <p class="soft">{{ step.about }}</p>
+      </div>
       <slot />
     </div>
     <footer><slot name="foot" /></footer>
@@ -78,39 +80,44 @@ h1 {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-nav button {
-  display: flex;
-  align-items: center;
-  gap: 0.875rem;
-  width: 100%;
-  min-height: 3.25rem;
-  padding: 0 0.875rem;
-  border-radius: 0.75rem;
-  text-align: left;
+nav {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.5rem;
 }
-nav button:hover {
+nav button {
+  position: relative;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 0.375rem;
+  min-width: 0;
+  height: 4.25rem;
+  border-radius: 0.75rem;
   background: var(--press);
 }
-nav button.on {
+nav button:hover {
   background: var(--over);
 }
-nav span {
-  flex: 1;
-  min-width: 0;
+nav button.on {
+  background: var(--chosen);
 }
-nav b,
-nav small {
-  display: block;
+nav b {
+  max-width: 100%;
   overflow: hidden;
+  font-size: 0.9375rem;
+  font-weight: 600;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-nav b {
-  font-weight: 650;
+.done {
+  position: absolute;
+  top: 0.375rem;
+  right: 0.375rem;
 }
-nav small {
-  color: var(--soft);
-  font-size: 0.875rem;
+.says {
+  margin-bottom: 0.25rem;
+  font-weight: 650;
 }
 .body {
   flex: 1;

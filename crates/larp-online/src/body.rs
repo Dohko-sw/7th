@@ -4,6 +4,7 @@
 //! the player changes on it from there is the character's ([`crate::keep`]).
 
 use seventh_proto::Look;
+use seventh_proto::look::{HAT, TATTOO};
 
 use crate::dress::{Dresser, needs_new};
 use crate::engine::PedTask;
@@ -18,6 +19,11 @@ const MAN: (u32, u32) = (0x072B_3FF4, 0x080B_4E9B);
 const WOMAN: (u32, u32) = (0xD058_819F, 0x1F1B_EC15);
 const WOMAN_INTERACTION: u32 = 0x48C5_8E62;
 const WAYS_EVERY_MS: u64 = 1_000;
+/// Taken for one of its own two, the game may dress the body as that one just after it came: so
+/// many clothes changed at once, within this long, are not the player's choice.
+const STORY_CLOTHES: usize = 3;
+const STORY_CLOTHES_MS: u64 = 90_000;
+const STORY_CLOTHES_MOST: u8 = 3;
 /// Its model, its face and the pieces of both ([`crate::faces`]).
 const CAST_WAIT_MS: u64 = 25_000;
 const MOVE_WAIT_MS: u64 = 1_500;
@@ -51,6 +57,9 @@ pub struct Body {
     keeper: Keeper,
     /// What the player made of their look, not taken yet.
     new_look: Option<Look>,
+    /// Since when the player is in this body, and how often the game dressed it itself.
+    came: u64,
+    redressed: u8,
     /// Something bought is being put on: the look before it; then whether it went on.
     trying: Option<Look>,
     tried: Option<bool>,
@@ -86,6 +95,8 @@ impl Body {
             keep_at: 0,
             keeper: Keeper::default(),
             new_look: None,
+            came: 0,
+            redressed: 0,
             trying: None,
             tried: None,
             ways: None,
@@ -183,6 +194,14 @@ impl Body {
 
     fn watch(&mut self, g: &mut impl Game, now: u64, me: Entity) {
         if let Some(look) = self.keeper.step(g, now, me, &self.look) {
+            let clothes = (HAT..TATTOO).filter(|&s| look.worn[s as usize] != self.look.worn[s as usize]).count();
+            if clothes >= STORY_CLOTHES && now.saturating_sub(self.came) < STORY_CLOTHES_MS && self.redressed < STORY_CLOTHES_MOST {
+                self.redressed += 1;
+                tracing::info!("online: the game changed {clothes} clothes just after the body came: not kept, the character's put on again");
+                self.dresser = Some(Dresser::new(self.look));
+                self.keeper.restart();
+                return;
+            }
             self.look = look;
             if let Some(d) = &mut self.dresser {
                 d.accept(look);
@@ -227,6 +246,7 @@ impl Body {
                 if let (Some(first), Some(ours)) = (self.first, self.ours) {
                     if me == ours {
                         self.keep(g, now, me, first);
+                        crate::solo::take_for(if self.look.man { MAN.0 } else { WOMAN.0 });
                         self.keep_ways(g, now, me);
                         g.shape(now, me, &self.look.figure);
                         if self.dresser.as_ref().is_some_and(Dresser::broken) && !g.gait(me).in_vehicle && !g.is_dead(me) {
@@ -324,6 +344,7 @@ impl Body {
                     }
                     g.show_body(body);
                     self.ours = Some(body);
+                    self.came = now;
                     self.dresser = Some(Dresser::new(self.look));
                     self.stage = Stage::Idle;
                     self.tries = 0;
@@ -504,8 +525,49 @@ mod tests {
     }
 
     #[test]
+    fn clothes_the_game_puts_on_a_new_body_are_not_kept() {
+        use seventh_proto::look::Worn;
+        use seventh_proto::wardrobe;
+        // Three real pieces of the wardrobe, each for another place.
+        let pieces: Vec<(u8, u32)> = (HAT..TATTOO)
+            .filter_map(|s| wardrobe::pieces(s, true).next().map(|p| (s, p.item)))
+            .take(3)
+            .collect();
+        assert_eq!(pieces.len(), 3);
+        let mut g = FakeGame::in_world();
+        g.loaded_models.insert(wardrobe::JASON);
+        let mut b = Body::new(Look::plain(wardrobe::JASON));
+        let mut now = 0;
+        let mut run = |b: &mut Body, g: &mut FakeGame, ms: u64| {
+            for _ in 0..ms / 50 {
+                now += 50;
+                let me = g.player.unwrap();
+                b.step(g, now, me);
+            }
+        };
+        run(&mut b, &mut g, 10_000);
+        let me = g.player.unwrap();
+        let put_on = |g: &mut FakeGame, n: usize| {
+            for &(_, item) in &pieces[..n] {
+                g.drawn.entry(me).or_default().push(crate::clothes::Drawn { item, category: 0, state: 0 });
+            }
+        };
+        put_on(&mut g, 3);
+        run(&mut b, &mut g, 8_000);
+        assert_eq!((b.redressed, b.take_new_look()), (1, None), "the game's, not the player's");
+        // Later on, what is put on is a choice.
+        g.drawn.get_mut(&me).unwrap().clear();
+        run(&mut b, &mut g, STORY_CLOTHES_MS + 8_000);
+        let _ = b.take_new_look();
+        put_on(&mut g, 3);
+        run(&mut b, &mut g, 8_000);
+        let look = b.take_new_look().expect("kept");
+        assert!(pieces.iter().all(|&(s, item)| look.worn[s as usize] == Some(Worn { item, variant: 0 })));
+    }
+
+    #[test]
     fn another_character_takes_over_from_the_one_before_and_wears_their_clothes() {
-        use seventh_proto::look::{HAT, Worn};
+        use seventh_proto::look::Worn;
         let mut g = FakeGame::in_world();
         g.loaded_models.extend([JASON, 6]);
         g.wearable.insert(20, crate::clothes::joaat("", "hats"));

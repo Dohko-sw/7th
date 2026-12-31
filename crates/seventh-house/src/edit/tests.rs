@@ -1686,7 +1686,7 @@ fn what_is_cut_goes_with_the_walls_and_the_room() {
 
 #[test]
 fn the_ready_made_flat_is_laid_out_again_as_sizes_come_until_it_is_changed() {
-    let mut e = Editor::ready();
+    let mut e = Editor::ready(crate::ready::find("flat").unwrap());
     let first = e.plan().clone();
     assert!(e.is_dirty() && e.unfinished().is_some());
     // Twice as deep as was guessed: what stands against the north wall comes forward.
@@ -1709,7 +1709,7 @@ fn the_ready_made_flat_is_laid_out_again_as_sizes_come_until_it_is_changed() {
     assert_eq!(e.rev(), rev);
 
     // A model that never comes does not hold it back for ever.
-    let mut e = Editor::ready();
+    let mut e = Editor::ready(crate::ready::find("flat").unwrap());
     (0..25).for_each(|_| e.step(1.0, &[], Mods::default()));
     assert_eq!(e.unfinished(), None);
 }

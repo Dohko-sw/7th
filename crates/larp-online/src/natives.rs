@@ -164,6 +164,10 @@ pub mod id {
     pub const REQUEST_COLLISION_AT_COORD: Id = id(0x9D5F_CC36_F5C8_DF0E, "REQUEST_COLLISION_AT_COORD", 2);
     /// `(vehicle, b, i, b)`
     pub const SET_VEHICLE_ON_GROUND_PROPERLY: Id = id(0xFE1F_80AD_8D9C_CCDA, "SET_VEHICLE_ON_GROUND_PROPERLY", 5);
+    pub const SET_ENTITY_LOD_DIST: Id = id(0x5837_8840_A04B_F80F, "SET_ENTITY_LOD_DIST", 3);
+    pub const IS_ENTITY_VISIBLE: Id = id(0x805B_FB35_0036_9134, "IS_ENTITY_VISIBLE", 2);
+    pub const GET_ROOM_KEY_FROM_ENTITY: Id = id(0x14AD_5039_F891_B91F, "GET_ROOM_KEY_FROM_ENTITY", 2);
+    pub const FORCE_ROOM_FOR_ENTITY: Id = id(0xB368_96BA_43D6_5676, "FORCE_ROOM_FOR_ENTITY", 4);
     pub const SET_ENTITY_VISIBLE: Id = id(0x37B2_7ED0_E86B_4B03, "SET_ENTITY_VISIBLE", 3);
     /// `(e, i alpha, b)`
     pub const SET_ENTITY_ALPHA: Id = id(0xE261_8458_F208_96D4, "SET_ENTITY_ALPHA", 4);
@@ -236,6 +240,16 @@ pub mod id {
     pub const GET_PLACE_KIND: Id = id(0xF3D1_E646_C85D_1103, "GET_PLACE_KIND", 1);
     /// `(h place, h attribute)` -> h
     pub const GET_PLACE_ATTRIBUTE: Id = id(0xD4D6_9ABE_605E_6C2A, "GET_PLACE_ATTRIBUTE", 2);
+    /// `(h place)` -> the 128-bit name of the program that runs there, 0 for none. This one and the
+    /// three after it are unnamed in the lists: the names are ours, what they do is read in the
+    /// game's own code and scripts.
+    pub const PLACE_PROGRAM: Id = id(0x2C6B_60F4_1C27_E554, "PLACE_PROGRAM", 1);
+    /// `(program)` -> b
+    pub const IS_PROGRAM_ON: Id = id(0x4EF4_2D50_2828_5F5F, "IS_PROGRAM_ON", 2);
+    /// `(program, b)`
+    pub const SET_PROGRAM_ON: Id = id(0x7467_DC6E_F5A1_6C74, "SET_PROGRAM_ON", 3);
+    /// `(program, &which)` -> b: it is there now, as the player is near.
+    pub const IS_PROGRAM_LIVE: Id = id(0x21B2_55C2_47FD_2A6A, "IS_PROGRAM_LIVE", 3);
     /// `(player)` -> h: which of the game's two the scripts take the player for.
     pub const GET_PLAYER_CHARACTER: Id = id(0x6BB6_83FC_651C_CE47, "VI_GET_PLAYER_CHARACTER_HASH", 1);
     /// `(e, i health, e killer, b, b)`
@@ -295,6 +309,10 @@ pub mod id {
     pub const GET_VEHICLE_BODY_HEALTH: Id = id(0x81CC_3E91_BDEE_C47A, "GET_VEHICLE_BODY_HEALTH", 2);
     /// `(entity)` -> i, 0 outdoors.
     pub const GET_INTERIOR_FROM_ENTITY: Id = id(0xA89B_909E_4BE8_9767, "GET_INTERIOR_FROM_ENTITY", 2);
+    /// `(ped, i place)` -> entity
+    pub const GET_CURRENT_PED_WEAPON_ENTITY_INDEX: Id = id(0x650F_4A03_C4C6_F56C, "GET_CURRENT_PED_WEAPON_ENTITY_INDEX", 3);
+    /// `(ped)` -> entity: what it holds, out of its hand
+    pub const GET_WEAPON_OBJECT_FROM_PED: Id = id(0x4BFA_2EE3_3959_8764, "_GET_WEAPON_OBJECT_FROM_PED", 2);
     /// `(ped, &h weapon, i where, b)` -> b
     pub const GET_CURRENT_PED_WEAPON: Id = id(0x465F_E2AB_C578_1BB4, "GET_CURRENT_PED_WEAPON", 5);
     /// `(ped, h weapon, b at once, i place, b, b, b)`
@@ -335,6 +353,8 @@ pub mod id {
     pub const CLEAR_ENTITY_LAST_DAMAGE_ENTITY: Id = id(0xB231_02F0_44E6_5382, "CLEAR_ENTITY_LAST_DAMAGE_ENTITY", 2);
     pub const GET_FINAL_RENDERED_CAM_COORD: Id = id(0x13D4_BE90_ACAD_1FDA, "GET_FINAL_RENDERED_CAM_COORD", 0);
     /// `(i order)` -> v, radians
+    pub const GET_FINAL_RENDERED_CAM_FOV: Id = id(0xE1AF_7095_FB50_8868, "GET_FINAL_RENDERED_CAM_FOV", 0);
+    pub const SET_HUD_ENABLED: Id = id(0xE517_4438_7071_BD00, "SET_HUD_ENABLED", 1);
     pub const GET_FINAL_RENDERED_CAM_ROT: Id = id(0x7A22_D935_9FD9_7A42, "GET_FINAL_RENDERED_CAM_ROT", 1);
     /// `(v from, v to, i damage, b, h weapon, ped whose, b, f -1, b)`
     pub const SHOOT_SINGLE_BULLET_BETWEEN_COORDS: Id = id(0x389F_90D3_7989_AB34, "SHOOT_SINGLE_BULLET_BETWEEN_COORDS", 12);
@@ -571,7 +591,9 @@ const STILL: [u32; 15] = [
 ];
 
 /// Every command, for the check at install.
-pub const ALL: [Id; 255] = [
+pub const ALL: [Id; 267] = [
+    id::GET_CURRENT_PED_WEAPON_ENTITY_INDEX,
+    id::GET_WEAPON_OBJECT_FROM_PED,
     id::SHOOT_TRIGGER_AT_COORDS,
     id::SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER,
     id::SET_VEHICLE_IS_STOLEN,
@@ -676,6 +698,10 @@ pub const ALL: [Id; 255] = [
     id::GET_PLACE_COORDS,
     id::GET_PLACE_KIND,
     id::GET_PLACE_ATTRIBUTE,
+    id::PLACE_PROGRAM,
+    id::IS_PROGRAM_ON,
+    id::SET_PROGRAM_ON,
+    id::IS_PROGRAM_LIVE,
     id::GET_PLAYER_CHARACTER,
     id::SET_ENTITY_HEALTH,
     id::SET_VEHICLE_FIXED,
@@ -737,6 +763,10 @@ pub const ALL: [Id; 255] = [
     id::TASK_VEHICLE_DRIVE_WANDER,
     id::TASK_WANDER_STANDARD,
     id::SET_ENTITY_AS_MISSION_ENTITY,
+    id::SET_ENTITY_LOD_DIST,
+    id::IS_ENTITY_VISIBLE,
+    id::GET_ROOM_KEY_FROM_ENTITY,
+    id::FORCE_ROOM_FOR_ENTITY,
     id::SET_ENTITY_VISIBLE,
     id::SET_ENTITY_ALPHA,
     id::GET_CLOCK_HOURS,
@@ -808,6 +838,8 @@ pub const ALL: [Id; 255] = [
     id::GET_PED_TOTAL_ARMOUR,
     id::GET_FINAL_RENDERED_CAM_COORD,
     id::GET_FINAL_RENDERED_CAM_ROT,
+    id::GET_FINAL_RENDERED_CAM_FOV,
+    id::SET_HUD_ENABLED,
     id::SHOOT_SINGLE_BULLET_BETWEEN_COORDS,
     id::TASK_KNOCKED_OUT,
     id::TASK_KNOCKED_OUT_SET_DURATION,
@@ -1030,7 +1062,8 @@ pub trait Game {
     fn spots(&mut self) -> Vec<Spot>;
     /// The cash machines of the map around a place.
     fn machines(&mut self, around: [f32; 3]) -> Vec<[f32; 3]>;
-    fn place_facts(&mut self, name: u32) -> PlaceFacts;
+    /// What the game says of the place `name`, or of its own one nearest to `at` (`name` 0).
+    fn place_facts(&mut self, name: u32, at: [f32; 3]) -> PlaceFacts;
     /// The weapon in hand, if any.
     fn held_weapon(&mut self, ped: Entity) -> Option<u32>;
     fn has_weapon(&mut self, ped: Entity, weapon: u32) -> bool;
@@ -1038,6 +1071,14 @@ pub trait Game {
     fn give_weapon(&mut self, ped: Entity, weapon: u32, rounds: u32);
     /// Puts a weapon the ped has in its hand, at once.
     fn hold_weapon(&mut self, _ped: Entity, _weapon: u32) {}
+    /// What it holds, as a thing of the world.
+    fn weapon_thing(&mut self, _ped: Entity) -> Option<Entity> {
+        None
+    }
+    /// The same, out of its hand and nobody's any more.
+    fn open_hand(&mut self, _ped: Entity) -> Option<Entity> {
+        None
+    }
     /// Puts it away and takes it from the ped.
     fn take_weapon(&mut self, _ped: Entity, _weapon: u32) {}
     /// Whether the game has such a weapon.
@@ -1120,6 +1161,12 @@ pub trait Game {
     fn view(&mut self) -> Option<([f32; 3], [f32; 3])> {
         None
     }
+    /// Its lens, degrees from top to bottom.
+    fn lens(&mut self) -> Option<f32> {
+        None
+    }
+    /// The game's own interface: the minimap, the bars, its words. It never comes back by itself.
+    fn hud(&mut self, _on: bool) {}
     /// The weapon `by` holds fires at a place, without damage; false: it cannot be asked.
     fn fire(&mut self, _by: Entity, _to: [f32; 3]) -> bool {
         false
@@ -1287,6 +1334,16 @@ pub trait Game {
     fn place_object(&mut self, _object: Entity, _pos: [f32; 3], _turn: f32, _solid: bool) {}
     /// Seen or not, for one already in its place.
     fn show_object(&mut self, _object: Entity, _seen: bool) {}
+    /// In its finest shape however far it is.
+    fn show_from_afar(&mut self, _object: Entity) {}
+    /// Drawn in the room of the game's interior that `by` is in, when the game has it in none.
+    fn same_room(&mut self, _e: Entity, _by: Entity) {}
+    /// Whether the game has it seen, and in which of its interiors: for the log.
+    fn about_object(&mut self, _object: Entity) -> String {
+        String::new()
+    }
+    /// Its origin there and turned so (pitch, roll and yaw, radians), held still.
+    fn pose_object(&mut self, _object: Entity, _pos: [f32; 3], _rot: [f32; 3]) {}
     /// Elsewhere for this frame, held as it is: [`Game::place_object`] once it is where it stays.
     fn move_object(&mut self, _object: Entity, _pos: [f32; 3]) {}
     /// From 0, nothing of it, to 255.
@@ -1369,6 +1426,8 @@ pub struct Shot {
     pub pos: [f32; 3],
     pub pitch: f32,
     pub yaw: f32,
+    /// The lens, degrees from top to bottom; `None`: [`crate::stage::FOV`]. It stays while one shot follows another.
+    pub fov: Option<f32>,
 }
 
 /// The host's script camera (it knows those commands' addresses): held at a shot, or off.
@@ -2011,7 +2070,16 @@ impl Game for GameNatives {
         self.title.machines(around)
     }
 
-    fn place_facts(&mut self, name: u32) -> PlaceFacts {
+    fn place_facts(&mut self, name: u32, at: [f32; 3]) -> PlaceFacts {
+        const SECOND: u64 = 0x6E96_ADC3;
+        let near = self.title.place_near(at);
+        let name = if name == 0 { near.map_or(0, |n| n.0.name) } else { name };
+        let own = (name != 0).then(|| self.call(&id::PLACE_PROGRAM, &[name as u64])).flatten().map(|r| [r[0], r[1]]);
+        let own = own.filter(|p| *p != [0, 0]);
+        let own_on = own.and_then(|[a, b]| self.bool(&id::IS_PROGRAM_ON, &[a, b]));
+        // One word is written; room for more costs nothing.
+        let mut which = [0u64; 4];
+        let own_live = own.and_then(|[a, b]| self.bool(&id::IS_PROGRAM_LIVE, &[a, b, which.as_mut_ptr() as u64]));
         const PROGRAM: u64 = 0x0F22_D5C9;
         const SHOPS: u64 = 0x3BCF_3E4C;
         const MACHINES: u64 = 0x1C7A_8485;
@@ -2021,7 +2089,14 @@ impl Game for GameNatives {
         let (kind, flags) = (of(&id::GET_PLACE_KIND, &[named]), of(&id::GET_PLACE_FLAGS, &[named]));
         let program = of(&id::GET_PLACE_ATTRIBUTE, &[named, PROGRAM]);
         let on = |r: Option<u32>| r.map(|r| r & 0xFF != 0);
+        let second = of(&id::GET_PLACE_ATTRIBUTE, &[named, SECOND]);
         PlaceFacts {
+            name,
+            category: near.filter(|n| n.0.name == name).map(|n| n.0.category),
+            second,
+            own: own.is_some(),
+            own_on,
+            own_live,
             character: ask(&id::GET_PLAYER_CHARACTER, &[0]),
             kind,
             flags,
@@ -2055,6 +2130,14 @@ impl Game for GameNatives {
 
     fn hold_weapon(&mut self, ped: Entity, weapon: u32) {
         let _ = self.call(&id::SET_CURRENT_PED_WEAPON, &e2(ped, &[weapon as u64, 1, 0, 0, 0, 0]));
+    }
+
+    fn weapon_thing(&mut self, ped: Entity) -> Option<Entity> {
+        self.call(&id::GET_CURRENT_PED_WEAPON_ENTITY_INDEX, &e2(ped, &[0])).and_then(Self::entity_of)
+    }
+
+    fn open_hand(&mut self, ped: Entity) -> Option<Entity> {
+        self.call(&id::GET_WEAPON_OBJECT_FROM_PED, &ped).and_then(Self::entity_of)
     }
 
     fn take_weapon(&mut self, ped: Entity, weapon: u32) {
@@ -2249,6 +2332,15 @@ impl Game for GameNatives {
     fn view(&mut self) -> Option<([f32; 3], [f32; 3])> {
         let at = vector_from(&self.call(&id::GET_FINAL_RENDERED_CAM_COORD, &[])?);
         Some((at, vector_from(&self.call(&id::GET_FINAL_RENDERED_CAM_ROT, &[2])?)))
+    }
+
+    fn lens(&mut self) -> Option<f32> {
+        let fov = self.call(&id::GET_FINAL_RENDERED_CAM_FOV, &[])?;
+        Some(f32::from_bits(fov[0] as u32)).filter(|f| (5.0..=130.0).contains(f))
+    }
+
+    fn hud(&mut self, on: bool) {
+        let _ = self.call(&id::SET_HUD_ENABLED, &[on.into()]);
     }
 
     fn fire(&mut self, by: Entity, to: [f32; 3]) -> bool {
@@ -2870,8 +2962,37 @@ impl Game for GameNatives {
         self.freeze(object, true);
     }
 
+    fn show_from_afar(&mut self, object: Entity) {
+        const FAR_M: u64 = 500;
+        let _ = self.call(&id::SET_ENTITY_LOD_DIST, &e2(object, &[FAR_M]));
+    }
+
+    fn same_room(&mut self, e: Entity, by: Entity) {
+        let interior = |s: &mut Self, e: Entity| s.call(&id::GET_INTERIOR_FROM_ENTITY, &e).map_or(0, |r| r[0] as u32);
+        let of = interior(self, by);
+        if of == 0 || interior(self, e) == of {
+            return;
+        }
+        let Some(room) = self.call(&id::GET_ROOM_KEY_FROM_ENTITY, &by).map(|r| r[0] as u32).filter(|r| *r != 0) else { return };
+        let _ = self.call(&id::FORCE_ROOM_FOR_ENTITY, &e2(e, &[of.into(), room.into()]));
+        tracing::info!("online: put in room {room:08x} of interior {of:x} with the player, now in {:x}", interior(self, e));
+    }
+
+    fn about_object(&mut self, object: Entity) -> String {
+        let seen = self.bool(&id::IS_ENTITY_VISIBLE, &object);
+        let inside = self.call(&id::GET_INTERIOR_FROM_ENTITY, &object).map(|r| r[0] as u32);
+        format!("seen {seen:?}, interior {inside:x?}")
+    }
+
     fn show_object(&mut self, object: Entity, seen: bool) {
         let _ = self.call(&id::SET_ENTITY_VISIBLE, &e2(object, &[seen as u64]));
+    }
+
+    fn pose_object(&mut self, object: Entity, pos: [f32; 3], rot: [f32; 3]) {
+        self.freeze(object, false);
+        self.set_coords_no_offset(object, pos);
+        self.set_rotation(object, rot);
+        self.freeze(object, true);
     }
 
     fn move_object(&mut self, object: Entity, pos: [f32; 3]) {
@@ -2961,7 +3082,7 @@ mod tests {
         assert_eq!(id::GET_IS_LOADING_SCREEN_ACTIVE.hash, larp_weather::game::id::GET_IS_LOADING_SCREEN_ACTIVE);
         assert_eq!(id::IS_SCREEN_FADED_OUT.hash, larp_weather::game::id::IS_SCREEN_FADED_OUT);
         assert_eq!(id::GET_GAME_TIMER.hash, larp_weather::game::id::GET_GAME_TIMER);
-        assert_eq!(ALL.len(), 255);
+        assert_eq!(ALL.len(), 267);
         assert_eq!(PHONE_ACTION, crate::clothes::joaat("input_", "phone"));
         // As FasterMP has seen them work: jump, enter, attack, aim, strike, grapple.
         assert_eq!(STILL[4..10], [0xD9D0_E1C0, 0xCEFD_9220, 0x07CE_1E61, 0xF84F_A74F, 0xB2F3_77E8, 0x2277_FAE9]);

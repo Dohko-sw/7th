@@ -14,8 +14,9 @@ use serde::Deserialize;
 use seventh_proto::phone::{Call, Says};
 use seventh_proto::roster::Entry;
 
+use crate::film::{self, Cut};
 use crate::finder::{self, Found};
-use crate::homes::Wish;
+use crate::homes::{Sort, Wish};
 use crate::hub::{KEYS, Note, Presses, Taken, moved};
 use crate::menu::vk;
 use crate::net::{CALL_ADMIN, Outgoing, Shared};
@@ -78,6 +79,11 @@ pub enum Page {
     Server,
     Bans,
     Homes,
+    Film,
+    /// What is chosen for it.
+    Lasts,
+    Hours,
+    Skies,
 }
 
 impl Page {
@@ -101,6 +107,7 @@ pub enum Deed {
 pub enum Row {
     Open(Page),
     Power(Order),
+    Film(Cut),
     Do(u16, Deed),
     /// Not that, after all.
     Back,
@@ -146,10 +153,13 @@ pub struct Known {
     /// Those close by, the closest first.
     pub near: Vec<(u16, String)>,
     pub shown: Shown,
+    pub film: film::Shown,
     /// What the server said since the last look.
     pub said: Vec<(u64, Says)>,
     /// The vehicles that have their photos and all of them, while some have not.
     pub cars: Option<(usize, usize)>,
+    /// The same of what the shops sell: the articles, then the clothes.
+    pub goods: [Option<(usize, usize)>; 2],
 }
 
 impl Known {
@@ -160,10 +170,20 @@ impl Known {
             my_pos,
             near: crate::hub::near_by(sh, my_pos),
             shown: powers::shown(),
+            film: film::shown(),
             said: sh.admin.iter().filter(|s| s.0 > heard).cloned().collect(),
             cars: crate::homes::cars_left(),
+            goods: [Sort::Things, Sort::Clothes].map(crate::homes::goods_left),
         }
     }
+}
+
+fn hour(h: Option<u8>) -> String {
+    h.map_or("Celle du serveur".into(), |h| format!("{h} h"))
+}
+
+fn weather(w: Option<u8>) -> String {
+    w.and_then(|w| film::SKIES.get(usize::from(w))).copied().unwrap_or("Celle du serveur").into()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,7 +259,7 @@ pub(crate) fn keys(down: &[u8], open_keys: &[u8], may: bool, now: u64) -> Taken 
     };
     let mut out = Vec::new();
     let taken = p.poll(down, open_keys, now, known, &mut out);
-    if let Some((text, good)) = powers::take_said() {
+    if let Some((text, good)) = powers::take_said().or_else(film::take_said) {
         if p.open {
             p.note = Some(Note::new(text, good, now));
         } else {
@@ -251,6 +271,7 @@ pub(crate) fn keys(down: &[u8], open_keys: &[u8], may: bool, now: u64) -> Taken 
         match o {
             Want::Send(o) => crate::send(o),
             Want::Power(o) => powers::order(o),
+            Want::Film(c) => film::order(c),
             Want::Homes(w) => crate::homes::wish(w),
         }
     }
@@ -262,6 +283,7 @@ pub(crate) fn keys(down: &[u8], open_keys: &[u8], may: bool, now: u64) -> Taken 
 pub enum Want {
     Send(Outgoing),
     Power(Order),
+    Film(Cut),
     Homes(Wish),
 }
 
@@ -283,6 +305,10 @@ impl Panel {
             Page::Server => "Serveur".into(),
             Page::Bans => "Joueurs bannis".into(),
             Page::Homes => "Logements".into(),
+            Page::Film => "Tournage".into(),
+            Page::Lasts => "Durée du trajet".into(),
+            Page::Hours => "Heure".into(),
+            Page::Skies => "Météo".into(),
         }
     }
 
@@ -310,9 +336,11 @@ impl Panel {
     pub fn rows(&self) -> Vec<Row> {
         match self.page {
             Page::Root => {
-                let mut rows = [Page::Go, Page::Players, Page::Me, Page::Car, Page::Server, Page::Homes].map(Row::Open).to_vec();
+                let mut rows = [Page::Go, Page::Players, Page::Me, Page::Car, Page::Server, Page::Homes, Page::Film].map(Row::Open).to_vec();
                 rows.push(Row::Homes(Wish::Arenas));
                 rows.extend(self.known.cars.map(|_| Row::Homes(Wish::Cars)));
+                rows.extend(self.known.goods[0].map(|_| Row::Homes(Wish::Goods)));
+                rows.extend(self.known.goods[1].map(|_| Row::Homes(Wish::Clothes)));
                 rows
             }
             Page::Go => vec![Row::Power(Order::Fly), Row::Power(Order::Waypoint)],
@@ -347,6 +375,15 @@ impl Panel {
                 None if self.old => vec![Row::Nothing("Ce serveur ne donne pas la liste")],
                 None => vec![Row::Nothing("La liste arrive…")],
             },
+            Page::Film => {
+                let mut rows = vec![Row::Film(Cut::Hide), Row::Power(Order::Fly), Row::Film(Cut::Point)];
+                rows.extend((self.known.film.points > 0).then_some(Row::Film(Cut::Undo)));
+                rows.extend([Row::Open(Page::Lasts), Row::Film(Cut::Play), Row::Open(Page::Hours), Row::Open(Page::Skies)]);
+                rows
+            }
+            Page::Lasts => film::SECONDS.map(|s| Row::Film(Cut::Seconds(s))).to_vec(),
+            Page::Hours => std::iter::once(None).chain(film::HOURS.map(Some)).map(|h| Row::Film(Cut::Hour(h))).collect(),
+            Page::Skies => std::iter::once(None).chain((0..film::SKIES.len() as u8).map(Some)).map(|w| Row::Film(Cut::Weather(w))).collect(),
             Page::Homes => [Wish::Shells, Wish::Bases, Wish::Admins].map(Row::Homes).to_vec(),
         }
     }
@@ -364,6 +401,22 @@ impl Panel {
             Row::Open(Page::BanFor(_)) => "Bannir",
             Row::Open(Page::Ban(_, t)) => t.name(),
             Row::Open(Page::Cars) => "Faire apparaître un véhicule",
+            Row::Open(Page::Lasts) => return ("Durée du trajet".into(), format!("{} s", self.known.film.seconds)),
+            Row::Open(Page::Hours) => return ("Heure".into(), hour(self.known.film.hour)),
+            Row::Open(Page::Skies) => return ("Météo".into(), weather(self.known.film.weather)),
+            Row::Film(c) => {
+                let f = &self.known.film;
+                let (name, chosen) = match c {
+                    Cut::Hide => return ("Cacher l'interface".into(), String::new()),
+                    Cut::Point => return ("Poser un point ici".into(), format!("{} sur {}", f.points, film::MOST_POINTS)),
+                    Cut::Undo => return ("Retirer le dernier point".into(), String::new()),
+                    Cut::Play => return ("Lancer le trajet".into(), String::new()),
+                    Cut::Seconds(s) => (format!("{s} secondes"), f.seconds == s),
+                    Cut::Hour(h) => (hour(h), f.hour == h),
+                    Cut::Weather(w) => (weather(w), f.weather == w),
+                };
+                return (name, if chosen { "Choisi".into() } else { String::new() });
+            }
             Row::Open(page) => return (Panel { page, ..Panel::default() }.title(), String::new()),
             Row::Power(o) => match o {
                 Order::Fly => "Vol libre",
@@ -402,6 +455,11 @@ impl Panel {
                 let (done, of) = self.known.cars.unwrap_or_default();
                 return ("Photos des véhicules".into(), format!("{done} sur {of}"));
             }
+            Row::Homes(w @ (Wish::Goods | Wish::Clothes)) => {
+                let clothes = w == Wish::Clothes;
+                let (done, of) = self.known.goods[usize::from(clothes)].unwrap_or_default();
+                return (if clothes { "Photos des vêtements" } else { "Photos des articles" }.into(), format!("{done} sur {of}"));
+            }
             Row::Bank => "Sur mon compte en banque",
             Row::Gift(n) => return (crate::shops::dollars(n), String::new()),
             Row::Item(f) | Row::Vehicle(f) => return (f.name.into(), f.kind.into()),
@@ -422,6 +480,17 @@ impl Panel {
             Row::Open(Page::Car) => "En faire apparaître un, ou réparer le plus proche de toi.",
             Row::Open(Page::Server) => "Parler à tout le monde, et les joueurs bannis.",
             Row::Open(Page::Homes) => "Dessine des intérieurs et mets-les en vente dans la ville.",
+            Row::Open(Page::Film) => "Pour tes vidéos : image sans interface, trajet de caméra, heure et météo.",
+            Row::Open(Page::Lasts) => "Du premier au dernier point.",
+            Row::Open(Page::Hours) => "Sur ton écran seulement.",
+            Row::Open(Page::Skies) => "Sur ton écran seulement.",
+            Row::Film(Cut::Hide) => "La touche F7 la cache et la remet.",
+            Row::Film(Cut::Point) => "La caméra passera là où tu regardes maintenant.",
+            Row::Film(Cut::Undo) => "Les autres points restent.",
+            Row::Film(Cut::Play) => "La caméra passe par tes points, sans interface. F7 pour arrêter.",
+            Row::Film(Cut::Seconds(_)) => "Le temps que met la caméra.",
+            Row::Film(Cut::Hour(None) | Cut::Weather(None)) => "La même que pour tout le monde.",
+            Row::Film(Cut::Hour(_) | Cut::Weather(_)) => "Les autres joueurs ne voient pas de différence.",
             Row::Open(Page::Player(_)) => "Choisis ce que tu veux faire.",
             Row::Open(Page::Kick(_)) => "Il pourra revenir tout de suite.",
             Row::Open(Page::BanFor(_)) => "Il ne pourra plus revenir, le temps que tu choisis.",
@@ -462,6 +531,8 @@ impl Panel {
             Row::Homes(Wish::Admins) => "Qui a ce menu, et peut créer des logements.",
             Row::Homes(Wish::Arenas) => "Crée les maps du braquage.",
             Row::Homes(Wish::Cars) => "Photographie les véhicules du concessionnaire un par un. Échap pour arrêter.",
+            Row::Homes(Wish::Goods) => "Photographie les armes et les articles des boutiques. Quelques minutes, Échap pour arrêter.",
+            Row::Homes(Wish::Clothes) => "Photographie les vêtements un par un. C'est long : Échap arrête, et ça reprend où tu en étais.",
             Row::Open(Page::Root) | Row::Back | Row::Nothing(_) => "",
         }
         .into()
@@ -475,6 +546,7 @@ impl Panel {
             Row::Power(Order::God) => Some(s.god),
             Row::Power(Order::Ghost) => Some(s.ghost),
             Row::Bank => Some(self.bank),
+            Row::Film(Cut::Hide) => Some(self.known.film.hidden),
             _ => None,
         }
     }
@@ -551,8 +623,18 @@ impl Panel {
                 self.note = None;
                 out.push(Want::Power(o));
                 // The sky is to be seen; how to fly stands at the bottom.
-                if o == Order::Fly && !self.known.shown.flying {
+                if o == Order::Fly && !self.known.shown.flying && self.page != Page::Film {
                     self.close();
+                }
+            }
+            Row::Film(c) => {
+                self.note = None;
+                out.push(Want::Film(c));
+                match c {
+                    Cut::Hide if !self.known.film.hidden => self.close(),
+                    Cut::Play if self.known.shown.flying && self.known.film.points > 1 => self.close(),
+                    Cut::Seconds(_) | Cut::Hour(_) | Cut::Weather(_) => self.back(),
+                    _ => {}
                 }
             }
             Row::Do(_, Deed::Bring) if self.known.shown.flying => self.say("Arrête d'abord ton vol.", false, now),
@@ -700,7 +782,7 @@ impl Panel {
                     (self.open, self.opened_at, self.note, self.next, self.old) = (true, now, None, 0, false);
                     // Who flies most likely wants down.
                     if self.known.shown.flying {
-                        self.go(Page::Go);
+                        self.go(if self.known.film.points > 0 { Page::Film } else { Page::Go });
                     }
                 }
             } else if self.open && KEYS.contains(&key) {
@@ -799,6 +881,7 @@ pub(crate) mod tests {
 
     pub(crate) fn known() -> Known {
         Known {
+            film: Default::default(),
             me: crate::hub::tests::known(false, 0).me,
             my_id: Some(1),
             my_pos: Some([0.0; 3]),
@@ -806,6 +889,7 @@ pub(crate) mod tests {
             shown: Shown::default(),
             said: Vec::new(),
             cars: None,
+            goods: [None; 2],
         }
     }
 
@@ -854,6 +938,14 @@ pub(crate) mod tests {
             self.poll(&[]);
             self.k.as_mut().unwrap().said.clear();
             c.route
+        }
+
+        /// The orders for filming, taken.
+        pub fn cuts(&mut self) -> Vec<Cut> {
+            let of = |w: &Want| if let Want::Film(c) = w { Some(*c) } else { None };
+            let cuts = self.out.iter().filter_map(of).collect();
+            self.out.clear();
+            cuts
         }
 
         pub fn with_players() -> Rig {
@@ -1038,6 +1130,14 @@ pub(crate) mod tests {
         r.out.clear();
         r.choose(cars);
         assert!(r.out.iter().any(|w| matches!(w, Want::Homes(Wish::Cars))) && !r.p.open);
+        // And so for what the shops sell, each sort by itself.
+        r.k.as_mut().unwrap().goods = [None, Some((12, 9_000))];
+        r.tap(0x75);
+        while r.p.page != Page::Root {
+            r.tap(vk::BACK);
+        }
+        assert!(!r.p.rows().contains(&Row::Homes(Wish::Goods)));
+        assert_eq!(r.p.text(Row::Homes(Wish::Clothes)), ("Photos des vêtements".into(), "12 sur 9000".into()));
     }
 
     #[test]
@@ -1115,5 +1215,32 @@ pub(crate) mod tests {
                 assert!(matches!(row, Row::Back | MORE) || !p.about(row).is_empty(), "{row:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_way_for_the_camera_is_made_while_one_flies() {
+        let mut r = Rig::new();
+        r.tap(0x75);
+        r.choose(Row::Open(Page::Film));
+        r.choose(Row::Power(Order::Fly));
+        assert!(r.p.open, "the page stays, for the points");
+        r.k.as_mut().unwrap().shown.flying = true;
+        r.choose(Row::Film(Cut::Point));
+        r.choose(Row::Film(Cut::Point));
+        assert_eq!(r.cuts(), [Cut::Point; 2]);
+        r.k.as_mut().unwrap().film.points = 2;
+        r.choose(Row::Open(Page::Lasts));
+        r.choose(Row::Film(Cut::Seconds(12)));
+        r.choose(Row::Open(Page::Skies));
+        r.choose(Row::Film(Cut::Weather(Some(6))));
+        assert_eq!(r.p.page, Page::Film);
+        assert_eq!(r.cuts(), [Cut::Seconds(12), Cut::Weather(Some(6))]);
+        r.choose(Row::Film(Cut::Play));
+        assert!(!r.p.open && r.cuts() == [Cut::Play]);
+        // In flight with points, the key comes back here.
+        r.tap(0x75);
+        assert_eq!(r.p.page, Page::Film);
+        r.choose(Row::Film(Cut::Hide));
+        assert!(!r.p.open && r.cuts() == [Cut::Hide]);
     }
 }

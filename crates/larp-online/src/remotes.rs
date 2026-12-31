@@ -929,6 +929,8 @@ pub(crate) mod fake {
         /// The rest of the inventory, and what the weapons' rounds are counted as.
         pub(crate) bag: Option<crate::bag::Bag>,
         pub(crate) ammo: BTreeMap<u32, u32>,
+        /// The game's own interface shows.
+        pub(crate) hud: bool,
         /// The ground everywhere, and whether everything stands behind something.
         pub(crate) ground: Option<f32>,
         pub(crate) walled: bool,
@@ -939,6 +941,8 @@ pub(crate) mod fake {
         pub(crate) aiming: bool,
         /// What a copy of someone has in hand, and where bodies have their skeletons.
         pub(crate) copies_hold: BTreeMap<Entity, u32>,
+        /// What they hold can be taken from their hands.
+        pub(crate) hands_open: bool,
         pub(crate) skeletons: BTreeMap<Entity, usize>,
         pub(crate) nothing_comes: bool,
         /// Of those whose health is known: what they have, and the most.
@@ -1003,6 +1007,7 @@ pub(crate) mod fake {
                 thread: 42,
                 next_handle: 100,
                 faded_in: true,
+                hud: true,
                 ..Default::default()
             };
             g.existing.insert(player);
@@ -1343,7 +1348,7 @@ pub(crate) mod fake {
         fn machines(&mut self, _around: [f32; 3]) -> Vec<[f32; 3]> {
             self.machines.clone()
         }
-        fn place_facts(&mut self, _name: u32) -> crate::shops::PlaceFacts {
+        fn place_facts(&mut self, _name: u32, _at: [f32; 3]) -> crate::shops::PlaceFacts {
             Default::default()
         }
         fn held_weapon(&mut self, ped: Entity) -> Option<u32> {
@@ -1352,6 +1357,27 @@ pub(crate) mod fake {
         fn hold_weapon(&mut self, ped: Entity, weapon: u32) {
             self.log.push(format!("hold {ped:?} {weapon:x}"));
             self.copies_hold.insert(ped, weapon);
+        }
+        fn weapon_thing(&mut self, ped: Entity) -> Option<Entity> {
+            let weapon = *self.copies_hold.get(&ped)?;
+            let e = [weapon as u64, 9];
+            self.models.insert(e, weapon as u64);
+            Some(e)
+        }
+        fn open_hand(&mut self, ped: Entity) -> Option<Entity> {
+            if !self.hands_open {
+                return None;
+            }
+            let model = self.copies_hold.remove(&ped)? as u64;
+            self.next_handle += 1;
+            let e = [self.next_handle, 0];
+            self.add_vehicle(e, model, [0.0; 3]);
+            Some(e)
+        }
+        fn pose_object(&mut self, object: Entity, pos: [f32; 3], rot: [f32; 3]) {
+            assert!(self.existing.contains(&object));
+            self.coords.insert(object, pos);
+            self.rotations.insert(object, rot);
         }
         fn take_weapon(&mut self, ped: Entity, weapon: u32) {
             self.log.push(format!("take {ped:?} {weapon:x}"));
@@ -1749,6 +1775,9 @@ pub(crate) mod fake {
         }
         fn colours_of(&mut self, item: u32) -> Vec<u32> {
             vec![item, item + 1]
+        }
+        fn hud(&mut self, on: bool) {
+            self.hud = on;
         }
         fn film(&mut self, shot: Option<Shot>) {
             self.shot = shot;

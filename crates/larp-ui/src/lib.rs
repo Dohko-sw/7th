@@ -4,6 +4,7 @@ pub mod contrast;
 pub mod hits;
 pub mod logo;
 pub mod motion;
+pub mod pictures;
 pub mod primitives;
 pub mod raster;
 pub mod resolve;

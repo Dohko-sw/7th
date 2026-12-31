@@ -10,6 +10,7 @@
 
 mod album;
 mod cars;
+mod goods;
 pub(crate) mod room;
 pub(crate) mod set;
 mod share;
@@ -32,6 +33,8 @@ use album::{Album, Errand, Kind, Shown, Word};
 pub use album::keep_in;
 pub(crate) use cars::{ask as ask_cars, keys as cars_keys, left as cars_left, paint as paint_cars};
 pub(super) use cars::Cars;
+pub(super) use goods::Goods;
+pub(crate) use goods::{Sort, ask as ask_good, keys as goods_keys, left as goods_left, paint as paint_goods};
 use set::{Bounds, Cut};
 
 /// Under the interiors, whose player stays above, unseen.
@@ -225,6 +228,7 @@ impl Studio {
                     self.serve(d);
                 }
                 Word::Read(pictures) => say_pictures(d, pictures),
+                Word::Shown { .. } => {}
                 Word::Bytes { key, jpeg } => self.share.read(key, jpeg),
                 Word::Came(p) => {
                     self.have.insert(p.key);

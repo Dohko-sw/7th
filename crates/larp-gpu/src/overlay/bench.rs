@@ -27,6 +27,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use larp_bench::flight::{FlightPhase, Hooks, Progress};
+use larp_bench::load::LoadReport;
 use larp_bench::route::{Route, builtin, parse_route, route_hash, zone_label};
 use larp_bench::run::{self, Detail, Engine, Hardware, Preset, Run, SceneRun, Store};
 use larp_bench::send::{self, Sender};
@@ -134,6 +135,25 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Pipelines being made or waiting to be: 0 once a scene has all it draws with.
+pub fn pipelines_in_the_making() -> u64 {
+    crate::pipeline::make::waiting() + crate::pipeline::make::making_now()
+}
+
+/// Whether a run is measured without frame generation: always, except the
+/// one that confirms frame generation as a proposed setting.
+fn holds_generation(tuning: Option<&Tuning>) -> bool {
+    !tuning.is_some_and(|t| t.applied.iter().any(|c| c.key == tune::FG_KEY && c.to != "off"))
+}
+
+/// The settings a run without frame generation was measured with.
+fn without_generation(live: &mut LiveSettings, preset: &mut Preset) {
+    if let Some(token) = live.settings.get_mut(tune::FG_KEY) {
+        *token = "off".into();
+    }
+    preset.frame_gen = "Désactivé".into();
+}
+
 /// The built-in routes: French name, route text.
 pub fn routes() -> &'static [(&'static str, &'static str)] {
     builtin()
@@ -235,6 +255,10 @@ struct Recorder {
     started: Instant,
     zone: Option<ZoneRec>,
     scenes: Vec<(SceneRun, Vec<Detail>)>,
+    /// What the load of each zone came to, by zone.
+    loads: BTreeMap<usize, LoadReport>,
+    /// Frame generation was on and is held off for this run.
+    fg_held: bool,
     last: Option<Counters>,
     fg_seen: bool,
     unfocused: u32,
@@ -265,6 +289,8 @@ impl Recorder {
             started: Instant::now(),
             zone: None,
             scenes: Vec::new(),
+            loads: BTreeMap::new(),
+            fg_held: false,
             last: None,
             fg_seen: false,
             unfocused: 0,
@@ -313,10 +339,14 @@ impl Recorder {
         frame: Option<FlightFrame>,
     ) {
         let shown = shown_frames.max(1);
-        if shown > 1 {
-            self.fg_seen = true;
-        }
         let prev = self.last.replace(now);
+        if matches!(self.progress.phase, FlightPhase::Waiting | FlightPhase::Loading) {
+            // Behind the loading screen: no figure, not even of the live strip, is of these frames.
+            self.take_frame(frame);
+            self.expect_frame = None;
+            self.recent.clear();
+            return;
+        }
         let t = self.seconds();
         self.recent.push_back((t, dt_ms, shown));
         while self.recent.front().is_some_and(|(at, ..)| t - at > RECENT_SECONDS) {
@@ -326,6 +356,9 @@ impl Recorder {
         if !self.progress.measuring() {
             self.expect_frame = None;
             return;
+        }
+        if shown > 1 {
+            self.fg_seen = true;
         }
         let sample = self.sample;
         let Some(zone) = self.zone.as_mut() else { return };
@@ -391,6 +424,7 @@ impl Recorder {
         let mut scene = SceneRun::new(&zone_label(&zone.name), index as u32, &mut zone.details, &[]);
         scene.set_shown(zone.shown as usize);
         scene.camera_held = self.progress.missed as usize;
+        scene.load = self.loads.get(&index).copied();
         eprintln!(
             "bench: zone {} '{}' scored: {} frames, {:.1} fps, 1% low {:.1}, {} hitches, {} microstutters, {} shown, {} unfocused; \
              cpu {:.1} ms (game {:.1}, submit {:.1}, present wait {:.1}), gpu {:.1} ms, {:?}, {} frames on missing pipelines, vram {} MiB (peak {}), ram {} MiB",
@@ -422,6 +456,7 @@ impl Recorder {
         self.progress = progress;
         self.phase = match progress.phase {
             FlightPhase::Waiting => BenchPhase::Waiting,
+            FlightPhase::Loading => BenchPhase::Loading,
             FlightPhase::Settling => BenchPhase::Settling,
             // The lead: flown, not measured yet.
             FlightPhase::Flying if progress.settling => BenchPhase::Settling,
@@ -438,6 +473,7 @@ impl Recorder {
             scene_name: Text::from_str(&zone_label(self.progress.zone_name.as_str())),
             seconds_in: self.progress.seconds_in,
             seconds_total: self.progress.seconds_total,
+            load: self.progress.load,
             ..BenchSnapshot::default()
         };
         let t = self.seconds();
@@ -531,7 +567,13 @@ fn publish_phase(phase: BenchPhase, error: &str) {
     snap.error = Text::from_str(error);
 }
 
-const HOOKS: Hooks = Hooks { zone_begins: on_zone_begins, zone_ends: on_zone_ends, done: on_done, failed: on_failed };
+const HOOKS: Hooks = Hooks { zone_loaded: on_zone_loaded, zone_begins: on_zone_begins, zone_ends: on_zone_ends, done: on_done, failed: on_failed };
+
+fn on_zone_loaded(index: usize, load: LoadReport) {
+    if let Some(r) = lock(&REC).as_mut() {
+        r.loads.insert(index, load);
+    }
+}
 
 fn on_zone_begins(index: usize, name: &str) {
     let mut rec = lock(&REC);
@@ -556,6 +598,7 @@ fn on_zone_ends(index: usize) {
 
 fn on_done() {
     let Some(rec) = lock(&REC).take() else { return };
+    crate::dlssfg::hold(false);
     larp_core::flight::want_frames(false);
     publish_phase(BenchPhase::Saving, "");
     let ((run, compare), scenes) = finish(rec, run::larp_env(std::env::vars()));
@@ -595,6 +638,7 @@ fn on_done() {
 
 fn on_failed(reason: &str) {
     let had = lock(&REC).take().is_some();
+    crate::dlssfg::hold(false);
     larp_core::flight::want_frames(false);
     RECORDING.store(false, Ordering::Release);
     if had {
@@ -637,6 +681,13 @@ fn finish(
         scenes.push(scene);
     }
     let mut notes = Vec::new();
+    if rec.fg_held {
+        notes.push(String::from("Génération d'images coupée pendant la mesure, puis remise"));
+    }
+    let rushed = scenes.iter().filter(|s: &&SceneRun| s.load.is_some_and(|l| !l.calm)).count();
+    if rushed > 0 {
+        notes.push(format!("Le monde se chargeait encore au départ de {rushed} scène(s) : leurs saccades peuvent venir du chargement"));
+    }
     if rec.fg_seen {
         notes.push(String::from("Le score ne compte que les images réelles : la génération d'images était active"));
     }
@@ -870,14 +921,20 @@ fn begin(route: u8, compare: u8, live_graph: bool, preset: Preset, tuning: Optio
         "Le parcours est invalide"
     })?;
     // Before the recorder's lock: the host takes its own to answer.
-    let live = SETTINGS_SOURCE.get().map(|f| f()).unwrap_or_default();
+    let mut live = SETTINGS_SOURCE.get().map(|f| f()).unwrap_or_default();
+    let mut preset = preset;
     let mut rec = lock(&REC);
     if rec.is_some() {
         return Err("Un benchmark est déjà en cours");
     }
     let session = tuning.as_ref().map(|t| (t.target, t.iteration));
+    let hold = holds_generation(tuning.as_ref()) && crate::dlssfg::asked_count() > 0;
+    if hold {
+        without_generation(&mut live, &mut preset);
+    }
     let mut recorder = Recorder::new(parsed.clone(), text, preset, compare, tuning);
     recorder.live = live;
+    recorder.fg_held = hold;
     recorder.sample = Sample::read();
     *rec = Some(recorder);
     RECORDING.store(true, Ordering::Release);
@@ -892,6 +949,11 @@ fn begin(route: u8, compare: u8, live_graph: bool, preset: Preset, tuning: Optio
         } else {
             "Le jeu n'est pas prêt : la caméra scriptée n'est pas disponible"
         });
+    }
+    if hold {
+        // Under the loading screen of the first scene; given back when the run ends, however it does.
+        crate::dlssfg::hold(true);
+        eprintln!("bench: frame generation held off for the run");
     }
     let snap = rec.as_ref().map(Recorder::snapshot);
     drop(rec);
@@ -1060,9 +1122,12 @@ pub(crate) fn presented(
     let frame = larp_core::flight::last_frame();
     let mut guard = lock(&REC);
     let Some(rec) = guard.as_mut() else { return };
+    let was = (rec.phase, rec.progress.zone);
     if let Some(progress) = (driver.progress)() {
         rec.update_phase(progress);
     }
+    // The loading screen goes up and comes off with the camera, not at the next reading.
+    let turned = was != (rec.phase, rec.progress.zone);
     rec.present(
         dt_ms,
         shown_frames,
@@ -1073,7 +1138,7 @@ pub(crate) fn presented(
         frame,
     );
     let t = rec.seconds();
-    if t - rec.snapshot_at >= SNAPSHOT_EVERY_S {
+    if turned || t - rec.snapshot_at >= SNAPSHOT_EVERY_S {
         rec.snapshot_at = t;
         rec.sample = Sample::read();
         let snap = rec.snapshot();
@@ -1120,6 +1185,7 @@ mod tests {
             seconds_in: 1.0,
             seconds_total: 15.0,
             settling: false,
+            load: 0.0,
             pos: [1.0, 2.0, 3.0],
             missed: 2,
         });
@@ -1287,7 +1353,7 @@ mod tests {
         assert_eq!(compare, 0);
         assert_eq!(run.schema, run::SCHEMA);
         assert_eq!(run.id.len(), 15);
-        assert_eq!(run.route, "leonida-7th-v2");
+        assert_eq!(run.route, "leonida-7th-v3");
         assert_eq!(run.route_hash.len(), 16);
         assert_eq!(run.scenes.len(), 2);
         assert_eq!(run.overall.frames, 1200);
@@ -1384,6 +1450,65 @@ mod tests {
         assert_eq!(rec.phase, BenchPhase::Settling);
         rec.present(300.0, 1, 4.0, None, Counters::now(2, 0, 0), true, None);
         assert_eq!(rec.zone.as_ref().unwrap().details.len(), kept);
+    }
+
+    #[test]
+    fn nothing_behind_the_loading_screen_is_counted_or_shown() {
+        let mut rec = recorder();
+        rec.update_phase(Progress { phase: FlightPhase::Loading, load: 0.4, ..rec.progress });
+        for i in 0..30 {
+            // Generated frames and hitches of the load: none of them is the engine's at play.
+            rec.present(400.0, 2, 4.0, None, Counters::now(i, i, 0), true, None);
+        }
+        let snap = rec.snapshot();
+        assert_eq!((snap.phase, snap.load, snap.recent_len, snap.fps_real), (BenchPhase::Loading, 0.4, 0, 0.0));
+        assert!(!rec.fg_seen);
+        rec.zone_begins(0, "highway_cars_noon");
+        flying(&mut rec, 0);
+        for i in 0..60 {
+            rec.present(20.0, 1, 4.0, None, Counters::now(30 + i, 29, 0), true, None);
+        }
+        rec.zone_ends(0, None);
+        let scene = &rec.scenes[0].0;
+        assert_eq!((scene.stats.frames, scene.hitches.len(), scene.stats.worst_ms), (60, 0, 20.0));
+        assert_eq!(scene.pipelines_missing, 0, "what the load dropped is not the scene's");
+    }
+
+    #[test]
+    fn a_scene_keeps_its_load_and_the_run_says_which_were_rushed() {
+        let mut rec = recorder();
+        for (zone, calm) in [(0, true), (1, false)] {
+            rec.loads.insert(zone, LoadReport { seconds: 6.0, calm, ..LoadReport::default() });
+            rec.zone_begins(zone, "z");
+            flying(&mut rec, zone);
+            for i in 0..60 {
+                rec.present(20.0, 1, 4.0, None, Counters::now(i, 0, 0), true, None);
+            }
+            rec.zone_ends(zone, None);
+        }
+        rec.fg_held = true;
+        let ((run, _), _) = finish(rec, BTreeMap::new());
+        assert_eq!(run.scenes.iter().map(|s| s.load.unwrap().calm).collect::<Vec<_>>(), [true, false]);
+        let note = |part: &str| run.notes.iter().any(|n| n.contains(part));
+        assert!(note("départ de 1 scène(s)") && note("Génération d'images coupée"), "{:?}", run.notes);
+    }
+
+    #[test]
+    fn only_the_run_that_confirms_frame_generation_keeps_it() {
+        assert!(holds_generation(None));
+        let mut t = Tuning::first(60).unwrap();
+        assert!(holds_generation(Some(&t)));
+        let change = |to: &str| Change { key: tune::FG_KEY.into(), to: to.into(), ..Change::default() };
+        t.applied.push(change("off"));
+        assert!(holds_generation(Some(&t)));
+        t.applied.push(change("2x"));
+        assert!(!holds_generation(Some(&t)));
+
+        let mut live = LiveSettings::default();
+        live.settings.insert(tune::FG_KEY.into(), "2x".into());
+        let mut preset = Preset { frame_gen: "2×".into(), ..Preset::default() };
+        without_generation(&mut live, &mut preset);
+        assert_eq!((live.settings[tune::FG_KEY].as_str(), preset.frame_gen.as_str()), ("off", "Désactivé"));
     }
 
     #[test]

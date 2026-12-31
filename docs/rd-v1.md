@@ -1259,3 +1259,52 @@ Cause de la lenteur d'origine : chaque `flush_roots` et chaque lot de mailles fa
 Tests : 17 échecs dans `pc_native`, `mesh_producer` et `lazy_spare_tests` avant et après, les mêmes ; la suite native passe aussi par le nouveau chemin avec `LARP_TEST_RECORDED_FLUSH=1`. Images vues dans six scènes sur sept.
 
 Ce qui reste : 7,5 ms par image à attendre nos threads à la soumission (occupés à moitié : c'est l'enchaînement des listes, pas leur nombre) ; un lot de mailles refusé une fois par lancement (`Dropped`, déjà là avant ce changement avec la traduction différée) ; pas de mode en ligne ; paquets de textures (65 Go) non faits.
+
+## 30/12, 18 h 25 : moteur natif installé dans le launcher
+
+Demande : remplacer l'ancien moteur par le natif (43,0 i/s contre 38,7 pour D, un essai chacun, sans génération d'images), mode en ligne compris.
+
+- `bin\7th-natif.exe`, `larp_hal.dll`, `larp_runtime.dll` et `larp-manifest.json` sont à côté de `7th.exe`, qui n'est pas modifié. Le launcher démarre le natif quand les trois fichiers et le jeu correspondent au manifeste, sinon `7th.exe` avec un avertissement. `[launcher] native = "off"` dans `lmb.toml` revient à l'ancien.
+- La version mesurée à 43,0 n'avait pas le vrai mode en ligne : il a été ajouté depuis (05f3abe, 8b162a4). La version installée n'a pas été mesurée.
+- Vu en ligne sur un serveur local, en invité, avec la version précédente (05f3abe) : connexion, monde, carte, chat, F9, F10. Environ 35 à 38 i/s affichées sur la plage.
+- Corrigé ensuite et pas revu en jeu : bibliothèques du moteur prises pour des mods, vêtements, passants et formes des maisons coupés. 565 tests de larp-online passent.
+- Pas vu : F2, F5, F6 (un invité n'y a pas accès), l'histoire avec cette version, le lancement par le launcher. Vérifié à blanc sur une copie du dossier installé : le launcher choisit bien `7th-natif.exe`.
+- Le jeu converti vient de la copie de l'utilisateur : il ne se partage pas.
+
+## 31/12, matin : reflets, ombres et brouillard pixelisés
+
+Constat en jeu (capture de la voiture noire, 1280x720 vers 1920x1080) : points blancs dans les reflets des vitres et de la carrosserie, ombres grossières, brouillard en carrés. La carte est occupée à 60 ou 75 % à ce moment : il reste de la marge.
+
+| Défaut | Cause retenue | Correction |
+|---|---|---|
+| Points blancs sur les surfaces brillantes | Ray Reconstruction recevait les rayons bruts des surfaces opaques ; l'amont a coupé cela par défaut en 0.9.1 | `LARP_RR_REFLECTION_CUT` à 0 par défaut (vitres et eau inchangées) |
+| Anneaux sur les surfaces courbes | biais de textures trop faible sous Ray Reconstruction | courbe de NVIDIA reprise de 0.9.1 |
+| Vitres qui grouillent | la vitre était décrite par ce qui est derrière elle, sans mémoire d'une image à l'autre | PR amont 1176 (contient 1139) : `LARP_RR_GLASS_GUIDES`, `LARP_RR_GLASS_MEMORY` |
+| Carrés dans le ciel et le brouillard, vignettage coupé | la correction du vignettage n'était pas appliquée aux pipelines du moteur natif | PR amont 1048 |
+| Brouillard quadrillé tous les 4 points | le jeu ne trace qu'un point sur quatre par image | filtre après la PR amont 1403, réécrit et compilé par nous : `LARP_FOG_SMOOTHING` |
+| Brouillard et ombres en basse définition | valeurs de la console : brouillard à résolution bridée, ombres transparentes à la moitié | plancher de qualité, cartes de 12 Go et plus : `LARP_PICTURE_FLOOR` |
+| Arrêt de 2 s à la première surface mouillée | passe compilée pendant l'image | PR amont 1334 |
+
+Aucun fichier de shaders touché : rien à refaire de ce côté. Le plancher ne baisse jamais une valeur du jeu et laisse la main aux choix du joueur.
+
+Vérifié sans lancer le jeu : le filtre du brouillard sur la carte (le quadrillage disparaît, un bord à 5 m devant un fond à 50 m reste net), les guides et la mémoire des vitres, le vignettage. À voir en jeu : tout le rendu, et le coût en images par seconde, qui n'est pas mesuré.
+
+Non prouvé : une partie des points sur la capture est posée sur la voiture (toit, capot, aileron, mais pas le toit ouvrant), ce qui ressemble à des gouttes plus petites qu'un point calculé. Si des points restent sous la pluie, c'est la piste suivante.
+
+## 31/12, après-midi : benchmark refait, avec un écran de chargement
+
+Ce que montraient les anciens passages : dans les 7 scènes, l'attente des textures allait jusqu'à sa limite, donc la caméra partait pendant que le monde se chargeait encore. 17 des 38 images en retard des quatre passages du 29/12 tombaient dans la première seconde d'une scène. Ces saccades venaient du parcours, pas du moteur.
+
+| Avant | Maintenant |
+|---|---|
+| attente de 3 s, départ même si ça charge encore | écran de chargement, départ dès que le monde est calme |
+| les textures du trajet arrivent pendant la mesure | tout le trajet est parcouru une fois derrière l'écran |
+| génération d'images selon le réglage du joueur | coupée pendant la mesure, puis remise |
+| scène des miroirs, caméra immobile | centre-ville sous l'orage, caméra en mouvement |
+| rien ne dit si une scène est partie trop tôt | chargement noté par scène, avertissement dans le rapport |
+
+« Calme » : sol présent, aucun pipeline en attente, aucun accroc, et moins de 5 % du débit de textures le plus fort vu pendant ce chargement, pendant 1 s. Limite de 25 s par scène.
+
+Les nouveaux passages ne se comparent pas aux anciens : le parcours a changé (`leonida-7th-v3`).
+
+Pas encore vu en jeu : la durée réelle des chargements et le seuil des textures. La ligne « loaded in » du journal donne les deux.

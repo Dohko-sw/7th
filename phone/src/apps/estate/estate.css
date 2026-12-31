@@ -162,3 +162,9 @@
   width: 18px;
   height: 18px;
 }
+.estate .fields input {
+  background: #ffffff14;
+}
+.estate .fields input:focus {
+  box-shadow: 0 0 0 2px #7cc4ff;
+}

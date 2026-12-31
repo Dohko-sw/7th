@@ -22,7 +22,7 @@ use crate::telemetry::{FgHealth, FrameSample, PerfStatus};
 use crate::truth::PipelineBase;
 use larp_settings_core::pipeline::{GpuVendor, NvidiaArch, PipelineIntent, SystemCaps};
 
-pub const NAMES: [&str; 14] = [
+pub const NAMES: [&str; 15] = [
     "01_hint_toast_4k.png",
     "02_hud_compact_4k.png",
     "03_hud_expanded_4k.png",
@@ -37,6 +37,7 @@ pub const NAMES: [&str; 14] = [
     "12_boot_loading_cache_4k.png",
     "13_benchmark_results_send_4k.png",
     "14_benchmark_proposal_4k.png",
+    "15_benchmark_loading_4k.png",
 ];
 
 #[derive(Clone, Debug, Default)]
@@ -559,6 +560,7 @@ pub fn sample_snapshot(phase: BenchPhase) -> BenchSnapshot {
         scene_name: Text::from_str("Autoroute"),
         seconds_in: 4.0,
         seconds_total: 18.0,
+        load: 0.62,
         fps_real: 88.0,
         fps_shown: Some(167.0),
         phases: sample_phases(11.4, true),
@@ -1098,6 +1100,17 @@ pub fn states(spec: OutputSpec) -> Result<Vec<(&'static str, OverlayShell)>, Pac
     }
     f.wait(0.3);
     out.push((NAMES[13], f.shell));
+
+    // A scene that loads before it is flown.
+    let boot = Settings::defaults()
+        .with(SettingId::PerfHud, value::HUD_OFF)
+        .with(SettingId::BootHint, value::OFF);
+    let mut g = Driver::new(boot);
+    g.host.bench_routes = sample_routes();
+    g.feed_until(6.0);
+    g.host.bench_snapshot = Some(sample_snapshot(BenchPhase::Loading));
+    g.wait(1.0);
+    out.push((NAMES[14], g.shell));
     Ok(out)
 }
 

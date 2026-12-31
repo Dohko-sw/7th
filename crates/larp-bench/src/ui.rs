@@ -93,7 +93,9 @@ pub enum BenchPhase {
     Idle,
     /// The route is loaded; waiting for the world to be up.
     Waiting,
-    /// The camera is in place and the scene loads around it.
+    /// Behind the loading screen: the scene loads before anything moves.
+    Loading,
+    /// The camera is in place, or picks up speed: nothing is measured yet.
     Settling,
     Flying,
     Saving,
@@ -217,6 +219,8 @@ pub struct BenchSnapshot {
     /// Seconds into the current scene; below 0 while it settles.
     pub seconds_in: f32,
     pub seconds_total: f32,
+    /// How far the scene's load is, 0..1, while `Loading`.
+    pub load: f32,
     /// Over the last second.
     pub fps_real: f32,
     pub fps_shown: Option<f32>,
@@ -249,6 +253,7 @@ impl Default for BenchSnapshot {
             scene_name: Text::new(),
             seconds_in: 0.0,
             seconds_total: 0.0,
+            load: 0.0,
             fps_real: 0.0,
             fps_shown: None,
             recent: [0.0; TRACE_POINTS],

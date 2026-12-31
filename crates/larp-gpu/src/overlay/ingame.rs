@@ -937,6 +937,12 @@ impl Ingame {
             target.queue.with(host, |_| d.renderer.upload_atlas(&mut d.gpu, atlas))?;
             d.atlas = Some(revision);
         }
+        if d.renderer.pictures_behind() {
+            target.queue.with(host, |_| d.renderer.upload_pictures(&mut d.gpu))?;
+        } else if d.gpu.retired() > 0 {
+            // Gives back what the last photos were copied from.
+            d.gpu.reclaim();
+        }
         d.renderer.gate().publish(mask);
         let desc = D3D12_RENDER_TARGET_VIEW_DESC {
             Format: target.rtv,

@@ -12,10 +12,16 @@ const kinds = computed(() =>
     { title: 'Logements', icon: House, all: bases.value.filter((b) => !b.base) },
   ].filter((k) => k.all.length),
 )
+const lost = (b: Base): string => {
+  if (!b.owned) return ''
+  return b.base
+    ? 'Un groupe l’a achetée : il est remboursé et garde son coffre. '
+    : "Quelqu'un y habite : il est mis dehors et remboursé, ses affaires l'attendent dans son prochain logement. "
+}
 function remove(b: Base): void {
   question.value = {
     title: `Supprimer « ${b.name} » ?`,
-    text: `${b.base ? 'La base' : 'Le logement'} disparaît de la ville. Son intérieur reste dans la liste.`,
+    text: `${lost(b)}${b.base ? 'La base' : 'Le logement'} disparaît de la ville. Son intérieur reste dans la liste.`,
     ways: [
       { label: 'Garder', go: () => {} },
       { label: 'Supprimer', bad: true, go: () => attempt(() => ask('home.delete', { id: b.id })) },
@@ -51,8 +57,7 @@ const about = (b: Base): string =>
               <p :class="{ no: !b.garage }"><Warehouse size="1.125rem" />{{ b.garage ? 'Garage' : 'Sans garage' }}</p>
               <p :class="{ no: !b.spots }"><SquareParking size="1.125rem" />{{ b.spots ? counted(b.spots, 'place', 'places') : 'Sans parking' }}</p>
             </div>
-            <button v-if="!b.owned" class="button square bad" title="Supprimer" @click="remove(b)"><Trash2 size="1.125rem" /></button>
-            <i v-else />
+            <button class="button square bad" title="Supprimer" @click="remove(b)"><Trash2 size="1.125rem" /></button>
             <button class="button" @click="attempt(() => ask('site.open', { id: b.id }))"><Pencil size="1.125rem" />Modifier</button>
           </li>
         </ul>

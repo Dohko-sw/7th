@@ -172,6 +172,9 @@ impl Generator {
 /// The count last given to [`ask`].
 static ASKED: AtomicU32 = AtomicU32::new(0);
 
+/// Nothing is generated while this is set, whatever is asked for ([`hold`]).
+static HELD: AtomicBool = AtomicBool::new(false);
+
 /// The generator last given to [`ask_generator`]: 1 DLSS, 2 FSR, 3 MVFG,
 /// 4 DittoSR, 0 the default (legacy 5 Skodar aliases 1 DLSS / unified Streamline).
 static ASKED_GENERATOR: AtomicU32 = AtomicU32::new(0);
@@ -288,8 +291,26 @@ pub fn offered() -> Result<(Generator, u32), String> {
 /// any thread at any time; taken at the title's next present. What will be
 /// generated: `count` within what [`offered`] says, 0 where it offers none.
 pub fn ask(count: u32) -> u32 {
-    let count = count.min(MOST_GENERATED);
-    let prev = ASKED.swap(count, Relaxed);
+    let prev = asked();
+    ASKED.store(count.min(MOST_GENERATED), Relaxed);
+    took_effect(prev);
+    wanted().1
+}
+
+/// Stops the generation (`true`) or gives back what is asked for, as [`ask`]
+/// would, without forgetting the count: the benchmark measures the frames
+/// the engine makes. What was generated for each of the title's frames
+/// before a stop, or is again after it.
+pub fn hold(on: bool) -> u32 {
+    let prev = asked();
+    HELD.store(on, Relaxed);
+    took_effect(prev);
+    ASKED.load(Relaxed)
+}
+
+/// Hands on what is asked for now, `prev` being what was before.
+fn took_effect(prev: u32) {
+    let count = asked();
     if crate::xefg::presents() {
         crate::xefg::ask_live(count);
     }
@@ -299,7 +320,6 @@ pub fn ask(count: u32) -> u32 {
             invalidate_inputs(false);
         }
     }
-    wanted().1
 }
 
 /// Asks for a generator (1 DLSS, 2 FSR, 3 MVFG, 4 DittoSR; legacy 5 Skodar
@@ -467,9 +487,9 @@ fn fsr_version() -> String {
     })
 }
 
-/// What was asked for.
+/// What was asked for; 0 while the generation is held.
 fn asked() -> u32 {
-    ASKED.load(Relaxed)
+    if HELD.load(Relaxed) { 0 } else { ASKED.load(Relaxed) }
 }
 
 /// The generator asked for, and the count asked for within what it offers.

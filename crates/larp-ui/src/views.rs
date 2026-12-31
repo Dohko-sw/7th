@@ -243,6 +243,19 @@ impl<'a> Painter<'a> {
         self.push(quad);
     }
 
+    /// Draws the photo `key` of `crate::pictures` stretched to `r`. Draws
+    /// nothing and returns false if it is not there.
+    pub fn picture(&mut self, key: u64, r: Rect, radii: [f32; 4]) -> bool {
+        let Some(uv) = crate::pictures::draw(key) else {
+            return false;
+        };
+        let mut quad = q(Kind::Picture, self.edges(r), Rgba::hex(0xFFFFFF));
+        quad.uv = uv;
+        quad.radii = radii.map(|v| pack_radius(v * self.s));
+        self.push(quad);
+        true
+    }
+
     pub fn shape(&mut self, r: Rect, shape: Shape, color: Rgba) {
         let mut quad = q(
             Kind::Solid,
@@ -293,6 +306,43 @@ impl<'a> Painter<'a> {
         quad.sheen = (sheen.clamp(0.0, 1.0) * 255.0).round() as u8;
         quad.radii = radii.map(|v| pack_radius(v * self.s));
         self.push(quad);
+        self.blur_behind(e);
+    }
+
+    /// Glass over `r` with square corners and no edge line, but for the ellipse
+    /// that fits in `hole`: the picture behind is untouched there, and the
+    /// glass comes back over `soft` around it. No hole if `hole` is empty.
+    /// `dim` is what is kept of the light of the picture behind, before the
+    /// tint: `vd::GLASS_DIM` is the same as in `glass`, 1 dims nothing.
+    pub fn glass_around(
+        &mut self,
+        r: Rect,
+        tint: Rgba,
+        sheen: f32,
+        hole: Rect,
+        soft: f32,
+        dim: f32,
+    ) {
+        let e = self.edges(r);
+        let mut quad = q(Kind::Glass, e, tint);
+        quad.shape = Shape::Around as u8;
+        quad.param = dim.clamp(0.0, 1.0);
+        quad.sheen = (sheen.clamp(0.0, 1.0) * 255.0).round() as u8;
+        if hole.w > 0.0 && hole.h > 0.0 {
+            let x = self.tx(hole.x + hole.w * 0.5) - e[0];
+            let y = self.ty(hole.y + hole.h * 0.5) - e[1];
+            quad.color[1] = x.to_bits();
+            quad.color[2] = y.to_bits();
+            quad.uv[0] = pack_radius(hole.w * 0.5 * self.s);
+            quad.uv[1] = pack_radius(hole.h * 0.5 * self.s);
+            quad.aux = (soft * self.s).max(1.0);
+        }
+        self.push(quad);
+        self.blur_behind(e);
+    }
+
+    /// Asks for the blurred picture under the edges `e` of a glass.
+    fn blur_behind(&mut self, e: [f32; 4]) {
         let w = i32::try_from(self.packet.width()).unwrap_or(i32::MAX);
         let h = i32::try_from(self.packet.height()).unwrap_or(i32::MAX);
         let rect = [

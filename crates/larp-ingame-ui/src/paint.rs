@@ -322,7 +322,7 @@ pub fn overlay_full(
         }
         if bench_screen {
             match v.screen {
-                Screen::BenchLive => paint_bench::live_strip(p, v, bench),
+                Screen::BenchLive => paint_bench::live(p, v, bench),
                 _ => paint_bench::results(p, v, bench),
             }
         } else if v.sheet > VISIBLE {

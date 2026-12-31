@@ -5,6 +5,7 @@ import { SkyAppPage } from '@/ui'
 import { state } from '../store'
 import { agency, load, show } from './estate/estate'
 import AdPage from './estate/AdPage.vue'
+import FlatPage from './estate/FlatPage.vue'
 import List from './estate/List.vue'
 import Mine from './estate/Mine.vue'
 import MinePage from './estate/MinePage.vue'
@@ -36,6 +37,7 @@ watch(
         <div v-for="l in agency.layers" :key="l.n" class="bank act cars estate layer">
           <AdPage v-if="l.kind === 'ad'" :id="l.id" />
           <Pay v-else-if="l.kind === 'pay'" :id="l.id" :way="l.way" />
+          <FlatPage v-else-if="l.kind === 'flat'" :id="l.id" :n="l.flat" />
           <MinePage v-else :id="l.id" />
         </div>
       </TransitionGroup>

@@ -2,6 +2,7 @@ use std::any::Any;
 use std::mem::ManuallyDrop;
 
 use larp_ui::blur::{BlurPlan, level_sizes};
+use larp_ui::pictures;
 use larp_ui::primitives::{FramePacket, OutputSpec, Stamp};
 use larp_ui::resolve::OutputMode;
 use larp_ui::shade::UiParams;
@@ -21,6 +22,8 @@ use crate::shaders;
 use crate::upload::{Footprint, UploadError, copy_rows_in, copy_rows_out};
 
 const GLASS_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
+// Decoded to linear light by the sampler, before it filters.
+const PICTURE_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
 
 const SRV_SCRATCH: u32 = 0;
 const SRV_A: u32 = 1;
@@ -30,11 +33,13 @@ const UAV_B: u32 = 4;
 const UAV_C: u32 = 5;
 const SRV_ATLAS: u32 = 6;
 const SRV_C: u32 = 7;
-const SRV_ATLAS_NO_GLASS: u32 = 8;
-const SRV_NULL: u32 = 9;
+const SRV_PICTURES: u32 = 8;
+const SRV_ATLAS_NO_GLASS: u32 = 9;
+const SRV_NULL: u32 = 10;
+const SRV_PICTURES_NO_GLASS: u32 = 11;
 const TARGET_SRVS: usize = 4;
 const RETAINED_FENCE: u64 = u64::MAX - 1;
-const SRV_TARGET: u32 = 10;
+const SRV_TARGET: u32 = 12;
 const DESCRIPTORS: u32 = SRV_TARGET + TARGET_SRVS as u32;
 
 pub const RTV_FORMATS: [DXGI_FORMAT; 3] = [
@@ -358,6 +363,26 @@ impl OneShot {
         self.run_with(gpu, keep, submitted, |gpu, list| gpu.execute(list))
     }
 
+    /// Submits without waiting; what the list uses is kept until its fence.
+    fn submit_keeping(
+        self,
+        gpu: &mut Gpu,
+        keep: impl Any,
+        submitted: impl FnOnce(),
+    ) -> windows::core::Result<()> {
+        unsafe { self.list.Close()? };
+        let executed = gpu.execute(&self.list);
+        submitted();
+        match executed {
+            Ok(fence) => gpu.retire_after(fence, (self, keep)),
+            Err(e) => {
+                gpu.retire_unfenced((self, keep));
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
     fn run_with(
         self,
         gpu: &mut Gpu,
@@ -433,6 +458,68 @@ fn upload_tracked(
         on_submit();
     })?;
     Ok(())
+}
+
+/// Copies the photos put after `since` into their cells of the sheet, and
+/// returns the revision they bring it to. It does not wait: the frames that
+/// draw them follow on the same queue.
+fn upload_cells(
+    gpu: &mut Gpu,
+    sheet: &ID3D12Resource,
+    since: u64,
+    state: &mut D3D12_RESOURCE_STATES,
+    after: D3D12_RESOURCE_STATES,
+) -> Result<u64> {
+    let device = gpu.device.clone();
+    let desc = texture_desc(
+        pictures::WIDE as u32,
+        pictures::TALL as u32,
+        PICTURE_FORMAT,
+        D3D12_RESOURCE_FLAG_NONE,
+    );
+    let (placed, fp) = footprint_of(&device, &desc)?;
+    let align = u64::from(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
+    let each = fp.total.next_multiple_of(align);
+    let filled = pictures::changed_since(since, |revision, changed| -> Result<_> {
+        let len = each * changed.len().max(1) as u64;
+        let mut staging = MappedBuffer::new(&device, D3D12_HEAP_TYPE_UPLOAD, len)?;
+        let cells = staging.bytes_mut().chunks_exact_mut(each as usize);
+        for (cell, photo) in cells.zip(changed) {
+            copy_rows_in(cell, &fp, photo.rgba)?;
+        }
+        let origins: Vec<[u32; 2]> = changed.iter().map(|c| c.origin).collect();
+        Ok((revision, staging, origins))
+    });
+    let (revision, staging, origins) = filled?;
+    let before = *state;
+    let shot = OneShot::new(&device)?;
+    unsafe {
+        if before != D3D12_RESOURCE_STATE_COPY_DEST {
+            shot.list
+                .ResourceBarrier(&[transition(sheet, before, D3D12_RESOURCE_STATE_COPY_DEST)]);
+        }
+        for (i, [x, y]) in origins.into_iter().enumerate() {
+            let from = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                Offset: placed.Offset + each * i as u64,
+                ..placed
+            };
+            shot.list.CopyTextureRegion(
+                &copy_location_sub(sheet),
+                x,
+                y,
+                0,
+                &copy_location_buffer(staging.resource(), from),
+                None,
+            );
+        }
+        if after != D3D12_RESOURCE_STATE_COPY_DEST {
+            shot.list
+                .ResourceBarrier(&[transition(sheet, D3D12_RESOURCE_STATE_COPY_DEST, after)]);
+        }
+    }
+    let keep = (staging, sheet.clone());
+    shot.submit_keeping(gpu, keep, || *state = after)?;
+    Ok(revision)
 }
 
 pub(crate) fn read_texture(
@@ -869,6 +956,10 @@ pub struct UiRenderer {
     ten: Option<TenBit>,
     atlas: ID3D12Resource,
     atlas_state: D3D12_RESOURCE_STATES,
+    /// The photos; made when a first one is put.
+    sheet: Option<ID3D12Resource>,
+    sheet_state: D3D12_RESOURCE_STATES,
+    sheet_revision: u64,
     views: Views,
     target_srv_fences: [u64; TARGET_SRVS],
     next_target_srv: usize,
@@ -991,6 +1082,13 @@ impl UiRenderer {
                 Some(&srv_desc(GLASS_FORMAT)),
                 views.cpu(SRV_NULL),
             );
+            for i in [SRV_PICTURES, SRV_PICTURES_NO_GLASS] {
+                device.CreateShaderResourceView(
+                    None::<&ID3D12Resource>,
+                    Some(&srv_desc(PICTURE_FORMAT)),
+                    views.cpu(i),
+                );
+            }
             for i in 0..TARGET_SRVS as u32 {
                 device.CreateShaderResourceView(
                     None::<&ID3D12Resource>,
@@ -1016,6 +1114,9 @@ impl UiRenderer {
                 ten: None,
                 atlas,
                 atlas_state: D3D12_RESOURCE_STATE_COPY_DEST,
+                sheet: None,
+                sheet_state: D3D12_RESOURCE_STATE_COPY_DEST,
+                sheet_revision: pictures::NOTHING,
                 views,
                 target_srv_fences: [0; TARGET_SRVS],
                 next_target_srv: 0,
@@ -1092,6 +1193,7 @@ impl UiRenderer {
                 self.glass.clone(),
                 self.scratch.as_ref().map(|s| s.res.clone()),
                 self.atlas.clone(),
+                self.sheet.clone(),
                 self.ten.clone(),
             ),
             (self.views.heap.clone(), self.views.cpu_uavs.clone()),
@@ -1213,6 +1315,70 @@ impl UiRenderer {
             || core.switch_atlas(generation),
         )?;
         Ok(())
+    }
+
+    /// Whether photos were put since the last `upload_pictures`.
+    pub fn pictures_behind(&self) -> bool {
+        self.sheet_revision != pictures::revision()
+    }
+
+    /// Brings the photos put since the last call to the GPU; to be called
+    /// before the frame that draws them is recorded.
+    pub fn upload_pictures(&mut self, gpu: &mut Gpu) -> Result<()> {
+        gpu.reclaim();
+        if !self.pictures_behind() {
+            return Ok(());
+        }
+        if self.core.has_pending() {
+            return Err(RenderError::Frame(FrameError::PendingFrame));
+        }
+        let (revision, dropped) =
+            pictures::changed_since(self.sheet_revision, |revision, c| (revision, c.is_empty()));
+        if dropped {
+            self.sheet_revision = revision;
+            return Ok(());
+        }
+        let sheet = match &self.sheet {
+            Some(sheet) => sheet.clone(),
+            None => self.make_sheet(gpu)?,
+        };
+        self.sheet_revision = upload_cells(
+            gpu,
+            &sheet,
+            self.sheet_revision,
+            &mut self.sheet_state,
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+        )?;
+        Ok(())
+    }
+
+    fn make_sheet(&mut self, gpu: &mut Gpu) -> Result<ID3D12Resource> {
+        let device = gpu.device.clone();
+        let sheet = committed(
+            &device,
+            D3D12_HEAP_TYPE_DEFAULT,
+            &texture_desc(
+                pictures::SHEET,
+                pictures::SHEET,
+                PICTURE_FORMAT,
+                D3D12_RESOURCE_FLAG_NONE,
+            ),
+            D3D12_RESOURCE_STATE_COPY_DEST,
+        )?;
+        // The frames in flight still point at the empty views.
+        gpu.idle()?;
+        for i in [SRV_PICTURES, SRV_PICTURES_NO_GLASS] {
+            unsafe {
+                device.CreateShaderResourceView(
+                    &sheet,
+                    Some(&srv_desc(PICTURE_FORMAT)),
+                    self.views.cpu(i),
+                );
+            }
+        }
+        self.sheet_state = D3D12_RESOURCE_STATE_COPY_DEST;
+        self.sheet = Some(sheet.clone());
+        Ok(sheet)
     }
 
     fn pick_target_srv(&mut self, completed: u64) -> Option<usize> {
@@ -1710,8 +1876,11 @@ mod engine_queue_tests {
     use std::time::Duration;
 
     use larp_ui::primitives::{PacketError, SLOT_ALL, SLOT_CORNER, SLOT_MIDDLE, SLOT_TOP};
+    use larp_ui::primitives::Rect;
+    use larp_ui::raster::{Image, parity, render};
     use larp_ui::text::TextSystem;
-    use larp_ui::views::{Scene, SceneState, build};
+    use larp_ui::theme::{Rgba, ty, vd};
+    use larp_ui::views::{Painter, Scene, SceneState, build};
     use windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED;
 
     use super::*;
@@ -1905,6 +2074,330 @@ mod engine_queue_tests {
         let report = gpu.debug_report();
         eprintln!("debug={:?} {report:?}", gpu.debug_route);
         assert_eq!(report.errors, 0);
+    }
+
+    const PHOTO: u64 = 77;
+
+    fn photo(pixel: impl Fn(usize, usize) -> [u8; 3]) -> Vec<u8> {
+        (0..pictures::BYTES / 4)
+            .flat_map(|i| {
+                let [r, g, b] = pixel(i % pictures::WIDE, i / pictures::WIDE);
+                [r, g, b, 255]
+            })
+            .collect()
+    }
+
+    fn landscape(x: usize, y: usize) -> [u8; 3] {
+        let stripe = if (x / 5 + y / 3).is_multiple_of(2) { 60 } else { 0 };
+        [(x * 255 / 320) as u8, (y + stripe).min(255) as u8, (255 - x * 200 / 320) as u8]
+    }
+
+    fn scene(w: u32, h: u32) -> Image {
+        let rgba = (0..w * h).flat_map(|i| [(i % w * 255 / w) as u8, (i / w * 255 / h) as u8, 120, 255]);
+        Image::from_rgba(w, h, rgba.collect()).unwrap()
+    }
+
+    /// A menu of text, shapes and glass, with photos on it if asked.
+    fn menu(text: &mut TextSystem, spec: OutputSpec, revision: u64, photos: bool) -> FramePacket {
+        let mut packet = FramePacket::with_capacity();
+        packet.reset(spec, revision);
+        text.set_scale(1.0);
+        let mut p = Painter::new(&mut packet, text);
+        p.begin_slot(SLOT_MIDDLE);
+        p.glass(Rect::new(30.0, 30.0, 900.0, 600.0), vd::GLASS_TINT_SHEET, [16.0; 4], vd::SHEEN_MAX);
+        p.text("A menu", 60.0, 90.0, ty::TITLE_M, vd::TEXT_PRIMARY, false);
+        p.border(Rect::new(50.0, 120.0, 400.0, 200.0), vd::GLASS_EDGE, 2.0, 9.0, None);
+        if photos {
+            let radii = [10.0, 0.0, 24.0, 4.0];
+            assert!(p.picture(PHOTO, Rect::new(60.0, 130.0, 320.0, 200.0), [0.0; 4]));
+            assert!(p.picture(PHOTO, Rect::new(500.0, 130.0, 146.0, 91.0), radii));
+            assert!(p.picture(PHOTO + 1, Rect::new(500.0, 250.0, 146.0, 91.0), radii));
+            p.set_opacity(0.5);
+            p.push_clip(Rect::new(520.0, 380.0, 300.0, 150.0));
+            assert!(p.picture(PHOTO, Rect::new(500.0, 350.0, 400.0, 250.0), [30.0; 4]));
+            p.pop_clip();
+        }
+        assert_eq!(p.error(), None);
+        packet.finish();
+        packet.set_atlas_generation(text.atlas().generation());
+        packet
+    }
+
+    fn shown(
+        gpu: &mut Gpu,
+        renderer: &mut UiRenderer,
+        target: &Offscreen,
+        packet: &FramePacket,
+    ) -> Image {
+        renderer.gate().publish(packet.slot_mask());
+        let shot = OneShot::new(&gpu.device).unwrap();
+        target.restore(&shot.list, REST);
+        let completed = gpu.completed().unwrap();
+        let rec = renderer
+            .record_into_target(gpu, &shot.list, packet, &target.target(REST, false), completed)
+            .unwrap();
+        assert!(!rec.replay && rec.draws > 0);
+        unsafe { shot.list.Close() }.unwrap();
+        let fence = gpu.execute(&shot.list).unwrap();
+        renderer.submitted(fence).unwrap();
+        gpu.wait(fence).unwrap();
+        target.read(gpu, REST).unwrap()
+    }
+
+    fn checked_gpu(kind: AdapterKind) -> Gpu {
+        Gpu::new(kind, std::env::var_os("LARP_D3D12_DEBUG").is_some()).unwrap()
+    }
+
+    fn assert_no_debug_error(gpu: &Gpu) {
+        let report = gpu.debug_report();
+        eprintln!("{} debug={:?} {report:?}", gpu.adapter, gpu.debug_route);
+        assert_eq!(report.errors, 0);
+    }
+
+    #[test]
+    fn photos_look_the_same_as_on_the_cpu_in_every_output() {
+        let _one = one_device_test_at_a_time();
+        pictures::drop_all();
+        assert!(pictures::put(PHOTO, &photo(landscape)));
+        assert!(pictures::put(PHOTO + 1, &photo(|_, _| [200, 30, 90])));
+        let spec = OutputSpec::new(1920, 1080, 1);
+        let bg = scene(spec.width, spec.height);
+        for kind in [AdapterKind::Warp, AdapterKind::Hardware] {
+            let mut gpu = checked_gpu(kind);
+            for (format, mode) in [
+                (OffscreenFormat::Srgb8, OutputMode::SdrUnorm),
+                (OffscreenFormat::Fp16 { scale: 1.0 }, OutputMode::LinearSdr),
+                (
+                    OffscreenFormat::Fp16 { scale: 203.0 / 80.0 },
+                    OutputMode::Scrgb { paper_white_nits: 203.0 },
+                ),
+            ] {
+                let mut text = TextSystem::new();
+                let packet = menu(&mut text, spec, 1, true);
+                let mut r = UiRenderer::new(&mut gpu, spec, UiParams::default(), mode).unwrap();
+                assert!(r.sheet.is_none() && r.pictures_behind());
+                r.upload_atlas(&mut gpu, text.atlas()).unwrap();
+                r.upload_pictures(&mut gpu).unwrap();
+                assert!(r.sheet.is_some() && !r.pictures_behind());
+                r.prepare_target(&mut gpu, format.rtv()).unwrap();
+                let mut target = Offscreen::new(&gpu, spec.width, spec.height, format).unwrap();
+                target.set_backdrop(&mut gpu, &bg, 0).unwrap();
+                let got = shown(&mut gpu, &mut r, &target, &packet);
+                let want = render(&packet, &bg, text.atlas().pixels(), ATLAS_SIZE, UiParams::default());
+                let report = parity(&got, &want);
+                eprintln!("{} {mode:?} {report:?}", gpu.adapter);
+                assert!(report.pass && report.max_diff <= 4, "{mode:?} {report:?}");
+                let i = (180 * spec.width as usize + 200) * 4;
+                let near = got.rgba[i..i + 3].iter().zip(landscape(140, 50)).all(|(a, b)| a.abs_diff(b) <= 1);
+                assert!(near, "{mode:?} {:?}", &got.rgba[i..i + 3]);
+            }
+            assert_no_debug_error(&gpu);
+        }
+    }
+
+    #[test]
+    fn photos_keep_their_colours_on_ten_bit_outputs() {
+        let _one = one_device_test_at_a_time();
+        pictures::drop_all();
+        let color = [200u8, 30, 90];
+        assert!(pictures::put(PHOTO, &photo(|_, _| color)));
+        let spec = OutputSpec::new(1920, 1080, 1);
+        let mut gpu = checked_gpu(AdapterKind::Hardware);
+        let mut text = TextSystem::new();
+        for mode in [OutputMode::SdrUnorm, OutputMode::Pq { paper_white_nits: 203.0 }] {
+            let mut packet = FramePacket::with_capacity();
+            packet.reset(spec, 1);
+            let mut p = Painter::new(&mut packet, &mut text);
+            p.begin_slot(SLOT_MIDDLE);
+            assert!(p.picture(PHOTO, Rect::new(301.0, 203.0, 146.0, 91.0), [8.0; 4]));
+            packet.finish();
+            let mut r = UiRenderer::new(&mut gpu, spec, UiParams::default(), mode).unwrap();
+            r.upload_atlas(&mut gpu, text.atlas()).unwrap();
+            r.upload_pictures(&mut gpu).unwrap();
+            r.prepare_target(&mut gpu, TEN_BIT).unwrap();
+            let mut target = Offscreen::new(&gpu, spec.width, spec.height, OffscreenFormat::Rgb10).unwrap();
+            target.set_backdrop(&mut gpu, &scene(spec.width, spec.height), 0).unwrap();
+            shown(&mut gpu, &mut r, &target, &packet);
+            let words = target.read_rgb10(&mut gpu, REST).unwrap();
+            let linear = color.map(|c| larp_ui::shade::srgb_to_linear(c as f32 / 255.0));
+            let premultiplied = [linear[0], linear[1], linear[2], 1.0];
+            let want = larp_ui::resolve::resolve_pixel(mode, premultiplied, [0.5; 3])
+                .map(|v| (v * 1023.0).round() as i32);
+            let word = words[250 * 1920 + 370];
+            let got = [0, 10, 20].map(|s| (word >> s & 1023) as i32);
+            assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() <= 1), "{mode:?} {got:?} {want:?}");
+        }
+        assert_no_debug_error(&gpu);
+    }
+
+    #[test]
+    fn a_menu_without_photos_is_the_same_to_the_byte_with_and_without_the_sheet() {
+        let _one = one_device_test_at_a_time();
+        pictures::drop_all();
+        let spec = OutputSpec::new(1920, 1080, 1);
+        let mut gpu = checked_gpu(AdapterKind::Hardware);
+        let mut text = TextSystem::new();
+        let first = menu(&mut text, spec, 1, false);
+        let second = menu(&mut text, spec, 2, false);
+        let third = menu(&mut text, spec, 3, false);
+        let mut r = UiRenderer::new(&mut gpu, spec, UiParams::default(), OutputMode::SdrUnorm).unwrap();
+        r.upload_atlas(&mut gpu, text.atlas()).unwrap();
+        // Photos put and dropped before a frame cost nothing.
+        r.upload_pictures(&mut gpu).unwrap();
+        assert!(r.sheet.is_none() && !r.pictures_behind());
+        r.prepare_target(&mut gpu, OffscreenFormat::Srgb8.rtv()).unwrap();
+        let mut target = Offscreen::new(&gpu, spec.width, spec.height, OffscreenFormat::Srgb8).unwrap();
+        target.set_backdrop(&mut gpu, &scene(spec.width, spec.height), 0).unwrap();
+        let before = shown(&mut gpu, &mut r, &target, &first);
+        assert_eq!(before, shown(&mut gpu, &mut r, &target, &second));
+        assert!(pictures::put(PHOTO, &photo(landscape)));
+        r.upload_pictures(&mut gpu).unwrap();
+        assert!(r.sheet.is_some());
+        assert_eq!(before, shown(&mut gpu, &mut r, &target, &third));
+        assert_no_debug_error(&gpu);
+    }
+
+    #[test]
+    fn a_photo_upload_never_waits_and_keeps_its_staging_until_the_queue_drains() {
+        let _one = one_device_test_at_a_time();
+        pictures::drop_all();
+        let (engine, mut gpu) = shared_engine();
+        let spec = OutputSpec::new(1280, 720, 1);
+        let mut r = UiRenderer::new(&mut gpu, spec, UiParams::default(), OutputMode::SdrUnorm).unwrap();
+        assert!(pictures::put(PHOTO, &photo(landscape)));
+        r.upload_pictures(&mut gpu).unwrap();
+        let sheet = r.sheet.clone().unwrap();
+        gpu.idle().unwrap();
+        let live = refs(&sheet);
+        let stall = Stall::new(&engine);
+        gpu.set_wait_budget(STALL_BUDGET);
+        assert!(pictures::put(PHOTO + 1, &photo(|_, _| [1, 2, 3])));
+        assert!(r.pictures_behind());
+        r.upload_pictures(&mut gpu).unwrap();
+        assert!(!r.pictures_behind());
+        assert_eq!((gpu.retired(), refs(&sheet)), (1, live + 1));
+        drop(r);
+        gpu.reclaim();
+        assert_eq!(gpu.retired(), 1);
+        stall.clear();
+        gpu.set_wait_budget(WAIT_BUDGET);
+        gpu.idle().unwrap();
+        assert_eq!((gpu.retired(), refs(&sheet)), (0, live - 1));
+        let mut back = vec![0u8; (pictures::SHEET * pictures::SHEET * 4) as usize];
+        read_texture(&mut gpu, &sheet, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &mut back).unwrap();
+        let at = |x: usize, y: usize| {
+            let i = (y * pictures::SHEET as usize + x) * 4;
+            [back[i], back[i + 1], back[i + 2]]
+        };
+        let cells = pictures::changed_since(pictures::NOTHING, |_, changed| {
+            changed.iter().map(|c| c.origin.map(|v| v as usize)).collect::<Vec<_>>()
+        });
+        assert_eq!(cells.len(), 2);
+        for (x, y) in [(0, 0), (319, 0), (0, 199), (319, 199), (123, 45)] {
+            let shown = cells.iter().map(|c| at(c[0] + x, c[1] + y)).collect::<Vec<_>>();
+            assert_eq!(shown, [landscape(x, y), [1, 2, 3]]);
+        }
+        let filled = back.chunks_exact(4).filter(|p| p[..3] != [0; 3]).count();
+        assert_eq!(filled, 2 * pictures::BYTES / 4);
+    }
+
+    /// A whole screen of glass with a hole over a detailed picture.
+    fn holed(spec: OutputSpec, text: &mut TextSystem, hole: Rect) -> FramePacket {
+        let mut packet = FramePacket::with_capacity();
+        packet.reset(spec, 1);
+        let mut p = Painter::new(&mut packet, text);
+        p.begin_slot(SLOT_MIDDLE);
+        let tint = Rgba::hex(0x10141C).with_alpha(120);
+        p.glass_around(Rect::new(0.0, 0.0, 1920.0, 1080.0), tint, 0.4, hole, 90.0, 0.8);
+        assert_eq!(p.error(), None);
+        packet.finish();
+        packet
+    }
+
+    fn detailed(w: u32, h: u32) -> Image {
+        let mut img = scene(w, h);
+        for (i, px) in img.rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let i = i as u32;
+            if (i % w / 9 + i / w / 6).is_multiple_of(2) {
+                *px = [px[2], 250 - px[0] / 2, px[1], 255];
+            }
+        }
+        img
+    }
+
+    #[test]
+    fn glass_around_a_hole_looks_the_same_as_on_the_cpu() {
+        let _one = one_device_test_at_a_time();
+        let hole = Rect::new(650.0, 250.0, 620.0, 460.0);
+        for kind in [AdapterKind::Warp, AdapterKind::Hardware] {
+            let mut gpu = checked_gpu(kind);
+            for (format, mode, (w, h)) in [
+                (OffscreenFormat::Srgb8, OutputMode::SdrUnorm, (1920, 1080)),
+                (OffscreenFormat::Fp16 { scale: 1.0 }, OutputMode::LinearSdr, (1280, 720)),
+            ] {
+                let spec = OutputSpec::new(w, h, 1);
+                let bg = detailed(w, h);
+                let mut text = TextSystem::new();
+                let packet = holed(spec, &mut text, hole);
+                let mut r = UiRenderer::new(&mut gpu, spec, UiParams::default(), mode).unwrap();
+                r.upload_atlas(&mut gpu, text.atlas()).unwrap();
+                r.prepare_target(&mut gpu, format.rtv()).unwrap();
+                let mut target = Offscreen::new(&gpu, w, h, format).unwrap();
+                target.set_backdrop(&mut gpu, &bg, 0).unwrap();
+                let got = shown(&mut gpu, &mut r, &target, &packet);
+                let want = render(&packet, &bg, text.atlas().pixels(), ATLAS_SIZE, UiParams::default());
+                let report = parity(&got, &want);
+                eprintln!("{} {mode:?} {report:?}", gpu.adapter);
+                assert!(report.pass && report.max_diff <= 4, "{mode:?} {report:?}");
+                assert_eq!(changed_in_hole(&got, &bg, hole), 0, "{mode:?}");
+                assert_ne!(got.rgba[..4], bg.rgba[..4]);
+            }
+            assert_no_debug_error(&gpu);
+        }
+    }
+
+    fn changed_in_hole(got: &Image, bg: &Image, hole: Rect) -> usize {
+        let s = got.width as f32 / 1920.0;
+        let (cx, cy) = ((hole.x + hole.w * 0.5) * s, (hole.y + hole.h * 0.5) * s);
+        let inside = |i: usize| {
+            let (x, y) = (i % got.width as usize, i / got.width as usize);
+            let nx = (x as f32 + 0.5 - cx) / (hole.w * 0.5 * s);
+            let ny = (y as f32 + 0.5 - cy) / (hole.h * 0.5 * s);
+            nx * nx + ny * ny < 0.99
+        };
+        let pixels = got.rgba.as_chunks::<4>().0.iter().zip(bg.rgba.as_chunks::<4>().0);
+        pixels.enumerate().filter(|(i, (a, b))| inside(*i) && a != b).count()
+    }
+
+    #[test]
+    fn the_hole_stays_clear_on_ten_bit_outputs_and_the_tint_is_there_without_the_blur() {
+        let _one = one_device_test_at_a_time();
+        let hole = Rect::new(650.0, 250.0, 620.0, 460.0);
+        let spec = OutputSpec::new(1920, 1080, 1);
+        let bg = detailed(1920, 1080);
+        let mut gpu = checked_gpu(AdapterKind::Hardware);
+        let mut text = TextSystem::new();
+        let packet = holed(spec, &mut text, hole);
+        for mode in [OutputMode::SdrUnorm, OutputMode::Pq { paper_white_nits: 203.0 }] {
+            let mut r = UiRenderer::new(&mut gpu, spec, UiParams::default(), mode).unwrap();
+            r.upload_atlas(&mut gpu, text.atlas()).unwrap();
+            r.prepare_target(&mut gpu, TEN_BIT).unwrap();
+            let mut target = Offscreen::new(&gpu, 1920, 1080, OffscreenFormat::Rgb10).unwrap();
+            target.set_backdrop(&mut gpu, &bg, 0).unwrap();
+            let got = shown(&mut gpu, &mut r, &target, &packet);
+            assert_eq!(changed_in_hole(&got, &bg, hole), 0, "{mode:?}");
+            let words = target.read_rgb10(&mut gpu, REST).unwrap();
+            let i = 900 * 1920 + 200;
+            let behind: [f32; 3] = std::array::from_fn(|c| {
+                ((u32::from(bg.rgba[i * 4 + c]) * 1023 + 127) / 255) as f32 / 1023.0
+            });
+            let tint = larp_ui::shade::premultiplied_linear([16.0 / 255.0, 20.0 / 255.0, 28.0 / 255.0, 120.0 / 255.0]);
+            let over = [tint[0], tint[1], tint[2], 1.0 - 0.8 * (1.0 - tint[3])];
+            let want = larp_ui::resolve::resolve_pixel(mode, over, behind).map(|v| (v * 1023.0).round() as i32);
+            let pixel = [0, 10, 20].map(|s| (words[i] >> s & 1023) as i32);
+            assert!(pixel.iter().zip(want).all(|(a, b)| (a - b).abs() <= 1), "{mode:?} {pixel:?} {want:?}");
+        }
+        assert_no_debug_error(&gpu);
     }
 
     #[test]

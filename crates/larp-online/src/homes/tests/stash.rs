@@ -108,7 +108,7 @@ fn the_screen_shows_both_sides_and_follows_what_changes() {
     r.answer(&get, &page(vec![(KIT, 5), (9, 1)], vec![], true));
     assert_eq!(desk().mode(), Mode::Stash);
     let next = r.call(talk::STASH);
-    assert_eq!(serde_json::from_str::<StashGet>(&next.body).unwrap(), StashGet { item: 9, weapon: 0 });
+    assert_eq!(serde_json::from_str::<StashGet>(&next.body).unwrap(), StashGet { item: 9, ..StashGet::START });
     r.told();
     r.answer(&next, &page(vec![], vec![(3, PISTOL, Some(12)), (4, PISTOL, Some(12)), (6, PISTOL, None)], false));
     r.frames(2);
@@ -175,4 +175,57 @@ fn an_exchange_goes_once_and_a_no_brings_the_list_again() {
     let me = r.g.player.unwrap();
     r.h.go_out(&mut r.g, Some(me));
     assert_eq!(desk().mode(), Mode::None);
+}
+
+#[test]
+fn a_storage_in_the_world_opens_from_its_circle_for_those_it_is_of() {
+    let mut r = Run::new(false);
+    let me = r.g.player.unwrap();
+    let at = |r: &mut Run, x: f32| {
+        r.g.coords.insert(me, [x, 5.0, 10.0]);
+        r.now += LOOK_EVERY_MS;
+        r.frames(2);
+    };
+    let building = |owner: Owner, mine: bool| {
+        let site = talk::Site {
+            chests: vec![[30.0, 5.0, 9.0]],
+            flats: vec![talk::Flat { n: 2, chest: Some([35.0, 5.0, 9.0]), ..Default::default() }],
+            ..Default::default()
+        };
+        Home { site: Some(site), flats: vec![talk::Lot { n: 2, home: 9, who: None, mine }], ..home(owner) }
+    };
+    r.push(&Push::Homes(vec![building(Owner::Other, true)]));
+    at(&mut r, 30.0);
+    assert_eq!((offer(), r.h.marks[0], r.h.marks.len()), (None, ([35.0, 5.0, 9.0], RING_M), 2), "what everyone shares is not theirs");
+    at(&mut r, 35.5);
+    assert_eq!(offer().as_deref(), Some("Ouvrir le stockage"));
+    r.act();
+    let get = r.call(talk::STASH);
+    assert_eq!(serde_json::from_str::<StashGet>(&get.body).unwrap(), StashGet { home: Some(9), ..StashGet::START });
+    r.answer(&get, &StashPage { home: 9, ..page(vec![(KIT, 5)], vec![], true) });
+    assert_eq!(serde_json::from_str::<StashGet>(&r.call(talk::STASH).body).unwrap(), StashGet { item: KIT.into(), weapon: 0, home: Some(9) });
+    assert_eq!(desk().mode(), Mode::Stash);
+    assert_eq!(offer(), None);
+    let told = r.told();
+    assert!(told.contains("Loft · Appart 2"), "{told}");
+    // What someone else takes is followed there too.
+    r.push(&Push::Stash { home: 9, now: StashNow { items: vec![(KIT, 1)], ..StashNow::default() } });
+    r.frames(20);
+    assert_eq!(seen(&r.told()).1, 1);
+    r.page(0, FromPage::Close {});
+    r.push(&Push::Homes(vec![building(Owner::Me, false)]));
+    at(&mut r, 35.0);
+    assert_eq!(offer(), None);
+    at(&mut r, 30.0);
+    assert_eq!(offer().as_deref(), Some("Ouvrir le stockage"));
+}
+
+#[test]
+fn one_opens_the_storage_of_a_flat_they_have_or_give_and_sees_it_on_the_map() {
+    let flat = |key: bool, owner: Owner| Home { of: 3, key, ..home(owner) };
+    for (who, may) in [(flat(true, Owner::Friend), true), (flat(false, Owner::Friend), true), (flat(false, Owner::Other), false)] {
+        let mut r = inside(who);
+        walk(&mut r, 3.0);
+        assert_eq!(offer().is_some(), may);
+    }
 }

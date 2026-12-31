@@ -30,6 +30,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use larp_bench::load::{LoadGate, Reading, Verdict};
+use larp_bench::route::{LOAD_BACK_S, LOAD_OUT_S, Load};
 use larp_gpu::qa_remote;
 
 use crate::spawn_spot::{Native, PLAYER_PED_ID, call_native, float_bits, from_vector, vector_cells};
@@ -468,7 +470,7 @@ enum OwnerChange {
 fn owner_change_action(phase: &Phase, restarts: u32) -> OwnerChange {
     match phase {
         Phase::WaitWorld { .. } | Phase::Done => OwnerChange::Keep,
-        Phase::Settle { .. } => OwnerChange::RecreateCamera,
+        Phase::Settle { .. } | Phase::Load { .. } => OwnerChange::RecreateCamera,
         Phase::Fly { .. } if restarts < MAX_ZONE_RESTARTS => OwnerChange::RestartZone,
         Phase::Fly { .. } => OwnerChange::FailRoute,
     }
@@ -578,6 +580,82 @@ impl StreamSettle {
     }
 }
 
+/// Seconds the loading screen is up before the camera jumps to the zone behind it: the
+/// overlay takes a few frames to show it, and the jump must not be seen.
+const LOAD_COVER_SEC: f32 = 0.35;
+
+/// Where the camera is in a zone's load.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LoadStage {
+    /// The screen goes up; the camera stays where it was. Seconds left.
+    Cover(f32),
+    /// At the zone's start, until the script camera shows.
+    Take,
+    /// Over the whole path, quickly, so that all of it is asked for. Seconds done.
+    Out(f32),
+    /// Back to the start, not in one jump: that would load like a jump. Seconds done.
+    Back(f32),
+    /// At the start, until the world is calm.
+    Calm,
+}
+
+impl LoadStage {
+    /// Where on the zone's path (0..1) the camera stands, `None` while it has not moved there.
+    fn along(self) -> Option<f32> {
+        match self {
+            LoadStage::Cover(_) => None,
+            LoadStage::Take | LoadStage::Calm => Some(0.0),
+            LoadStage::Out(t) => Some((t / LOAD_OUT_S).clamp(0.0, 1.0)),
+            LoadStage::Back(t) => Some(1.0 - (t / LOAD_BACK_S).clamp(0.0, 1.0)),
+        }
+    }
+
+    /// The stage after `dt` seconds more, `taken` once the script camera shows.
+    fn after(self, dt: f32, taken: bool) -> LoadStage {
+        match self {
+            LoadStage::Cover(left) if left > dt => LoadStage::Cover(left - dt),
+            LoadStage::Cover(_) => LoadStage::Take,
+            LoadStage::Take if taken => LoadStage::Out(0.0),
+            LoadStage::Take => LoadStage::Take,
+            LoadStage::Out(t) if t < LOAD_OUT_S => LoadStage::Out(t + dt),
+            LoadStage::Out(_) => LoadStage::Back(0.0),
+            LoadStage::Back(t) if t < LOAD_BACK_S => LoadStage::Back(t + dt),
+            LoadStage::Back(_) | LoadStage::Calm => LoadStage::Calm,
+        }
+    }
+}
+
+/// A zone's load, behind the loading screen (routes with a `load` line).
+struct Loading {
+    stage: LoadStage,
+    gate: LoadGate,
+    untaken_since: Option<Instant>,
+    /// What the bar shows: it never goes back.
+    shown: f32,
+}
+
+impl Loading {
+    fn new(load: Load) -> Self {
+        Self {
+            stage: LoadStage::Cover(LOAD_COVER_SEC),
+            gate: LoadGate::new(load.calm, load.max),
+            untaken_since: None,
+            shown: 0.0,
+        }
+    }
+
+    /// The bar: the camera's way over the path is most of it, the calm the rest.
+    fn show(&mut self) {
+        let part = match self.stage {
+            LoadStage::Cover(_) | LoadStage::Take => 0.0,
+            LoadStage::Out(t) => 0.55 * (t / LOAD_OUT_S).min(1.0),
+            LoadStage::Back(t) => 0.55 + 0.2 * (t / LOAD_BACK_S).min(1.0),
+            LoadStage::Calm => 0.75 + 0.25 * self.gate.calm_part(),
+        };
+        self.shown = self.shown.max(part);
+    }
+}
+
 enum Phase {
     WaitWorld {
         shown_since: Option<Instant>,
@@ -592,6 +670,10 @@ enum Phase {
         settle_sec: f32,
         stream: StreamSettle,
     },
+    /// Behind the loading screen; `State::loading` has the rest.
+    Load {
+        zone: usize,
+    },
     Fly {
         zone: usize,
         started: Instant,
@@ -603,6 +685,7 @@ enum Phase {
 struct State {
     route: Route,
     phase: Phase,
+    loading: Option<Loading>,
     cam: u64,
     ped: [u64; 2],
     last_tick: Instant,
@@ -726,6 +809,7 @@ impl State {
                 shown_since: None,
                 shown_frames: 0,
             },
+            loading: None,
             cam: 0,
             ped: [0, 0],
             last_tick: now,
@@ -958,6 +1042,7 @@ fn publish_progress(s: &State) {
         Phase::Settle { zone, settled_sec, settle_sec, .. } => {
             (FlightPhase::Settling, zone, settled_sec - settle_sec - s.route.lead, true)
         }
+        Phase::Load { zone } => (FlightPhase::Loading, zone, -s.route.lead, false),
         Phase::Fly { zone, .. } => (FlightPhase::Flying, zone, s.fly_t - s.route.lead, !s.measured),
         Phase::Done => (FlightPhase::Done, p.zone, p.seconds_in, false),
     };
@@ -970,6 +1055,7 @@ fn publish_progress(s: &State) {
     }
     p.seconds_in = seconds_in;
     p.settling = settling;
+    p.load = s.loading.as_ref().map_or(0.0, |l| l.shown);
     p.pos = s.at;
     p.missed = s.zone_missed;
 }
@@ -1479,7 +1565,34 @@ unsafe fn verify_orientation(
     }
 }
 
+/// Goes to a zone: behind the loading screen where the route has one, else straight to its settle.
 unsafe fn enter_zone(base: usize, s: &mut State, zone: usize, now: Instant) {
+    if let Some(load) = s.route.load {
+        s.loading = Some(Loading::new(load));
+        s.phase = Phase::Load { zone };
+        qa_remote::set_route_state(qa_remote::ROUTE_SETTLE, zone as u32, 1000, 0);
+        return;
+    }
+    if !unsafe { place_zone(base, s, zone) } {
+        return;
+    }
+    let settle_sec = s.route.zones[zone].settle.unwrap_or(s.route.settle);
+    qa_remote::set_route_state(qa_remote::ROUTE_SETTLE, zone as u32, 1000, 0);
+    eprintln!("bench_route: zone {} settles for {settle_sec:.1}s", zone + 1);
+    s.phase = Phase::Settle {
+        zone,
+        started: now,
+        settle_frames: 0,
+        settled_sec: 0.0,
+        untaken_since: Some(now),
+        settle_sec,
+        stream: StreamSettle::default(),
+    };
+}
+
+/// Puts the camera at a zone's start and sets its hour and weather. False when the flight
+/// ended there (no camera).
+unsafe fn place_zone(base: usize, s: &mut State, zone: usize) -> bool {
     let first = s.route.zones[zone].points[0];
     let p0 = [first[1], first[2], first[3]];
     let pitch0 = first[4];
@@ -1489,7 +1602,7 @@ unsafe fn enter_zone(base: usize, s: &mut State, zone: usize, now: Instant) {
         && let Err(reason) = unsafe { create_camera(base, s, p0, pitch0, yaw0) }
     {
         unsafe { mark_error_with_cleanup(base, s, reason) };
-        return;
+        return false;
     }
 
     s.clock_done = 0;
@@ -1513,24 +1626,94 @@ unsafe fn enter_zone(base: usize, s: &mut State, zone: usize, now: Instant) {
         let _ = place_camera(base, s, p0, pitch0, yaw0, 0.0);
     }
 
-    let settle_sec = s.route.zones[zone].settle.unwrap_or(s.route.settle);
-    qa_remote::set_route_state(qa_remote::ROUTE_SETTLE, zone as u32, 1000, 0);
     let diag = unsafe { probe_camera(base, s, p0, query_rendered_cam_coord(base)) };
+    eprintln!("bench_route: zone {} '{}' placed: {}", zone + 1, s.route.zones[zone].name, diag.line());
+    true
+}
+
+/// Whether the ground is there where a zone starts. The rest of its path is asked for too, but
+/// not waited for: the title need not keep ground that is 300 m from the camera.
+unsafe fn ground_ready(base: usize, points: &[[f32; 6]]) -> bool {
+    let at = |p: &[f32; 6]| vector_cells([p[1], p[2], p[3]]);
+    for p in [&points[points.len() - 1], &points[points.len() / 2], &points[0]] {
+        let _ = unsafe { call_native(base, REQUEST_COLLISION, &at(p)) };
+    }
+    unsafe { call_native(base, COLLISION_READY, &at(&points[0])) }.is_none_or(|r| r[0] & 0xFF != 0)
+}
+
+/// One script tick behind the loading screen.
+unsafe fn load_tick(base: usize, s: &mut State, zone: usize, now: Instant, real_dt: f32) {
+    let Some(mut l) = s.loading.take() else {
+        // Nothing left to wait for: never stuck behind the screen.
+        begin_flight(s, zone, now);
+        return;
+    };
+    let dt = unpaused(0.0, real_dt);
+    if matches!(l.stage, LoadStage::Cover(_)) {
+        l.stage = l.stage.after(dt, false);
+        if l.stage == LoadStage::Take {
+            if !unsafe { place_zone(base, s, zone) } {
+                return;
+            }
+            l.untaken_since = Some(now);
+        }
+        s.loading = Some(l);
+        return;
+    }
+    let t = l.stage.along().unwrap_or(0.0) * s.route.zones[zone].seconds;
+    let (pos, pitch, yaw) = sample_path(&s.route.zones[zone].points, t);
+    let velocity = unsafe { place_camera(base, s, pos, pitch, yaw, real_dt) };
+    let rendered = unsafe { query_rendered_cam_coord(base) };
+    rendered_camera_telemetry(rendered, 0.0, s.route.fov);
+    let taken = unsafe { watch_takeover(base, s, now, pos, [pitch, yaw], velocity, rendered) };
+    if matches!(s.phase, Phase::Done) {
+        return;
+    }
+    unsafe { verify_orientation(base, s, zone, t, now, [pitch, yaw]) };
+    if matches!(s.phase, Phase::Done) {
+        return;
+    }
+    l.untaken_since = still_untaken(l.untaken_since, taken, now);
+    let untaken_sec = l.untaken_since.map_or(0.0, |since| now.duration_since(since).as_secs_f32());
+    if s.settle_takeover_expired(untaken_sec, LOAD_OUT_S) {
+        let diag = unsafe { probe_camera(base, s, pos, rendered) };
+        unsafe { mark_error_with_cleanup(base, s, &takeover_failure_reason(&diag)) };
+        return;
+    }
+    l.gate.read(Reading {
+        dt,
+        frame_ms: real_dt * 1000.0 / s.frame_gap.max(1) as f32,
+        textures_made: larp_gpu::texevents::made_count(),
+        pipelines: larp_gpu::bench::pipelines_in_the_making(),
+        ground: unsafe { ground_ready(base, &s.route.zones[zone].points) },
+    });
+    let stage = l.stage.after(dt, taken);
+    if stage == LoadStage::Calm && l.stage != LoadStage::Calm {
+        l.gate.restart_calm();
+    }
+    l.stage = stage;
+    let verdict = if stage == LoadStage::Calm && taken { l.gate.verdict() } else { Verdict::Wait };
+    l.show();
+    if verdict == Verdict::Wait {
+        s.loading = Some(l);
+        return;
+    }
+    let report = l.gate.report();
     eprintln!(
-        "bench_route: zone {} '{}' settle ({settle_sec:.1}s): {}",
+        "bench_route: zone {} '{}' loaded in {:.1}s ({}): {:.0} new textures/s (at most {:.0}, calm under {:.0}), {} pipelines in the making, ground={}",
         zone + 1,
         s.route.zones[zone].name,
-        diag.line(),
+        report.seconds,
+        if verdict == Verdict::Calm { "calm" } else { "the longest wait is over" },
+        report.textures_per_s,
+        report.textures_most,
+        l.gate.calm_rate(),
+        report.pipelines,
+        report.ground,
     );
-    s.phase = Phase::Settle {
-        zone,
-        started: now,
-        settle_frames: 0,
-        settled_sec: 0.0,
-        untaken_since: Some(now),
-        settle_sec,
-        stream: StreamSettle::default(),
-    };
+    s.prev_target = Some(pos);
+    with_hooks(|h| (h.zone_loaded)(zone, report));
+    begin_flight(s, zone, now);
 }
 
 unsafe fn finish_route(base: usize, s: &mut State, last_zone: u32, adherence: u32, frames: u32) {
@@ -1622,7 +1805,7 @@ unsafe fn elect_owner(base: usize, s: &mut State, now: Instant) -> Option<Tick> 
             match if kept { OwnerChange::Keep } else { owner_change_action(&s.phase, s.zone_restarts) } {
                 OwnerChange::Keep => {}
                 change @ (OwnerChange::RecreateCamera | OwnerChange::RestartZone) => {
-                    let (Phase::Settle { zone, .. } | Phase::Fly { zone, .. }) = s.phase else { return None };
+                    let (Phase::Settle { zone, .. } | Phase::Load { zone } | Phase::Fly { zone, .. }) = s.phase else { return None };
                     if change == OwnerChange::RestartZone {
                         s.zone_restarts += 1;
                         eprintln!("bench_route: zone {} starts over ({}/{MAX_ZONE_RESTARTS})", zone + 1, s.zone_restarts);
@@ -1781,6 +1964,7 @@ unsafe fn step_phase(base: usize, s: &mut State, now: Instant, tick: Tick) {
                 };
             }
         }
+        Phase::Load { zone } => unsafe { load_tick(base, s, zone, now, real_dt) },
         Phase::Fly {
             zone,
             started,
@@ -2374,6 +2558,7 @@ mod tests {
     }
 
     const TEST_HOOKS: Hooks = Hooks {
+        zone_loaded: |i, r| note(format!("loaded {i} calm={}", r.calm)),
         zone_begins: |i, name| note(format!("begins {i} {name}")),
         zone_ends: |i| note(format!("ends {i}")),
         done: || note(String::from("done")),
@@ -2456,6 +2641,90 @@ mod tests {
         }
         assert_eq!(fired(), ["begins 0 z0", "failed camera failed to take over: test"]);
         assert!(!active());
+        unbind_title();
+    }
+
+    /// The camera's way through a load at `fps`, the script camera showing after `take` s:
+    /// `(seconds, stage, where on the path)` of each tick until the calm begins.
+    fn load_way(fps: f32, take: f32) -> Vec<(f32, LoadStage, f32)> {
+        let (dt, mut at, mut stage, mut way) = (1.0 / fps, 0.0, LoadStage::Cover(LOAD_COVER_SEC), Vec::new());
+        while stage != LoadStage::Calm {
+            at += dt;
+            stage = stage.after(dt, at >= take);
+            if let Some(along) = stage.along() {
+                way.push((at, stage, along));
+            }
+            assert!(at < 60.0, "never ends");
+        }
+        way
+    }
+
+    #[test]
+    fn a_load_goes_over_the_whole_path_and_back_without_a_jump_once_the_screen_is_up() {
+        for fps in [20.0, 45.0, 144.0] {
+            let way = load_way(fps, 1.0);
+            assert!(way[0].0 >= LOAD_COVER_SEC - 1e-3, "the camera moves behind the screen only");
+            assert_eq!(way[0].2, 0.0);
+            assert!(way.iter().any(|w| w.2 >= 1.0), "{fps} fps: the end of the path is seen");
+            assert_eq!(way.last().unwrap().2, 0.0, "back at the start");
+            let step = way.windows(2).map(|w| (w[1].2 - w[0].2).abs()).fold(0.0, f32::max);
+            assert!(step <= 1.0 / (LOAD_BACK_S * fps) + 1e-3, "{fps} fps: a jump of {step}");
+            // The longest path of the route: never as far in a frame as a lost camera is.
+            assert!(step * 308.0 < TAKEOVER_OK_M, "{fps} fps: {} m", step * 308.0);
+        }
+        // No camera, no way: the load waits for it.
+        assert_eq!(LoadStage::Take.after(1.0, false), LoadStage::Take);
+    }
+
+    #[test]
+    fn the_bar_of_a_load_never_goes_back() {
+        let mut l = Loading::new(Load { calm: 1.0, max: 25.0 });
+        let (dt, mut made, mut last) = (0.02, 0, 0.0);
+        for i in 0..600 {
+            l.stage = l.stage.after(dt, true);
+            // Textures come in bursts, which empties the calm again and again.
+            made += if i % 90 < 30 { 20 } else { 0 };
+            l.gate.read(Reading { dt, frame_ms: 20.0, textures_made: made, pipelines: 0, ground: true });
+            if i % 90 == 0 {
+                l.gate.restart_calm();
+            }
+            l.show();
+            assert!(l.shown >= last && l.shown <= 1.0, "{} after {last}", l.shown);
+            last = l.shown;
+        }
+        assert!(last > 0.75, "{last}");
+    }
+
+    #[test]
+    fn a_route_with_a_load_line_puts_the_screen_up_before_every_zone_and_never_settles() {
+        let _globals = ROUTE_GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+        unbind_title();
+        let _ = fired();
+        bound_title();
+        let route = Route { load: Some(Load { calm: 1.0, max: 25.0 }), ..two_zone_route() };
+        start_runtime(route, TEST_HOOKS).expect("run starts");
+        {
+            let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+            let s = guard.as_mut().unwrap();
+            for zone in 0..2 {
+                unsafe { enter_zone(0, s, zone, Instant::now()) };
+                assert!(matches!(s.phase, Phase::Load { zone: z } if z == zone));
+                assert_eq!(s.loading.as_ref().unwrap().stage, LoadStage::Cover(LOAD_COVER_SEC));
+                publish_progress(s);
+                let p = progress().unwrap();
+                assert_eq!((p.phase, p.zone, p.load, p.measuring()), (FlightPhase::Loading, zone, 0.0, false));
+                assert_eq!(owner_change_action(&s.phase, 0), OwnerChange::RecreateCamera);
+            }
+            // The world is loaded: the camera leaves in that very tick, nothing of the load is kept.
+            s.loading = None;
+            s.zone_missed = 9;
+            s.frames.push(500.0);
+            unsafe { load_tick(0, s, 1, Instant::now(), 0.02) };
+            assert!(matches!(s.phase, Phase::Fly { zone: 1, .. }));
+            assert_eq!((s.zone_missed, s.frames.len()), (0, 0));
+            assert!(progress().unwrap().measuring());
+        }
+        assert_eq!(fired(), ["begins 1 z1"]);
         unbind_title();
     }
 

@@ -148,7 +148,15 @@ fn side(back: bool) -> f32 {
 
 /// The lamps, from the room's middle. `light`: a share of the usual.
 pub(super) fn lamps(back: bool, light: f32) -> Vec<Light> {
-    let from = side(back);
+    lamps_from(side(back), light)
+}
+
+/// For [`held_up`].
+pub(super) fn lamps_for_goods(light: f32) -> Vec<Light> {
+    lamps_from(180.0, light)
+}
+
+fn lamps_from(from: f32, light: f32) -> Vec<Light> {
     let one = |degrees: f32, far: f32, high: f32, power: f32| {
         let at = towards(degrees).map(|v| v * far);
         let power = (power / FULL * 100.0 * light).round().clamp(1.0, 100.0) as u8;
@@ -171,15 +179,20 @@ pub(super) fn frame(aspect: f32) -> Frame {
 pub(super) struct Sight {
     pub key: u64,
     eye: V,
-    /// The side the camera is on, in degrees.
+    /// The side the camera is on, and how far down it looks, in degrees.
     from: f32,
+    down: f32,
     bounds: Bounds,
+    /// What else is in the picture, for what is looked at on someone.
+    body: &'static [Bounds],
+    /// It stands on the floor of the room.
+    stands: bool,
 }
 
 impl Sight {
     /// The camera's right, ahead and up.
     fn axes(&self) -> [V; 3] {
-        let ((s, c), to) = (DOWN.to_radians().sin_cos(), towards(self.from));
+        let ((s, c), to) = (self.down.to_radians().sin_cos(), towards(self.from));
         let ahead = [-to[0] * c, -to[1] * c, -s];
         let right = unit(cross(ahead, [0.0, 0.0, 1.0]));
         [right, ahead, cross(right, ahead)]
@@ -194,8 +207,8 @@ impl Sight {
     }
 
     /// The left, right, lowest and highest of the vehicle in the picture.
-    fn edges(&self) -> [f32; 4] {
-        corners(&self.bounds).iter().map(|q| self.see(*q)).fold([f32::MAX, f32::MIN, f32::MAX, f32::MIN], |e, [x, y]| {
+    fn edges(&self, of: &Bounds) -> [f32; 4] {
+        corners(of).iter().map(|q| self.see(*q)).fold([f32::MAX, f32::MIN, f32::MAX, f32::MIN], |e, [x, y]| {
             [e[0].min(x), e[1].max(x), e[2].min(y), e[3].max(y)]
         })
     }
@@ -203,12 +216,15 @@ impl Sight {
     /// What the camera is held at.
     pub fn shot(&self, at: V) -> Shot {
         let yaw = (self.from + 360.0).rem_euclid(360.0) - 180.0;
-        Shot { pos: sum(at, 1.0, self.eye, 1.0, [0.0; 3], 0.0), pitch: -DOWN, yaw }
+        Shot { pos: sum(at, 1.0, self.eye, 1.0, [0.0; 3], 0.0), pitch: -self.down, yaw, fov: None }
     }
 
     /// How far from under the vehicle the floor seen there is, and whether it is on the camera's side
     /// of it, where nothing hides it; `None`: no floor is.
     fn under(&self, [x, y]: [f32; 2]) -> Option<(f32, bool)> {
+        if !self.stands {
+            return None;
+        }
         let [right, ahead, up] = self.axes();
         let way = sum(ahead, 1.0, right, x, up, y);
         let far = (way[2] < -1e-3).then(|| -self.eye[2] / way[2])?;
@@ -231,20 +247,30 @@ impl Sight {
 
 /// The camera for a vehicle that stands in the middle of the floor, its nose to the north.
 pub(super) fn sight(key: u64, bounds: &Bounds, back: bool, aspect: f32) -> Sight {
-    let f = frame(aspect);
-    let (half, mut bounds) = ([f.width, f.bottom - f.top].map(|v| v * half_view()), *bounds);
+    let mut bounds = *bounds;
     // Its lowest point is on the floor, whatever its springs do.
     bounds.0[2] = 0.0;
-    let mut s = Sight { key, eye: [0.0; 3], from: side(back), bounds };
+    seen(Sight { key, eye: [0.0; 3], from: side(back), down: DOWN, bounds, body: &[], stands: true }, aspect, 1.5)
+}
+
+/// The camera, to the south, for what is held up in the room, around the place it is shot from;
+/// `body`: what else is seen with it.
+pub(super) fn held_up(key: u64, bounds: &Bounds, body: &'static [Bounds], aspect: f32) -> Sight {
+    seen(Sight { key, eye: [0.0; 3], from: 180.0, down: 0.0, bounds: *bounds, body, stands: false }, aspect, 0.3)
+}
+
+fn seen(mut s: Sight, aspect: f32, nearest: f32) -> Sight {
+    let f = frame(aspect);
+    let (half, bounds) = ([f.width, f.bottom - f.top].map(|v| v * half_view()), s.bounds);
     let [right, ahead, up] = s.axes();
     let mut middle: V = std::array::from_fn(|k| (bounds.0[k] + bounds.1[k]) * 0.5);
     let mut far = 8.0;
     let room = RADIUS - WALL_M;
     for _ in 0..16 {
         s.eye = sum(middle, 1.0, ahead, -far, [0.0; 3], 0.0);
-        let [left, on, low, high] = s.edges();
+        let [left, on, low, high] = s.edges(&bounds);
         middle = sum(middle, 1.0, right, (left + on) * 0.5 * far, up, (low + high) * 0.5 * far);
-        far = (far * ((on - left) / half[0]).max((high - low) / half[1]) * 0.5 / FILLS).clamp(1.5, room);
+        far = (far * ((on - left) / half[0]).max((high - low) / half[1]) * 0.5 / FILLS).clamp(nearest, room);
     }
     s.eye = sum(middle, 1.0, ahead, -far, [0.0; 3], 0.0);
     let off = s.eye[0].hypot(s.eye[1]);
@@ -395,15 +421,19 @@ pub(super) fn cut(raw: &[u8], frame: Frame, s: &Sight, strict: bool) -> Result<D
     let all = shrunk(&bare, whole);
     // Where the vehicle is, in shares of the picture.
     let half = [frame.width, frame.bottom - frame.top].map(|v| v * half_view());
-    let e = s.edges();
-    let on = [0.5 + e[0] / half[0] * 0.5, 0.5 - e[3] / half[1] * 0.5, 0.5 + e[1] / half[0] * 0.5, 0.5 - e[2] / half[1] * 0.5];
-    let is_on = |i: usize, more: f32| {
+    let in_picture = |of: &Bounds| {
+        let e = s.edges(of);
+        [0.5 + e[0] / half[0] * 0.5, 0.5 - e[3] / half[1] * 0.5, 0.5 + e[1] / half[0] * 0.5, 0.5 - e[2] / half[1] * 0.5]
+    };
+    let on = in_picture(&s.bounds);
+    let body: Vec<[f32; 4]> = s.body.iter().map(in_picture).collect();
+    let is_in = |on: [f32; 4], i: usize, more: f32| {
         let [x, y] = place(i, whole);
         x > on[0] - more && x < on[2] + more && y > on[1] - more && y < on[3] + more
     };
     // The room is known around it first, then up to its very edges.
     let not_shown = "le véhicule ne se voit pas sur l'image du jeu";
-    let Some(mut room) = Room::of(&all, |i| !is_on(i, 0.02)) else { return blank(not_shown, "no backdrop around it") };
+    let Some(mut room) = Room::of(&all, |i| !is_in(on, i, 0.02) && !body.iter().any(|b| is_in(*b, i, 0.02))) else { return blank(not_shown, "no backdrop around it") };
     let beside = |room: &Room, all: &[Rgb], piece: [f32; 4]| -> Vec<Rgb> {
         let one = |(i, p): (usize, &Rgb)| {
             let [x, y] = place(i, piece);
@@ -425,7 +455,7 @@ pub(super) fn cut(raw: &[u8], frame: Frame, s: &Sight, strict: bool) -> Result<D
         room = better;
         mask = backdrop(&beside(&room, &all, whole));
     }
-    let car: Vec<usize> = (0..all.len()).filter(|i| !mask[*i] && is_on(*i, 0.0)).collect();
+    let car: Vec<usize> = (0..all.len()).filter(|i| !mask[*i] && is_in(on, *i, 0.0)).collect();
     if (car.len() as f32) < EMPTY * all.len() as f32 {
         return blank(not_shown, "nothing but the backdrop");
     }

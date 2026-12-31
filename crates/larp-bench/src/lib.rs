@@ -6,6 +6,7 @@
 
 pub mod diagnosis;
 pub mod flight;
+pub mod load;
 pub mod message;
 pub mod real;
 pub mod route;

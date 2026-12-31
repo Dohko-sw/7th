@@ -8,6 +8,10 @@
 //!   way. The bar it had is told not to show ([`hides_bar`]);
 //! - **the choice of a protagonist**: the commands that start a switch are refused ([`refuses`], from
 //!   the engine's detours), its buttons are kept from the game, a switch seen all the same is stopped;
+//! - **who the player is**: the game knows its own two people by a name on their bodies, which the
+//!   character's has not, and its shops' scripts (among a hundred others) do nothing for a player
+//!   without one. Asked for it, the game now says the man or the woman of its own two
+//!   ([`taken_for`]); the choice between them stays refused;
 //! - **the criminal profile** ("temperament" in the game's files) and the couple's relationship: the
 //!   commands that feed them are refused, their notices are off, and the map's page about the two
 //!   characters is not shown ([`hides_tab`]).
@@ -236,6 +240,33 @@ pub fn refuses(what: Story) -> bool {
         tracing::info!("online: {} refused", WHAT[what as usize]);
     }
     true
+}
+
+/// Whom the game's scripts take the player for while the character's body has no name of its own;
+/// 0: nobody, as the game says.
+static TAKEN_FOR: AtomicU32 = AtomicU32::new(0);
+static NAMED: AtomicU32 = AtomicU32::new(0);
+/// `LARP_ONLINE_PERSON=0`: the game's answer stays.
+static AS_THE_GAME_SAYS: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn person_off(off: bool) {
+    AS_THE_GAME_SAYS.store(off, Ordering::Relaxed);
+}
+
+pub(crate) fn take_for(who: u32) {
+    TAKEN_FOR.store(who, Ordering::Relaxed);
+}
+
+/// What the game's scripts get when they ask who the player is and the game says `is`.
+pub fn taken_for(is: u32) -> u32 {
+    if is != 0 || !crate::gate::is_closed() || AS_THE_GAME_SAYS.load(Ordering::Relaxed) {
+        return is;
+    }
+    let who = TAKEN_FOR.load(Ordering::Relaxed);
+    if who != 0 && NAMED.swap(who, Ordering::Relaxed) != who {
+        tracing::info!("online: the game's scripts take the player for {who:08x}");
+    }
+    who
 }
 
 /// The player's settings: whose they are, and how to know they are where build 1.0.2.1 has them.

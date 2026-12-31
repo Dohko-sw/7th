@@ -112,7 +112,7 @@ pub(super) fn corners((low, high): &Bounds) -> [V; 8] {
 
 /// What the camera is held at, from the set's own place.
 pub(super) fn shot(at: V) -> crate::natives::Shot {
-    crate::natives::Shot { pos: at, pitch: -TILT, yaw: 0.0 }
+    crate::natives::Shot { pos: at, pitch: -TILT, yaw: 0.0, fov: None }
 }
 
 /// The catalogue's size of an object, until the game says its own.

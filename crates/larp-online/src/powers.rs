@@ -271,6 +271,10 @@ fn towards(at: [f32; 3], rot: [f32; 3], go: [f32; 3], v: f32) -> [f32; 3] {
 }
 
 impl Powers {
+    pub fn flies(&self) -> bool {
+        matches!(self.how, How::Fly { .. })
+    }
+
     /// Whether nothing hurts the player: another player's hits do not either.
     pub fn spares(&self) -> bool {
         self.god || self.how != How::Free
@@ -288,7 +292,7 @@ impl Powers {
     /// For the panel, after a step.
     pub fn show(&mut self) {
         let shown = Shown {
-            flying: matches!(self.how, How::Fly { .. }),
+            flying: self.flies(),
             god: self.god,
             ghost: self.ghost,
             going: matches!(self.how, How::Seek { .. }),

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { CalendarClock, KeyRound } from 'lucide-vue-next'
-import { dollars } from '../../format'
+import { CalendarClock, ChevronRight, DoorOpen, KeyRound } from 'lucide-vue-next'
+import { dollars, flatHas } from '../../format'
 import Face from '../bank/Face.vue'
 import Way from '../cars/Way.vue'
 import Photo from '../group/Photo.vue'
@@ -14,6 +14,7 @@ const it = computed(() => mine(props.id))
 const how = computed(() => {
   const m = it.value
   if (!m) return null
+  if (m.flat) return { icon: KeyRound, name: 'Ton appart', under: `Donné par ${m.of}` }
   if (m.of) return { icon: KeyRound, name: 'Tu as un double des clés', under: `Il est à ${m.of}` }
   if (m.left !== null) return { icon: CalendarClock, name: `Encore ${lasts(m.left)}`, under: `${dollars(m.rent)} par jour` }
   return { icon: KeyRound, name: 'Il est à toi', under: m.world ? 'Ta clé ouvre et ferme ses portes' : 'Donne un double des clés à sa porte' }
@@ -42,6 +43,17 @@ async function go(): Promise<void> {
         >
       </div>
       <Has :home="it" />
+      <template v-if="it.flats?.length">
+        <h2 class="light">Ses apparts</h2>
+        <button v-for="f in it.flats" :key="f.n" class="white line" @click="open({ kind: 'flat', id, flat: f.n })">
+          <Face :icon="DoorOpen" />
+          <span class="grow"
+            ><b>Appart {{ f.n }}</b
+            ><small>{{ f.who ? `À ${f.who}` : `Libre · ${flatHas(f)}` }}</small></span
+          >
+          <ChevronRight class="next" />
+        </button>
+      </template>
     </div>
     <div class="foot">
       <p v-if="agency.bad" class="wrong dark">{{ agency.bad }}</p>

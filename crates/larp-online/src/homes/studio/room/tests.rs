@@ -249,7 +249,7 @@ fn every_vehicle_is_as_large_in_its_photo_seen_from_a_little_above() {
         for (back, aspect) in [(false, SCREEN), (true, SCREEN), (false, 4.0 / 3.0), (true, 21.0 / 9.0), (false, 1.25)] {
             let (s, f) = (sight(1, &b, back, aspect), frame(aspect));
             assert!((f.width / (f.bottom - f.top) - 1.6).abs() < 1e-3 && f.width < aspect && f.bottom < 0.88);
-            let e = s.edges();
+            let e = s.edges(&s.bounds);
             let share = [(e[1] - e[0]) / f.width, (e[3] - e[2]) / (f.bottom - f.top)].map(|v| v / 2.0 / half_view());
             assert!((share[0].max(share[1]) - FILLS).abs() < 0.01, "{share:?} of {b:?}");
             assert!((e[0] + e[1]).abs() < 0.01 && (e[2] + e[3]).abs() < 0.01, "in the middle");

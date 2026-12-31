@@ -57,6 +57,7 @@ pub mod dress;
 pub mod engine;
 pub mod faces;
 pub mod fight;
+pub mod film;
 mod finder;
 pub mod gate;
 pub mod heist;
@@ -76,6 +77,9 @@ pub mod menu;
 pub mod menu_paint;
 pub(crate) mod relief;
 mod start_paint;
+pub mod display;
+pub mod showcase;
+mod showcase_paint;
 pub mod natives;
 pub mod net;
 pub mod pedals;
@@ -217,6 +221,7 @@ pub fn install(
     let machine = tick::Machine::new(&cfg);
     menu::FIRST.store(cfg.character, Ordering::Relaxed);
     gate::set_rule(gate::Rule::of(&cfg));
+    solo::person_off(!cfg.person);
     #[cfg(windows)]
     guard::start(tx.clone());
     phone::start(shared.clone(), tx.clone());

@@ -3,8 +3,8 @@ import { computed, ref, watch } from 'vue'
 import { Archive, Crown, House, Landmark, Pencil, ShieldCheck, UserPlus } from 'lucide-vue-next'
 import { SkyAppPage, SkyDialog, SkyDialogButton, SkyList, SkyListItem, SkyNavbar, SkyScrollArea, SkySheet } from '@/ui'
 import { ask } from '../host'
-import { dollars } from '../format'
-import { go, loadCrew, may, state, type Base, type Right } from '../store'
+import { dollars, flatHas } from '../format'
+import { go, loadCrew, may, state, type Base, type Flat, type Right } from '../store'
 import Avatar from './Avatar.vue'
 import Bases from './group/Bases.vue'
 import Chest from './group/Chest.vue'
@@ -27,6 +27,8 @@ const role = ref<number | null>(null)
 const form = ref<{ what: keyof typeof FORMS; name: string } | null>(null)
 const seen = ref<number | null>(null)
 const sure = ref<Sure | null>(null)
+/** The flat of the base that is being given. */
+const flat = ref<Flat | null>(null)
 const bad = ref('')
 const busy = ref(false)
 watch(form, (f) => f || (bad.value = ''))
@@ -59,6 +61,7 @@ async function run(route: string, data: object = {}): Promise<void> {
     if (route.startsWith('crew.')) state.crew = said as typeof state.crew
     form.value = null
     seen.value = null
+    flat.value = null
   } catch (e) {
     bad.value = (e as Error).message
   }
@@ -121,9 +124,9 @@ if (state.group) void loadCrew().catch(() => {})
       </template>
     </SkyNavbar>
     <SkyScrollArea :key="`${page} ${role}`">
-      <p v-if="bad && !form && !member" class="bad">{{ bad }}</p>
+      <p v-if="bad && !form && !member && !flat" class="bad">{{ bad }}</p>
       <Fame v-if="page === 'fame'" />
-      <Bases v-else-if="page === 'base'" :busy="busy" @buy="buy" @sell="sell" />
+      <Bases v-else-if="page === 'base'" :busy="busy" @buy="buy" @sell="sell" @flat="(f) => ((flat = f), (bad = ''))" />
       <Chest v-else-if="page === 'chest'" />
       <Roles v-else-if="page === 'roles'" :role="role" :busy="busy" @open="(r) => (role = r)" @save="save" />
       <template v-else>
@@ -211,6 +214,19 @@ if (state.group) void loadCrew().catch(() => {})
         </div>
         <button v-if="chief" class="go quiet" :disabled="busy" @click="hand(member.id, member.name)">Nommer chef</button>
         <button v-if="!crew || may('exclude')" class="go danger" :disabled="busy" @click="act('exclude', { id: member.id })">Exclure du groupe</button>
+      </div>
+    </SkySheet>
+    <SkySheet :opened="!!flat" swipe-to-close aria-label="Appart" @backdropclick="flat = null" @swipeclose="flat = null">
+      <div v-if="flat && crew?.base" class="form">
+        <h3>Appart {{ flat.n }}</h3>
+        <p class="note" style="padding: 0">{{ flat.who ? `À ${flat.who}` : 'Libre' }} · {{ flatHas(flat) }}. Seuls son habitant et le chef l’ouvrent.</p>
+        <p v-if="bad" class="bad">{{ bad }}</p>
+        <div class="pick">
+          <button v-for="m in members" :key="m.id" :class="{ on: m.name === flat.who }" :disabled="busy" @click="m.name !== flat!.who && run('crew.flat', { id: crew!.base!.id, n: flat!.n, who: m.name })">
+            <b>{{ m.name }}</b><small>{{ named(roleOf(m.id)) }}</small>
+          </button>
+        </div>
+        <button v-if="flat.who" class="go danger" :disabled="busy" @click="run('crew.flat', { id: crew!.base!.id, n: flat!.n, who: null })">Reprendre l’appart</button>
       </div>
     </SkySheet>
     <SkyDialog :opened="!!sure" :title="sure?.title ?? ''" :content="sure?.text ?? ''" @backdropclick="sure = null">

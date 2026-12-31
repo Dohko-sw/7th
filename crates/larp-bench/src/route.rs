@@ -8,6 +8,8 @@
 //! - `start <sec>`                              optional post-fade delay before zone 0 (default 0)
 //! - `settle <sec>`                             default settle time at top level, or per-zone override
 //! - `hold <sec>`                               alias for per-zone `settle`
+//! - `load <calm_sec> <max_sec>`                loading screen before every zone until the world is calm for
+//!   `calm_sec`, `max_sec` at most; replaces `settle` (default none)
 //! - `lead <sec>`                               first seconds of every zone, flown but not measured (default 0)
 //! - `fov <deg>`                                camera vertical FOV in degrees (default 50)
 //! - `fixed_dt <sec>`                           optional deterministic step: frame n -> t = n * fixed_dt
@@ -48,11 +50,30 @@ pub struct Zone {
     pub points: Vec<[f32; 6]>,
 }
 
+/// The two times of a `load` line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Load {
+    /// The world is loaded once it was calm this long.
+    pub calm: f32,
+    /// The longest a zone may load.
+    pub max: f32,
+}
+
+/// What a zone's load usually takes, for the length shown before a run: the
+/// camera over the path and back, then the calm.
+const LOAD_USUAL_S: f32 = LOAD_OUT_S + LOAD_BACK_S + 1.0;
+/// Seconds the camera takes over a zone's whole path behind the loading
+/// screen, and back to its start.
+pub const LOAD_OUT_S: f32 = 3.0;
+pub const LOAD_BACK_S: f32 = 1.5;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Route {
     pub name: String,
     pub start: f32,
     pub settle: f32,
+    /// Every zone is loaded behind a loading screen first ([`crate::load`]).
+    pub load: Option<Load>,
     /// The first seconds of every zone, flown but not measured: the camera
     /// picks up speed and what the jump to the zone left to load comes in.
     pub lead: f32,
@@ -62,13 +83,18 @@ pub struct Route {
 }
 
 impl Route {
-    /// Settle plus flight of every zone, plus the start delay, in seconds.
+    /// Load or settle plus flight of every zone, plus the start delay, in
+    /// seconds; with a `load` line it is what a run usually takes.
     pub fn total_seconds(&self) -> f32 {
+        let before = |z: &Zone| match self.load {
+            Some(load) => LOAD_USUAL_S + load.calm,
+            None => z.settle.unwrap_or(self.settle),
+        };
         self.start
             + self
                 .zones
                 .iter()
-                .map(|z| z.seconds + z.settle.unwrap_or(self.settle))
+                .map(|z| z.seconds + before(z))
                 .sum::<f32>()
     }
 }
@@ -89,6 +115,7 @@ pub fn zone_label(name: &str) -> String {
         "port_harbor_boats" => "Port à l'aube",
         "urban_night_flicker" => "Ruelle de nuit, orage",
         "balcony_ferns_foliage" => "Balcon, fougères et arbres",
+        "downtown_storm_night" => "Centre-ville, nuit d'orage",
         "downtown_rt_mirrors" => "Miroirs du centre-ville, orage",
         "overlook_sun_shadow" => "Belvédère, soleil et ombres",
         "nightclub_nine1nine_vault" => "Néons du club, nuit pluvieuse",
@@ -152,6 +179,7 @@ pub fn parse_route(text: &str) -> Result<Route, String> {
         name: String::from("route"),
         start: 0.0,
         settle: 3.0,
+        load: None,
         lead: 0.0,
         fov: 50.0,
         fixed_dt: None,
@@ -197,6 +225,13 @@ pub fn parse_route(text: &str) -> Result<Route, String> {
                 route.name = rest.join(" ");
             }
             "start" => route.start = parse_f32(0)?.clamp(0.0, 600.0),
+            "load" => {
+                let (calm, max) = (parse_f32(0)?, parse_f32(1)?);
+                if !(calm > 0.0 && max >= calm && max <= 120.0) {
+                    return Err(bad());
+                }
+                route.load = Some(Load { calm, max });
+            }
             "lead" => {
                 route.lead = parse_f32(0)?;
                 if !(0.0..=60.0).contains(&route.lead) {
@@ -493,12 +528,13 @@ mod tests {
     }
 
     #[test]
-    fn the_builtin_route_is_seven_scenes_in_under_two_minutes() {
+    fn the_builtin_route_is_seven_loaded_scenes_in_about_two_minutes() {
         let (name, text) = builtin()[0];
         assert_eq!(name, "Leonida 7th");
         let r = parse_route(text).expect("built-in route parses");
-        assert_eq!(r.name, "leonida-7th-v2");
-        assert_eq!((r.start, r.settle, r.lead, r.fov), (2.0, 3.0, 2.0, 55.0));
+        assert_eq!(r.name, "leonida-7th-v3");
+        assert_eq!((r.start, r.lead, r.fov), (1.0, 2.0, 55.0));
+        assert_eq!(r.load, Some(Load { calm: 1.0, max: 25.0 }), "every scene is loaded before it is flown");
         let names: Vec<&str> = r.zones.iter().map(|z| z.name.as_str()).collect();
         assert_eq!(names, [
             "highway_cars_noon",
@@ -507,14 +543,14 @@ mod tests {
             "balcony_ferns_foliage",
             "port_harbor_boats",
             "nightclub_nine1nine_vault",
-            "downtown_rt_mirrors",
+            "downtown_storm_night",
         ]);
         assert!(r.zones.iter().all(|z| z.seconds == 12.0 && z.points.last().unwrap()[0] == 12.0));
-        assert_eq!(r.zones[0].settle, Some(5.0), "the first scene also loads the world");
-        assert!((r.total_seconds() - 109.0).abs() < 1e-3, "{}", r.total_seconds());
+        assert!((r.total_seconds() - 130.5).abs() < 1e-3, "{}", r.total_seconds());
         assert!(names.iter().all(|n| !zone_label(n).contains('_') && zone_label(n) != n.replace('_', " ")));
         assert_eq!(zone_label("some_new_zone"), "some new zone");
-        // Runs of the first route still read in French.
+        // Runs of the older routes still read in French.
+        assert_eq!(zone_label("downtown_rt_mirrors"), "Miroirs du centre-ville, orage");
         assert_eq!(zone_label("overlook_sun_shadow"), "Belvédère, soleil et ombres");
     }
 
@@ -536,11 +572,26 @@ mod tests {
             assert!(speeds[0].1 < 2.0, "{}: starts at {} m/s", z.name, speeds[0].1);
             let cruise = speeds.last().unwrap().1;
             assert!(cruise < 28.1, "{}: {cruise} m/s", z.name);
+            // A camera that stands still measures one view, not the engine at play.
+            let moves = cruise > 1.0 || z.points.windows(2).any(|w| (w[1][5] - w[0][5]).abs() / (w[1][0] - w[0][0]) > 1.0);
+            assert!(moves, "{}: nothing moves", z.name);
             for (t, v) in speeds.iter().filter(|(t, _)| *t >= r.lead) {
                 assert!((v - cruise).abs() < 0.3 + 0.02 * cruise, "{} at {t}: {v} against {cruise} m/s", z.name);
             }
             let turns = z.points.windows(2).map(|w| (w[1][5] - w[0][5]).abs() / (w[1][0] - w[0][0]));
             assert!(turns.fold(0.0, f32::max) < 2.0, "{}: turns too fast", z.name);
+        }
+    }
+
+    #[test]
+    fn a_load_line_replaces_the_settle_and_wants_two_times_in_order() {
+        let zone = "zone z\npoint 0 0 0 0 0 0\npoint 5 1 0 0 0 0\n";
+        assert_eq!(parse_route(zone).unwrap().load, None, "the QA routes settle as before");
+        let r = parse_route(&format!("settle 60\nload 1.5 20\n{zone}")).unwrap();
+        assert_eq!(r.load, Some(Load { calm: 1.5, max: 20.0 }));
+        assert!(r.total_seconds() < 15.0, "{}", r.total_seconds());
+        for bad in ["load 1", "load 0 20", "load 5 4", "load 1 600", "load a b"] {
+            assert!(parse_route(&format!("{bad}\n{zone}")).is_err(), "{bad}");
         }
     }
 

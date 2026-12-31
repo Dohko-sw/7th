@@ -10,7 +10,7 @@ use super::geo::{self, P};
 use super::overlay::{Fill, Label, Line, Overlay, Tint};
 use super::ray::Ray;
 use super::{vk, Mods, Pointer, FAST};
-use crate::talk::{Leaf, Site, CORNERS, MOST_DOORS, MOST_SPOTS};
+use crate::talk::{self, Leaf, Site, CORNERS, MOST_CHESTS, MOST_DOORS, MOST_FLATS, MOST_SPOTS, NO_SHELL};
 
 /// The circle of the garage, in metres; and where a vehicle comes out or is parked, wide and long.
 pub const GARAGE_RING_M: f32 = 2.5;
@@ -52,6 +52,12 @@ pub enum Step {
     Exit,
     /// The parking places.
     Spots,
+    /// The flats: which there are. What one has is placed at `Doors`, `Way` and `Chest`, for it.
+    Flats,
+    /// The way into a flat's own interior.
+    Way,
+    /// A storage point in the world: a flat's or, for none, everyone's who lives there.
+    Chest,
     /// The name, the price, the interior: the page's.
     Sale,
     /// A map's: where each team starts, the money, the ways out, and the page's own.
@@ -92,19 +98,31 @@ const DOOR: usize = 0;
 const GARAGE: usize = 1;
 const EXIT: usize = 2;
 const SPOTS: usize = 3;
-const BASE: [Kind; 4] = [
+const WAY: usize = 4;
+const CHEST: usize = 5;
+const BASE: [Kind; 6] = [
     Kind { step: Step::Door, name: "Porte", most: 1, form: Form::Ring(110.0), arrow: Some((190.0, 28.0)), turns: true, towards: true, roofs: false, ink: None },
     Kind { step: Step::Garage, name: "Garage", most: 1, form: Form::Ring(GARAGE_RING_M as f64 * 100.0), arrow: None, turns: true, towards: true, roofs: false, ink: None },
     Kind { step: Step::Exit, name: "Sortie des véhicules", most: 1, form: Form::Block(PLACE_CM), arrow: Some((235.0, 75.0)), turns: true, towards: false, roofs: false, ink: None },
     // A car park may be on a roof.
     Kind { step: Step::Spots, name: "Place", most: MOST_SPOTS, form: Form::Block(PLACE_CM), arrow: Some((235.0, 75.0)), turns: true, towards: false, roofs: true, ink: Some(Tint::Held) },
+    Kind { step: Step::Way, name: "Entrée", most: MOST_FLATS, form: Form::Ring(110.0), arrow: Some((190.0, 28.0)), turns: true, towards: true, roofs: true, ink: None },
+    Kind { step: Step::Chest, name: "Stockage", most: MOST_FLATS + MOST_CHESTS, form: Form::Ring(60.0), arrow: None, turns: false, towards: true, roofs: true, ink: None },
 ];
 
 /// What the page asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum Do {
+    /// For everyone who lives there.
     Step { step: Step },
+    /// For this flat alone.
+    Of { flat: u8, step: Step },
+    /// One flat more, chosen; and one less, with all it has.
+    AddFlat,
+    DropFlat { flat: u8 },
+    /// The interior behind a flat's way in.
+    Shell { flat: u8, shell: i64 },
     Undo,
     Redo,
     /// What is chosen, else the last corner or point.
@@ -135,6 +153,11 @@ pub struct View {
     pub exit: bool,
     /// How many parking places.
     pub spots: usize,
+    /// How many storage points everyone shares.
+    pub chests: usize,
+    /// The flat something is placed for; 0: none.
+    pub flat: u8,
+    pub flats: Vec<FlatView>,
     /// Vehicles would stand in each other: what is drawn in red is to be moved.
     pub crowded: bool,
     pub undo: bool,
@@ -145,11 +168,22 @@ pub struct View {
     pub refused: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlatView {
+    pub n: u8,
+    pub doors: usize,
+    pub way: bool,
+    pub shell: i64,
+    pub chest: bool,
+}
+
 /// A place on the ground and a turn, in centimetres and degrees.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Spot {
     at: [f64; 3],
     turn: f64,
+    /// The flat it is of; 0: none.
+    flat: u8,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -158,8 +192,10 @@ pub(super) struct Drawn {
     pub closed: bool,
     /// Those of each kind.
     pub spots: Vec<Vec<Spot>>,
-    /// The doors that are picked, where they are in the world.
-    doors: Vec<Leaf>,
+    /// The doors that are picked, where they are in the world, and the flat each is of; 0: none.
+    doors: Vec<(Leaf, u8)>,
+    /// The number of each flat, and its interior.
+    flats: Vec<(u8, i64)>,
 }
 
 /// What the pointer has.
@@ -183,6 +219,8 @@ pub struct Yard {
     /// The doors of the world that were seen so far.
     known: Vec<Leaf>,
     step: Step,
+    /// What is placed is for this one; 0: for none.
+    flat: u8,
     pub(super) now: Drawn,
     kept: Drawn,
     before: Vec<Drawn>,
@@ -238,9 +276,17 @@ impl Yard {
     /// Around this place, `[x, y, z, heading]` in the world, with what is there already.
     pub fn new(at: [f32; 4], door: Option<[f32; 4]>, site: &Site) -> Yard {
         let mut places = [door, site.garage, site.exit].map(|p| p.into_iter().collect()).to_vec();
-        places.push(site.spots.clone());
+        places.extend([site.spots.clone(), vec![], vec![]]);
         let mut y = Yard::with(at, &BASE, &site.zone, places);
-        y.now.doors = site.doors.clone();
+        y.now.doors = site.doors.iter().map(|d| (*d, site.flat_of(d.id).unwrap_or(0))).collect();
+        y.now.flats = site.flats.iter().map(|f| (f.n, f.shell)).collect();
+        let level = |c: [f32; 3]| [c[0], c[1], c[2], 0.0];
+        let ways = site.flats.iter().filter_map(|f| Some((WAY, f.way?, f.n)));
+        let chests = site.flats.iter().filter_map(|f| Some((CHEST, level(f.chest?), f.n)));
+        for (kind, p, flat) in ways.chain(chests).chain(site.chests.iter().map(|c| (CHEST, level(*c), 0))) {
+            let s = Spot { at: y.of_world([p[0], p[1], p[2]]), turn: f64::from(p[3]).to_degrees(), flat };
+            y.now.spots[kind].push(s);
+        }
         y.know(&site.doors);
         y.is_kept();
         y
@@ -255,6 +301,7 @@ impl Yard {
             kinds,
             known: vec![],
             step: Step::Zone,
+            flat: 0,
             now: Drawn::default(),
             kept: Drawn::default(),
             before: vec![],
@@ -266,12 +313,12 @@ impl Yard {
             last: Pointer::default(),
             follows: 0.0,
         };
-        let spot = |p: [f32; 4]| Spot { at: y.of_world([p[0], p[1], p[2]]), turn: f64::from(p[3]).to_degrees() };
+        let spot = |p: [f32; 4]| Spot { at: y.of_world([p[0], p[1], p[2]]), turn: f64::from(p[3]).to_degrees(), flat: 0 };
         y.now = Drawn {
             zone: zone.iter().map(|c| y.of_world(*c)).collect(),
             closed: !zone.is_empty(),
             spots: places.into_iter().map(|all| all.into_iter().map(spot).collect()).collect(),
-            doors: vec![],
+            ..Drawn::default()
         };
         y.kept = y.now.clone();
         y
@@ -317,11 +364,56 @@ impl Yard {
         self.places(DOOR).pop()
     }
 
+    /// Where it is in the world: its door or, for a house one walks into, the middle of its grounds.
+    pub fn stands(&self) -> Option<[f32; 4]> {
+        self.door().or_else(|| {
+            let zone = self.zone();
+            let middle = |k: usize| zone.iter().map(|c| c[k]).sum::<f32>() / zone.len() as f32;
+            (!zone.is_empty()).then(|| [middle(0), middle(1), middle(2), 0.0])
+        })
+    }
+
     pub fn site(&self) -> Site {
-        let mut site = Site { zone: self.zone(), garage: self.places(GARAGE).pop(), exit: self.places(EXIT).pop(), spots: self.places(SPOTS), doors: vec![] };
+        let mut site = Site {
+            zone: self.zone(),
+            garage: self.places(GARAGE).pop(),
+            exit: self.places(EXIT).pop(),
+            spots: self.places(SPOTS),
+            walk_in: self.door().is_none(),
+            ..Site::default()
+        };
         // The grounds may have changed since they were picked.
-        site.doors = self.now.doors.iter().filter(|d| site.has_door(d.at)).copied().collect();
+        let doors: Vec<(Leaf, u8)> = self.now.doors.iter().filter(|d| site.has_door(d.0.at)).copied().collect();
+        site.doors = doors.iter().map(|d| d.0).collect();
+        let chest = |s: &Spot| self.world(s.at);
+        site.chests = self.now.spots[CHEST].iter().filter(|s| s.flat == 0).map(chest).collect();
+        let flat = |&(n, shell): &(u8, i64)| {
+            let way = self.of_flat(WAY, n).map(|s| self.place(s));
+            talk::Flat {
+                n,
+                doors: doors.iter().filter(|d| d.1 == n).map(|d| d.0.id).collect(),
+                shell: if way.is_some() { shell } else { NO_SHELL },
+                way,
+                chest: self.of_flat(CHEST, n).map(|s| chest(&s)),
+            }
+        };
+        site.flats = self.now.flats.iter().map(flat).collect();
         site
+    }
+
+    /// The only one of a kind a flat has.
+    fn of_flat(&self, kind: usize, n: u8) -> Option<Spot> {
+        self.now.spots[kind].iter().find(|s| s.flat == n).copied()
+    }
+
+    /// Whether the things of this kind are each of a flat, or of none.
+    fn is_shared(kind: usize) -> bool {
+        matches!(kind, WAY | CHEST)
+    }
+
+    /// Whether this one is for what is being placed: those of the other flats stay as they are.
+    fn is_of_step(&self, kind: usize, s: &Spot) -> bool {
+        !Self::is_shared(kind) || s.flat == self.flat
     }
 
     /// Doors of the world that are loaded, whether on the grounds or not.
@@ -333,10 +425,11 @@ impl Yard {
         }
     }
 
-    /// Those on the grounds, and whether each is picked.
-    fn doors(&self) -> Vec<(Leaf, bool)> {
+    /// Those on the grounds, and whether each is picked, for which flat.
+    fn doors(&self) -> Vec<(Leaf, Option<u8>)> {
         let site = Site { zone: self.zone(), ..Site::default() };
-        self.known.iter().filter(|d| site.has_door(d.at)).map(|d| (*d, self.now.doors.iter().any(|p| p.id == d.id))).collect()
+        let picked = |d: &Leaf| self.now.doors.iter().find(|p| p.0.id == d.id).map(|p| p.1);
+        self.known.iter().filter(|d| site.has_door(d.at)).map(|d| (*d, picked(d))).collect()
     }
 
     /// The one the pointer is on.
@@ -379,8 +472,8 @@ impl Yard {
         if let Some(why) = self.not_closed() {
             return Some(why);
         }
-        let Some(door) = self.door() else { return Some("Il manque la porte.".into()) };
-        self.site().check(door).err().map(|why| sentence(&why))
+        let Some(at) = self.stands() else { return Some("Il manque l'entrée, ou la zone autour de la maison.".into()) };
+        self.site().check(at).err().map(|why| sentence(&why))
     }
 
     /// Of the grounds, in square metres.
@@ -407,7 +500,7 @@ impl Yard {
         let doors = self.doors();
         View {
             found: doors.len(),
-            keys: doors.iter().filter(|d| d.1).count(),
+            keys: doors.iter().filter(|d| d.1.is_some()).count(),
             step: self.step,
             corners: self.now.zone.len(),
             closed: self.now.closed,
@@ -416,6 +509,15 @@ impl Yard {
             garage: has(GARAGE),
             exit: has(EXIT),
             spots: self.now.spots[SPOTS].len(),
+            chests: self.now.spots[CHEST].iter().filter(|s| s.flat == 0).count(),
+            flat: self.flat,
+            flats: self.now.flats.iter().map(|&(n, shell)| FlatView {
+                n,
+                doors: doors.iter().filter(|d| d.1 == Some(n)).count(),
+                way: self.of_flat(WAY, n).is_some(),
+                shell,
+                chest: self.of_flat(CHEST, n).is_some(),
+            }).collect(),
             crowded: self.crowded(),
             undo: self.may_undo(),
             redo: self.may_redo(),
@@ -432,9 +534,14 @@ impl Yard {
         self.kinds.iter().position(|k| k.step == self.step)
     }
 
-    /// The one of these a command is for: the one chosen, else the last.
-    fn picked(&self, of: usize) -> Option<usize> {
-        self.chosen.filter(|i| *i < of).or(of.checked_sub(1))
+    /// The one a command is for: the one chosen, else the last.
+    fn picked(&self) -> Option<usize> {
+        let Some(k) = self.kind() else {
+            let n = self.now.zone.len();
+            return self.chosen.filter(|i| *i < n).or(n.checked_sub(1));
+        };
+        let all = &self.now.spots[k];
+        self.chosen.filter(|i| *i < all.len()).or_else(|| all.iter().rposition(|s| self.is_of_step(k, s)))
     }
 
     fn held_spot(&mut self, i: usize) -> Option<&mut Spot> {
@@ -462,15 +569,49 @@ impl Yard {
         self.let_go();
         let kind = self.kind();
         let step = self.step;
-        let picked = self.picked(kind.map_or(self.now.zone.len(), |k| self.now.spots[k].len()));
+        let picked = self.picked();
+        let own = self.flat;
         match what {
-            Do::Step { step } => (self.step, self.chosen) = (step, None),
+            Do::Step { step } => (self.step, self.chosen, self.flat) = (step, None, 0),
+            Do::Of { flat, step } => {
+                if self.now.flats.iter().any(|f| f.0 == flat) {
+                    (self.step, self.chosen, self.flat) = (step, None, flat);
+                }
+            }
+            Do::AddFlat => {
+                let free = (1..=u8::MAX).find(|n| !self.now.flats.iter().any(|f| f.0 == *n));
+                if let Some(n) = free.filter(|_| self.now.flats.len() < MOST_FLATS) {
+                    self.change(|d| {
+                        d.flats.push((n, NO_SHELL));
+                        d.flats.sort_unstable();
+                    });
+                    // Its doors first, where there are some.
+                    let step = if self.doors().is_empty() { Step::Flats } else { Step::Doors };
+                    (self.step, self.chosen, self.flat) = (step, None, n);
+                }
+            }
+            Do::DropFlat { flat } => {
+                self.change(|d| {
+                    d.flats.retain(|f| f.0 != flat);
+                    d.doors.retain(|p| p.1 != flat || flat == 0);
+                    d.spots.iter_mut().for_each(|all| all.retain(|s| s.flat != flat || flat == 0));
+                });
+                (self.step, self.chosen, self.flat) = (Step::Flats, None, 0);
+            }
+            Do::Shell { flat, shell } => self.change(|d| {
+                if let Some(f) = d.flats.iter_mut().find(|f| f.0 == flat) {
+                    f.1 = shell;
+                }
+            }),
             Do::Undo | Do::Redo => {
                 let (from, to) = if what == Do::Undo { (&mut self.before, &mut self.after) } else { (&mut self.after, &mut self.before) };
                 if let Some(d) = from.pop() {
                     to.push(std::mem::replace(&mut self.now, d));
                 }
                 self.chosen = None;
+                if self.flat != 0 && !self.now.flats.iter().any(|f| f.0 == self.flat) {
+                    (self.step, self.flat) = (Step::Flats, 0);
+                }
             }
             Do::Delete => {
                 self.chosen = None;
@@ -484,12 +625,13 @@ impl Yard {
                 });
             }
             Do::Clear => self.change(|d| match kind {
-                Some(k) => d.spots[k].clear(),
-                None if step == Step::Doors => d.doors.clear(),
-                None => (d.zone, d.closed) = (vec![], false),
+                Some(k) => d.spots[k].retain(|s| Self::is_shared(k) && s.flat != own),
+                None if step == Step::Doors => d.doors.retain(|p| p.1 != own),
+                None if step == Step::Zone => (d.zone, d.closed) = (vec![], false),
+                None => {}
             }),
             Do::All => {
-                let all = self.doors().into_iter().map(|d| d.0).take(MOST_DOORS).collect();
+                let all = self.doors().into_iter().map(|d| (d.0, d.1.unwrap_or(own))).take(MOST_DOORS).collect();
                 self.change(|d| d.doors = all);
             }
             Do::Turn { by } => {
@@ -691,28 +833,42 @@ impl Yard {
             let turn = self.put_turn(k);
             let all = &self.now.spots[k];
             let far = |s: &Spot| geo::far(flat(s.at), flat(q));
-            let taken = (0..all.len()).filter(|&i| self.near(all[i].at, q) || kind.most > 1 && kind.holds(&all[i], q));
+            let of = if Self::is_shared(k) { self.flat } else { 0 };
+            let taken = (0..all.len()).filter(|&i| self.is_of_step(k, &all[i])).filter(|&i| self.near(all[i].at, q) || kind.most > 1 && kind.holds(&all[i], q));
             let taken = taken.min_by(|a, b| far(&all[*a]).total_cmp(&far(&all[*b])));
+            let room = match k {
+                // One in all for a flat: the one there is goes there.
+                WAY | CHEST if of != 0 => true,
+                CHEST => all.iter().filter(|s| s.flat == 0).count() < MOST_CHESTS,
+                WAY => false,
+                _ => all.len() < kind.most,
+            };
             let all = &mut self.now.spots[k];
             if let Some(i) = taken {
                 let by = [0, 1, 2].map(|n| all[i].at[n] - q[n]);
                 (self.held, self.chosen) = (Some(Held::Spot(i, by)), Some(i));
-            } else if kind.most == 1 || all.len() < kind.most {
+            } else if kind.most == 1 || room {
                 if kind.most == 1 {
                     // The one there is goes there.
                     all.clear();
                 }
+                if of != 0 {
+                    all.retain(|s| s.flat != of);
+                }
                 let i = all.len();
-                all.push(Spot { at: q, turn });
+                all.push(Spot { at: q, turn, flat: of });
                 self.held = Some(if kind.turns { Held::Turning(i) } else { Held::Spot(i, [0.0; 3]) });
                 self.chosen = (kind.most > 1).then_some(i);
             }
         } else if self.step == Step::Doors {
             if let Some(door) = self.last.ray.and_then(|r| self.door_under(r)) {
-                let all = &mut self.now.doors;
-                match all.iter().position(|d| d.id == door.id) {
-                    Some(i) => drop(all.remove(i)),
-                    None if all.len() < MOST_DOORS => all.push(door),
+                let (all, flat) = (&mut self.now.doors, self.flat);
+                match all.iter().position(|d| d.0.id == door.id) {
+                    Some(i) if all[i].1 == flat => drop(all.remove(i)),
+                    // From everyone's, or from another one, to this flat; never out of a flat by mistake.
+                    Some(i) if flat != 0 => all[i].1 = flat,
+                    Some(_) => {}
+                    None if all.len() < MOST_DOORS => all.push((door, flat)),
                     None => {}
                 }
             }
@@ -780,10 +936,12 @@ impl Yard {
             }
         }
         let mut labels = vec![];
-        if self.step == Step::Doors {
-            let over = self.last.ray.and_then(|r| self.door_under(r));
-            for (d, picked) in self.doors() {
+        if matches!(self.step, Step::Doors | Step::Flats) {
+            let picks = self.step == Step::Doors;
+            let over = self.last.ray.filter(|_| picks).and_then(|r| self.door_under(r));
+            for (d, of) in self.doors() {
                 let under = over.is_some_and(|o| o.id == d.id);
+                let picked = of.is_some_and(|n| n == self.flat || !picks && n != 0);
                 let tint = if picked { Tint::Chosen } else if under { Tint::Held } else { Tint::Hover };
                 let foot = self.of_world(d.at);
                 line(up(foot, 0.0), up(foot, DOOR_CM), tint, if picked || under { 7.0 } else { 4.0 });
@@ -792,8 +950,13 @@ impl Yard {
                     up([foot[0] + a.cos() * 45.0, foot[1] + a.sin() * 45.0, foot[2]], OVER)
                 };
                 fills.push(Fill { points: (0..16).map(ring).collect(), tint, strong: if picked { 0.55 } else { 0.2 } });
-                if picked || under {
-                    labels.push(Label { at: up(foot, DOOR_CM + 30.0), text: if picked { "À clé".into() } else { "Porte".into() }, tint });
+                let text = match of {
+                    Some(0) => "À clé".into(),
+                    Some(n) => format!("Appart {n}"),
+                    None => "Porte".into(),
+                };
+                if picked || under || of.is_some_and(|n| n != 0) {
+                    labels.push(Label { at: up(foot, DOOR_CM + 30.0), text, tint });
                 }
             }
         }
@@ -801,10 +964,12 @@ impl Yard {
         // One more, where the pointer is.
         let ghost = on.zip(self.hover).filter(|(k, at)| {
             let (all, kind) = (&self.now.spots[*k], &self.kinds[*k]);
-            let over = kind.most > 1 && all.iter().any(|s| self.near(s.at, *at) || kind.holds(s, *at));
-            self.held.is_none() && all.len() < kind.most && !over
+            let over = kind.most > 1 && all.iter().any(|s| self.is_of_step(*k, s) && (self.near(s.at, *at) || kind.holds(s, *at)));
+            let most = if *k == CHEST && self.flat == 0 { MOST_CHESTS } else if self.flat != 0 { 1 } else { kind.most };
+            let has = all.iter().filter(|s| self.is_of_step(*k, s)).count();
+            self.held.is_none() && has < most && !over
         });
-        let ghost = ghost.map(|(k, at)| (k, None, Spot { at, turn: self.put_turn(k) }));
+        let ghost = ghost.map(|(k, at)| (k, None, Spot { at, turn: self.put_turn(k), flat: self.flat }));
         let placed = self.now.spots.iter().enumerate().flat_map(|(k, all)| all.iter().enumerate().map(move |(i, s)| (k, Some(i), *s)));
         for (k, i, s) in placed.chain(ghost) {
             let kind = &self.kinds[k];
@@ -812,7 +977,7 @@ impl Yard {
                 _ if self.is_crowded(k, i, &s) => Tint::Bad,
                 _ if i.is_none() => Tint::Hover,
                 _ if on == Some(k) && kind.most > 1 && self.chosen == i => Tint::Held,
-                _ if on == Some(k) => Tint::Chosen,
+                _ if on == Some(k) && self.is_of_step(k, &s) => Tint::Chosen,
                 _ => Tint::Handle,
             };
             let ahead = geo::turned([0.0, 1.0], s.turn);
@@ -836,7 +1001,11 @@ impl Yard {
                 fills.push(Fill { points: vec![q(0.0, tip), q(-half, tip - half * 1.5), q(half, tip - half * 1.5)], tint, strong: 0.9 });
             }
             if let Some(i) = i {
-                let text = if kind.most > 1 { format!("{} {}", kind.name, i + 1) } else { kind.name.into() };
+                let text = if s.flat != 0 {
+                    format!("{} · Appart {}", kind.name, s.flat)
+                } else if k == CHEST {
+                    "Stockage commun".into()
+                } else if kind.most > 1 { format!("{} {}", kind.name, i + 1) } else { kind.name.into() };
                 // Behind the arrow, for it to be seen.
                 let at = if matches!(kind.form, Form::Block(_)) { q(0.0, -60.0) } else { up(s.at, 170.0) };
                 labels.push(Label { at, text, tint: kind.ink.unwrap_or(tint) });
@@ -903,6 +1072,63 @@ pub(super) mod tests {
         h.0.command(Do::Step { step: Step::Zone });
         h.0.command(Do::Clear);
         assert!(h.0.site().doors.is_empty());
+    }
+
+    #[test]
+    fn flats_have_their_doors_their_way_in_and_their_storage() {
+        let mut h = Hands::new();
+        let [x, y, z] = [AT[0], AT[1], AT[2]];
+        let door = |id: u64, dx: f32| Leaf { id, at: [x + dx, y, z + dx * 0.1] };
+        let zone = vec![[x - 9.0, y - 9.0, z], [x + 9.0, y - 9.0, z], [x + 9.0, y + 9.0, z], [x - 9.0, y + 9.0, z]];
+        h.0 = Yard::new(AT, None, &Site { zone, walk_in: true, ..Site::default() });
+        h.0.know(&[door(1, 0.0), door(2, 5.0), door(3, -5.0)]);
+        h.0.command(Do::Step { step: Step::Doors });
+        h.0.command(Do::All);
+        h.0.command(Do::AddFlat);
+        assert_eq!((h.0.view().flat, h.0.view().step), (1, Step::Doors));
+        assert!(h.0.refused().unwrap().contains("vide"));
+        // One of everyone's becomes the flat's, and a second flat does not take it by a click of the first.
+        h.click(x + 5.0, y);
+        h.0.command(Do::AddFlat);
+        h.click(x - 5.0, y);
+        assert_eq!(h.0.refused(), None);
+        let s = h.0.site();
+        assert_eq!((s.doors.len(), s.flat_of(1), s.flat_of(2), s.flat_of(3)), (3, None, Some(1), Some(2)));
+        assert!(h.0.overlay().labels.iter().any(|l| l.text == "Appart 1"));
+        // Its storage: one, moved with another click; and everyone's beside it.
+        h.0.command(Do::Of { flat: 1, step: Step::Chest });
+        h.click(x + 3.0, y - 5.0);
+        h.click(x - 3.0, y - 5.0);
+        h.0.command(Do::Step { step: Step::Chest });
+        h.click(x + 6.0, y - 5.0);
+        let s = h.0.site();
+        assert!(is(s.flats[0].chest.unwrap(), [x - 3.0, y - 5.0, z - 0.3]) && s.flats[1].chest.is_none() && s.chests.len() == 1, "{s:?}");
+        assert!(h.0.overlay().labels.iter().any(|l| l.text == "Stockage commun"));
+        // A way in needs an interior.
+        h.0.command(Do::Of { flat: 2, step: Step::Way });
+        h.click(x + 2.0, y + 5.0);
+        assert!(h.0.refused().unwrap().contains("intérieur"));
+        h.0.command(Do::Shell { flat: 2, shell: 7 });
+        assert_eq!((h.0.refused(), h.0.site().flats[1].shell), (None, 7));
+        let kept = h.0.site();
+        let mut again = Yard::new(AT, None, &kept);
+        assert!(!again.view().dirty && again.site().flats.len() == 2 && again.view().flats[1].way && again.view().chests == 1);
+        // Emptied for one, the other keeps what it has; and a flat goes with all it has.
+        h.0.command(Do::Clear);
+        assert!(h.0.site().flats[1].way.is_none() && h.0.site().flats[0].chest.is_some());
+        h.0.command(Do::Undo);
+        h.0.command(Do::DropFlat { flat: 1 });
+        let s = h.0.site();
+        assert_eq!((s.flats.len(), s.flats[0].n, s.doors.len(), s.chests.len(), h.0.view().flat), (1, 2, 2, 1, 0));
+        // The number that is free is given again, and undone nothing is placed for one that is gone.
+        h.0.command(Do::AddFlat);
+        assert_eq!(h.0.view().flat, 1);
+        h.0.command(Do::Undo);
+        assert_eq!((h.0.view().flat, h.0.view().step), (0, Step::Flats));
+        again.command(Do::Of { flat: 9, step: Step::Way });
+        assert_eq!(again.view().flat, 0);
+        again.command(Do::DropFlat { flat: 9 });
+        assert!(!again.view().dirty);
     }
 
     const AT: [f32; 4] = [1_000.0, -500.0, 12.0, 0.0];
@@ -988,6 +1214,22 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_house_one_walks_into_needs_no_door_of_ours() {
+        let grounds = [(990.0, -510.0), (1_010.0, -510.0), (1_010.0, -490.0), (990.0, -490.0)];
+        let zone = grounds.map(|(x, y)| [x, y, 13.0]).to_vec();
+        let y = Yard::new(AT, None, &Site { zone: zone.clone(), ..Site::default() });
+        assert!(y.door().is_none() && y.site().walk_in);
+        assert_eq!(y.refused(), None);
+        let at = y.stands().unwrap();
+        assert!(is([at[0], at[1], at[2]], [1_000.0, -500.0, 13.0]), "in the middle of it: {at:?}");
+        // Drawn again as it was kept; with a door it has one.
+        assert!(!Yard::new(at, None, &y.site()).view().dirty);
+        let with = Yard::new(AT, Some(AT), &Site { zone, ..Site::default() });
+        assert!(!with.site().walk_in && with.stands() == with.door());
+        assert!(Yard::new(AT, None, &Site::default()).refused().is_some(), "neither: it is nowhere");
+    }
+
+    #[test]
     fn a_thing_is_put_down_turned_to_the_pointer_and_moved() {
         let mut h = Hands::new();
         h.0.command(Do::Step { step: Step::Exit });
@@ -999,7 +1241,7 @@ pub(super) mod tests {
         assert!((e[0] - 1_003.0).abs() < 0.08 && e[3].abs() < 0.02, "moved, not turned: {e:?}");
         h.0.command(Do::Turn { by: 90 });
         assert!((h.0.site().exit.unwrap()[3] - std::f32::consts::FRAC_PI_2).abs() < 0.02);
-        assert!(h.0.refused().unwrap().contains("porte"));
+        assert!(h.0.refused().unwrap().contains("entrée"));
         h.0.command(Do::Step { step: Step::Door });
         h.click(1_000.0, -505.0);
         // Left towards whoever looks: the camera looks north.

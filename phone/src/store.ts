@@ -17,7 +17,9 @@ export type Group = { id: number; name: string; chief: number; members: Member[]
 export type Invite = { id: number; name: string; from: string }
 export type Role = { role: number; name: string; rights: Right[] }
 export type Right = 'invite' | 'exclude' | 'roles' | 'name' | 'see' | 'spend' | 'base' | 'enter' | 'chest' | 'take'
-export type Base = { id: number; name: string; about: string; price: number; photo: boolean; at: [number, number]; refund?: number; tier: number }
+/** A part of a building that is one person's (crates/seventh-house/src/estate.rs). */
+export type Flat = { n: number; who: string | null; doors: number; inside: boolean; chest: boolean }
+export type Base = { id: number; name: string; about: string; price: number; photo: boolean; at: [number, number]; refund?: number; tier: number; flats?: Flat[] }
 /** What the group is beyond its members' names, by the server (online/server/src/crew.rs). */
 export type Crew = {
   id: number

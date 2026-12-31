@@ -236,7 +236,7 @@ impl View {
             ui,
             ph::CHART_LINE,
             "Benchmark",
-            "Un vol de caméra d'moins de deux minutes dans le monde, noté comme VItals : FPS, 1 % low, accrocs, micro-saccades. Les résultats restent dans benchmarks\\.",
+            "Un vol de caméra d'un peu plus de deux minutes dans le monde, noté comme VItals : FPS, 1 % low, accrocs, micro-saccades. Les résultats restent dans benchmarks\\.",
         );
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -273,7 +273,7 @@ impl View {
             });
             theme::muted(
                 ui,
-                "Le jeu démarre ; chargez une partie, le benchmark part tout seul une fois dans le monde et dure environ 1 min 50.",
+                "Le jeu démarre ; chargez une partie, le benchmark part tout seul une fois dans le monde. Chaque scène se charge d'abord derrière un écran de chargement : compte un peu plus de deux minutes.",
             );
             ui.add_space(10.0);
             ui.label(RichText::new("Images par seconde visées").family(theme::semibold()));

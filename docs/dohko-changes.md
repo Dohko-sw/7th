@@ -423,7 +423,7 @@ covers them.
 - **Where it starts.** Both entry points call
   `larp_gpu::vitals::init("7th", seventh_version())` before the title loads:
   the hosted `run.rs` and the native `native/run.rs`. The version label is
-  `0.9.9.4-7th+<commit>`, so VItals' "compare with another runtime" tells
+  `0.9.9.5-7th+<commit>`, so VItals' "compare with another runtime" tells
   builds apart. Log line at startup: `vitals: frame facts published ...`.
 - **Install side.** VItals is a ViceHook `.asi`; it goes in `mods\` with VISE
   active (VISE carries the ViceHook compatibility). The launcher library got a
@@ -537,7 +537,7 @@ lives in the upstream launcher interface, not yet in the 7th launcher.
 
 What the batch changes, as a 7th-only feature set on top of 0.9.0.
 
-- **Native benchmark** (`crates/larp-bench`, `larp_gpu::bench`, `apps/larp/src/bench_route.rs`): a camera flight over the built-in route `leonida-7th` (7 scenes, 109 s, since 0.9.9) started from the launcher only (`LARP_BENCH_START=1`); when the game's script changes in mid-zone (seen at the day to night change) the zone is flown again, 5 times at most per run, instead of losing the run; one record per present while a zone flies; real frames joined into scenes scored the VItals way (FPS, 1 % low, p99, hitches with causes, microstutters); per frame the CPU phase split from the flight ring (game, submit, present wait, pipeline wait, streaming), GPU busy, draws, VRAM, RAM and pipelines waiting; per scene and run the averaged phases, p99, memory start/end/peak and the bound side. Files under `<install>\benchmarks\<id>\`: `run.json` (written last), `frames.csv` (31 columns), `rapport.txt` (French). `LARP_*` variables of the process go in `run.json` with any name containing TOKEN, SECRET, KEY, PASSWORD or WEBHOOK masked. `LARP_BENCH_START` is excepted from every `bench_mode` gate so the overlay, the spawn hook and the loading cap behave as a normal session. `larp_core::flight` fills its ring on request (`want_frames`) without the dump recorder.
+- **Native benchmark** (`crates/larp-bench`, `larp_gpu::bench`, `apps/larp/src/bench_route.rs`): a camera flight over the built-in route `leonida-7th` (7 scenes, each loaded behind a loading screen before it is flown, a little over two minutes in all) started from the launcher only (`LARP_BENCH_START=1`); when the game's script changes in mid-zone (seen at the day to night change) the zone is flown again, 5 times at most per run, instead of losing the run; one record per present while a zone flies; real frames joined into scenes scored the VItals way (FPS, 1 % low, p99, hitches with causes, microstutters); per frame the CPU phase split from the flight ring (game, submit, present wait, pipeline wait, streaming), GPU busy, draws, VRAM, RAM and pipelines waiting; per scene and run the averaged phases, p99, memory start/end/peak and the bound side. Files under `<install>\benchmarks\<id>\`: `run.json` (written last), `frames.csv` (31 columns), `rapport.txt` (French). `LARP_*` variables of the process go in `run.json` with any name containing TOKEN, SECRET, KEY, PASSWORD or WEBHOOK masked. `LARP_BENCH_START` is excepted from every `bench_mode` gate so the overlay, the spawn hook and the loading cap behave as a normal session. `larp_core::flight` fills its ring on request (`want_frames`) without the dump recorder.
 - **Overlay v3** (`crates/larp-ingame-ui`, `crates/larp-hle/src/settings/overlay.rs`): the F10 panel is a full-height opaque right panel in the VItals style, all texts French with French decimals; a live strip during a benchmark (frame-time trace, FPS, zone and time left, CPU/GPU/VRAM facts), a results screen that opens on its own at the end (a short summary: the FPS against the target, the proposed settings, one button to send the run to our server; every other figure behind `Détails`); the key-binding panel takes every key and mouse button and carries the two mouse sensitivity sliders; new bindable controls (camera, lean, F5/F6/F8, sensitivity keys). The pipeline compilation screen is a full opaque screen (the 7th logo, wide accent bar, count, percent, help line).
 - **Launcher**: Benchmark tab (runs list, detail card with phases, memory and per-scene table, comparison of two runs, target frame rate). One window at a time (named mutex, the existing window is brought to the front). Round logo as the icon of both executables; sidebar grouped under headings (Jouer, Configurer, Mesurer, Entretenir); the Réglages screen redone (groups, French titles and help, switches, segmented pills, stepped sliders).
 - **Target and proposed settings**: a run aims at a frame rate and ends with the settings that should reach it, scored in percent for quality, performance and fluidity; one click applies them and flies the confirmation run, 6 at most (`docs/benchmark.md`, section 9).
@@ -626,7 +626,7 @@ What the batch changes, as a 7th-only feature set on top of 0.9.0.
   built with fat LTO (`--profile dist`) and the second without: the change alone has no figure, and
   the published 0.9.9 had no fat LTO. The time between two
   frames is as uneven as before (3.7 ms against 3.4 ms).
-- The benchmark flies seven scenes in 109 s. Runs made on the older route do not compare with it.
+- The benchmark flies seven scenes, each loaded behind a loading screen first, in a little over two minutes. Runs made on the older route do not compare with it.
 - A correction for the light squares in reflections on glass; not yet seen in the game.
 
 ## Online: what one does together (0.9.9, 2026-12-29)
@@ -727,3 +727,18 @@ What the batch changes, as a 7th-only feature set on top of 0.9.0.
 - Now another function may stand there when mods are on (`native/run.rs`, `is_code`); the log says
   `a mod answers this call before the engine does`. With mods off it is still refused.
 - The launcher tries the native engine again by itself, since the library is another.
+
+## Shops in 3D, flats, benchmark with a loading screen (0.9.9.5, 2026-12-31)
+
+- **Every shop's list** shows the thing itself, turned with the mouse, over the shop seen through a
+  blurred glass (`larp_ui`: `Painter::glass_around`, `Painter::picture`). The cards take the photos an
+  administrator had taken from F6. The game's own shop programs, tried for a day, stay off.
+- **Homes**: a building split in flats given to one person each, storage points in the world, homes
+  sold at their real doors, ten furnished interiors, any home deleted by an administrator.
+- **Filming tools** for administrators: no interface (F7), a way for the camera, an hour, a weather.
+- **Benchmark** (`larp-bench`, `load.rs`): each scene loads behind a loading screen before it is
+  flown, frame generation is held off meanwhile. The route changed: older runs do not compare.
+- **Picture**: raw reflection rays are no longer given to Ray Reconstruction, glass has a surface of its
+  own, the fog's grid is evened out; on cards of 12 GB and more the shadows, the reflections and
+  the streamed textures are held higher. The switches are in `docs/environment-variables.md`. No
+  figure is claimed for any of it.

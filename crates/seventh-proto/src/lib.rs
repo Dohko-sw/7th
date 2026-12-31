@@ -25,6 +25,7 @@ pub mod blob;
 pub mod client;
 pub mod condition;
 pub mod fight;
+pub mod goods;
 pub mod group;
 pub mod level;
 pub mod phone;

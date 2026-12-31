@@ -154,3 +154,27 @@ fn an_owner_leaves_their_home_open_and_locks_it_at_the_door() {
     press(&mut r);
     assert!(serde_json::from_str::<talk::Lock>(&r.call(talk::LOCK).body).unwrap().on);
 }
+
+#[test]
+fn the_door_of_a_flat_is_turned_by_whom_it_was_given_to() {
+    let mut r = at_gate(true);
+    let with = |mine: bool| {
+        let mut h = Home { bolts: true, flats: vec![talk::Lot { n: 1, home: 9, who: Some("Bob".into()), mine }], ..base() };
+        h.site.as_mut().unwrap().flats = vec![talk::Flat { n: 1, doors: vec![2], ..Default::default() }];
+        h
+    };
+    // Someone else's flat: the leaf beside is not taken along, and its own door offers nothing.
+    r.push(&Push::Homes(vec![with(false)]));
+    r.frames(60);
+    r.act();
+    let asked: Bolt = serde_json::from_str(&r.call(talk::BOLT).body).unwrap();
+    assert_eq!(asked.doors.iter().map(|l| l.id).collect::<Vec<_>>(), [GATE]);
+    r.push(&Push::Homes(vec![with(false)]));
+    let me = r.g.player.unwrap();
+    r.g.coords.insert(me, [33.9, 5.0, 10.0]);
+    r.frames(60);
+    assert_eq!(desk().offer, None);
+    r.push(&Push::Homes(vec![with(true)]));
+    r.frames(2);
+    assert_eq!(desk().offer.as_deref(), Some("Fermer à clé"));
+}

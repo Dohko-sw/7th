@@ -27,6 +27,9 @@ pub struct Config {
     pub photos: Option<std::path::PathBuf>,
     /// The character the launcher shows (`LARP_ONLINE_CHARACTER`), chosen first in the menu; 0: none.
     pub character: i64,
+    /// The game's scripts take the player for one of its own two ([`crate::solo::taken_for`];
+    /// `LARP_ONLINE_PERSON=0`: for nobody, and its shops stay shut).
+    pub person: bool,
 }
 
 /// Until a character is chosen, and a guest who gave no name.
@@ -157,7 +160,7 @@ impl Config {
                 keep.push(h);
             }
         }
-        Ok(Config { server, name, token, model, kill, only_kept, keep, peds: !off(peds), photos: None, character: 0 })
+        Ok(Config { server, name, token, model, kill, only_kept, keep, peds: !off(peds), photos: None, character: 0, person: true })
     }
 
     /// From the process environment.
@@ -175,7 +178,8 @@ impl Config {
             get("LARP_ONLINE_KEEP").as_deref(),
         )?;
         let character = get("LARP_ONLINE_CHARACTER").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
-        Ok(Config { photos, character, ..cfg })
+        let person = !off(get("LARP_ONLINE_PERSON").as_deref());
+        Ok(Config { photos, character, person, ..cfg })
     }
 }
 

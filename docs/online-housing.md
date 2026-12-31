@@ -81,7 +81,9 @@ other over a delayed line.
   movements; in cash as a deposit at a cash machine: taken from what the server knows at once, and
   due from the game (`dues`). A cut in between loses nothing. As for deposits, the cash is what the
   game last said it has. 3 homes a character; a character deleted (once their storages are empty), theirs are for sale again. An
-  administrator may still change a home that is owned, not delete it.
+  administrator may still change a home that is owned. One may delete any home or base, lived in or
+  not: who had it is put out, has back what was paid (or the days of rent that are left), and finds
+  what was stored there in the next home; a group keeps its chest. The interior stays in the list.
 - **Rights** are looked at in the core and again in the database at each request, so one taken with
   `unadmin` counts at once for homes (all but the drawing room, where nothing can be saved then). A name that is the login of one account and the character of
   another gives a right to neither. Each change is in the log and in `sanctions`.
@@ -115,6 +117,9 @@ nothing. In a group's base it is the group's chest. No limit for the player.
   their own go to the weapon that takes them.
 - **Nothing goes with a home**: one is not deleted while something is in it (the tables hold it), nor a
   character while a home of theirs has something.
+- **In the world**: up to 4 points everyone with the keys shares (`Site.chests`), and one of its own for
+  each flat (`Flat.chest`). `stash` then says which home or flat it is for (`StashGet.home`); the
+  player is on foot within 5 m of the point, for each exchange too. The content is the same as inside.
 - **Tables** `home_weapons`, `home_items`, `crew_items`, added; `crew_chest` is as it was. Against a game
   that lies: 20 000 weapons and as many kinds of things in one storage, a billion of a kind, 3 exchanges
   a second.
@@ -191,14 +196,18 @@ in red with why, and is not kept: a plan of the editor's always passes `Plan::ch
   names by `tools/home_catalogue.py`, which also guesses their size until the game says it
   (`Editor::unknown`, `learn`). None was looked at in the game: some may be missing or badly named.
 
-### The ready-made flat
+### Ready-made interiors
 
-"Appartement meublé" in the list of interiors (`shell.new` with `ready`) draws on a flat that is
-there at once: living room, kitchen, bedroom, bathroom and office, furnished and lit
-(`seventh-house/src/ready.rs`). It is kept or changed like any other.
+"Intérieurs tout faits" in the list of interiors (`shell.new` with the key of one) draws on an
+interior that is there at once, furnished and lit (`seventh-house/src/ready/`): six homes, from a
+modest one to a manor of three storeys, and four bases, three for a gang and a headquarters. It is
+kept or changed like any other.
 
+- **One can walk everywhere**: `ready/walk.rs` moves a body 90 cm wide through each floor. A piece
+  that keeps it from a room, a seat, a bed, the stairs or the storage is left out, and the tests want
+  none left out with the sizes the catalogue guesses, and at most one in eight with others.
 - Its pieces are placed by the walls and by each other, for only the game knows how large a model is:
-  the flat is laid out again as sizes come (`Editor::lay`), until all are known, for 20 s at most, or
+  the interior is laid out again as sizes come (`Editor::lay`), until all are known, for 20 s at most, or
   until something is changed. It cannot be saved before.
 - What does not fit with its true size is left out; doors and passages stay free.
 - The game's objects have no toilet, no washbasin and no kitchen units: drawers stand for these.
@@ -288,10 +297,32 @@ Each part is optional, for a group's base and for a player's home alike.
   several, never without one.
 - Tables `home_sites`, `garage` and `car_places`. The names of the vehicles are in `seventh-house/src/vehicles.txt`.
 
+## The flats of a building
+
+A home or a base may be split in up to 16 flats (`Site.flats`, `talk::Flat`), each one person's.
+
+- **What one has**, any of these: doors of the world among those of the grounds, a way in with an
+  interior of ours behind it, a storage point in the world. So a building of the map whose interiors
+  are there already makes several flats, and a base several ways into interiors besides the one
+  everyone shares, which is the base's own door and is optional.
+- **Drawing them** (step "Apparts" of the outside, `home/src/parts/Flats.vue`): one is added, then its
+  three parts are placed for it alone (`Do::Of`). Its number is kept when others are taken away.
+- **Who opens it**: the person it was given to, and the owner of the building or the group's chief.
+  Not the other members, nor those with a double: they ring. The doors that are in no flat stay for
+  all who have the keys, and for everyone who has a flat there (`Home::turns`, `flats::turns`).
+- **Giving it** (`est.flat` by the owner, to anyone by name; `crew.flat` by a role with the right
+  `base`, to a member): from the phone, "Immobilier" and "Groupe". Not while the storage has things
+  of whoever gives it. Taken back, sold, deleted, or when a member leaves the group, what was stored
+  there is put aside for its person, as for a home that is lost.
+- **On the server** (`online/server/src/flats.rs`) each is a home of its own, of the building in
+  `home_flats`; it cannot be bought, drawn or deleted by itself and does not count among the homes.
+  A game is told of the flats only where it has something to do with them (`Home.flats`, `Home.of`).
+
 ## Houses of the map, rent and the estate agent
 
 - **A house of the map** is a home whose interior is `NO_SHELL` (0): nothing of ours is built, one
-  walks in through its real doors. It needs a zone and is never a base. The server refuses to send
+  walks in through its real doors. It needs a zone, and may be a base. Our own entrance is optional:
+  without one it is offered at its doors with a key and on the phone. The server refuses to send
   anyone into it, and keeps a hidden interior of that number so that older games only see one they
   do not know.
 - **Its doors** (`Site.doors`) are picked in the step "Portes à clé", where every loaded door of the
@@ -300,7 +331,7 @@ Each part is optional, for a group's base and for a player's home alike.
   bases may have some too.
 - **Rent** (`home_terms`, `home_leases`): a price for a day, beside the sale or instead of it. It is
   paid ahead for 1, 3 or 7 real days, 30 at most. The tenant is `homes.owner` meanwhile, so keys,
-  doors, garage and storage are those of an owner. The server ends rents within 20 seconds of their
+  doors, garage, flats and storage are those of an owner. The server ends rents within 20 seconds of their
   hour, and says so on the phone 3 hours before and when it is over.
 - **Leaving**: sold back for 70 % of what was paid (`home_paid`), or given back before its term for
   nothing. The storage is put aside (`aside_weapons`, `aside_items`) and is in the next home they

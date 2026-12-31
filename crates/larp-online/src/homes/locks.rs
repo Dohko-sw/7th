@@ -98,10 +98,12 @@ impl Locks {
     /// The door whose key the player would turn here, with its other leaf, and whether it is
     /// locked now.
     fn at(&self, h: &Home, feet: [f32; 3]) -> Option<(Vec<Leaf>, bool)> {
-        let site = h.site.as_ref().filter(|_| h.bolts)?;
-        let here = |d: &&MapDoor| flat(d.at, feet) < REACH_M && (d.at[2] - feet[2]).abs() < 2.5 && site.has_door(d.at);
+        let site = h.site.as_ref()?;
+        // Those of a flat are its own: the others who live there do not have their key.
+        let theirs = |d: &MapDoor| site.has_door(d.at) && h.turns(d.id);
+        let here = |d: &&MapDoor| flat(d.at, feet) < REACH_M && (d.at[2] - feet[2]).abs() < 2.5 && theirs(d);
         let door = self.seen.iter().filter(here).min_by(|a, b| flat(a.at, feet).total_cmp(&flat(b.at, feet)))?;
-        let pair = |d: &&MapDoor| d.id != door.id && flat(d.at, door.at) < PAIR_M && (d.at[2] - door.at[2]).abs() < 0.5 && site.has_door(d.at);
+        let pair = |d: &&MapDoor| d.id != door.id && flat(d.at, door.at) < PAIR_M && (d.at[2] - door.at[2]).abs() < 0.5 && theirs(d);
         let all = std::iter::once(door).chain(self.seen.iter().filter(pair)).take(*LEAVES.end());
         let on = h.doors.iter().find(|d| d.id == door.id).map_or(door.is_locked(), |d| d.on);
         Some((all.map(|d| Leaf { id: d.id, at: d.at }).collect(), on))

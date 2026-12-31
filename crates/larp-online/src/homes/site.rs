@@ -102,7 +102,7 @@ impl Homes {
                     shells,
                 };
                 self.show_photo(h.id, h.photo, now, d);
-                (form, Yard::new(h.door, Some(h.door), &site), h.door)
+                (form, Yard::new(h.door, Some(h.door).filter(|_| !site.walk_in), &site), h.door)
             }
             None => {
                 let base = shell.is_none();
@@ -204,7 +204,7 @@ impl Homes {
             self.point = points.last().copied().or(self.point);
         }
         let pose = w.yard.pose();
-        g.film(Some(Shot { pos: pose.at, pitch: pose.pitch, yaw: pose.yaw }));
+        g.film(Some(Shot { pos: pose.at, pitch: pose.pitch, yaw: pose.yaw, fov: None }));
         let to = w.yard.looked_at();
         if now >= w.body_at && near(to, w.body) > FOLLOWS_M {
             (w.body, w.body_at) = (to, now + FOLLOWS_EVERY_MS);

@@ -147,6 +147,34 @@ story_commands!(7:
     (bond_change_detour, ORIG_BOND_CHANGE, 0x44F_C120, COMMAND_28, Relationship, "the relationship's changes", "the relationship moves"),
 );
 
+static ORIG_WHO: AtomicUsize = AtomicUsize::new(0);
+
+/// `(player) -> name`: which of the game's own people a player is.
+const WHO_HOOK: Hook = Hook {
+    name: "who the player is",
+    without: "the game's own shops do not know the player",
+    rva: 0x450_0A90,
+    bytes: COMMAND_28,
+    displaced: 6,
+    rip_relative: &[],
+    to: || who_detour as *const () as usize,
+    original: &ORIG_WHO,
+};
+
+unsafe extern "system" fn who_detour(ctx: *mut c_void) {
+    // SAFETY: the title's own call on its script thread; a call has a place for the result, which
+    // the command wrote just before.
+    unsafe {
+        run_original(&ORIG_WHO, ctx);
+        if is_call(ctx) {
+            let ret = (*(ctx as *const NativeContext)).ret;
+            if !ret.is_null() && *ret as u32 == 0 {
+                *ret = larp_online::solo::taken_for(0) as i32 as i64 as u64;
+            }
+        }
+    }
+}
+
 static ORIG_ADD_TAB: AtomicUsize = AtomicUsize::new(0);
 static ORIG_SHOW_WIDGET: AtomicUsize = AtomicUsize::new(0);
 static ORIG_HUD_RULE: AtomicUsize = AtomicUsize::new(0);
@@ -352,7 +380,7 @@ fn phone_off(base: usize) {
 }
 
 fn place_hooks(base: usize) {
-    for h in HOOKS.iter().chain(&STORY_HOOKS).chain(&SCREEN_HOOKS).chain(&POSE_HOOKS) {
+    for h in HOOKS.iter().chain(&STORY_HOOKS).chain([&WHO_HOOK]).chain(&SCREEN_HOOKS).chain(&POSE_HOOKS) {
         let target = base + h.rva;
         // SAFETY: the mapped image of the build checked by hash; a site is within its code.
         let same = unsafe { std::slice::from_raw_parts(target as *const u8, h.bytes.len()) } == h.bytes;
@@ -425,7 +453,7 @@ impl Film {
             let _ = call(SET_CAM_COORD, &[self.cam, p[0], p[1], 0]);
             let _ = call(SET_CAM_ROT, &[self.cam, r[0], r[1], 2, 0]);
         } else if !self.refused {
-            let fov = float_bits(larp_online::stage::FOV);
+            let fov = float_bits(s.fov.unwrap_or(larp_online::stage::FOV));
             let made = call(CREATE_CAMERA_WITH_PARAMS, &[SCRIPTED_CAMERA, p[0], p[1], r[0], r[1], fov, 1, 2]);
             match validate_created_cam(made.map(|out| out[0])) {
                 Ok(cam) => {
@@ -449,7 +477,7 @@ fn paint(p: &mut larp_online::ui::Painter) {
 
 /// The character menu's, the phone's or the homes' page's.
 fn menu_open() -> bool {
-    larp_online::menu::is_open() || larp_online::phone::is_open() || larp_online::homes::page::is_open()
+    larp_online::menu::is_open() || larp_online::phone::is_open() || larp_online::homes::page::is_open() || larp_online::showcase::is_open()
 }
 
 fn menu(i: &larp_hle::modules::gameinput::OnlineMenuInput) {
@@ -457,15 +485,19 @@ fn menu(i: &larp_hle::modules::gameinput::OnlineMenuInput) {
         let mouse = i.pointer.map(|(x, y, left)| larp_online::homes::page::Mouse { x, y, left, right: i.buttons[0], middle: i.buttons[1] });
         return larp_online::homes::page::input(i.keys, mouse, i.wheel);
     }
-    if !larp_online::menu::is_open() {
-        return larp_online::phone::input(i.keys, i.phone, i.pointer, i.wheel);
-    }
-    larp_online::menu::input(larp_online::menu::Input {
+    let ours = larp_online::menu::Input {
         keys: i.keys,
         pointer: i.pointer.map(|(x, y, left)| larp_online::menu::Pointer { x, y, left }),
         wheel: i.wheel,
         turn: i.turn,
-    });
+    };
+    if larp_online::menu::is_open() {
+        larp_online::menu::input(ours);
+    } else if larp_online::showcase::is_open() {
+        larp_online::showcase::input(ours);
+    } else {
+        larp_online::phone::input(i.keys, i.phone, i.pointer, i.wheel);
+    }
 }
 
 fn camera() -> Option<larp_online::ui::CameraPose> {
@@ -579,7 +611,7 @@ mod tests {
 
     #[test]
     fn each_hook_moves_whole_instructions_of_its_checked_bytes() {
-        for h in HOOKS.iter().chain(&STORY_HOOKS).chain(&SCREEN_HOOKS).chain(&POSE_HOOKS) {
+        for h in HOOKS.iter().chain(&STORY_HOOKS).chain([&WHO_HOOK]).chain(&SCREEN_HOOKS).chain(&POSE_HOOKS) {
             assert!((5..=19).contains(&h.displaced) && h.displaced < h.bytes.len(), "{}", h.name);
             assert!(h.rip_relative.iter().all(|at| at + 4 <= h.displaced), "{}", h.name);
         }

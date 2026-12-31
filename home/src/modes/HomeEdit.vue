@@ -37,7 +37,7 @@ function outside(): void {
 function remove(): void {
   question.value = {
     title: 'Supprimer ce logement ?',
-    text: "Il disparaît de la ville. Son intérieur reste dans la liste.",
+    text: `${props.home.owned ? "Quelqu'un y habite : il est mis dehors et remboursé, ses affaires l'attendent dans son prochain logement. " : ''}Il disparaît de la ville. Son intérieur reste dans la liste.`,
     ways: [
       { label: 'Garder', go: () => {} },
       { label: 'Supprimer', bad: true, go: () => attempt(() => ask('home.delete', { id: props.home.id })) },
@@ -68,8 +68,8 @@ function remove(): void {
     </div>
     <footer>
       <button class="button main" :disabled="!!missing || busy" @click="save"><Check size="1.25rem" />{{ home.id ? 'Enregistrer' : 'Créer' }}</button>
-      <button v-if="home.id && !home.owned" class="button bad" @click="remove"><Trash2 size="1.125rem" />Supprimer</button>
-      <p class="soft">{{ missing || (home.owned ? "Quelqu'un y habite : il ne peut pas être supprimé." : '') }}</p>
+      <button v-if="home.id" class="button bad" @click="remove"><Trash2 size="1.125rem" />Supprimer</button>
+      <p class="soft">{{ missing || (home.owned ? "Quelqu'un y habite." : '') }}</p>
     </footer>
   </Sheet>
 </template>

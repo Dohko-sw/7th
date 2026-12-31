@@ -171,6 +171,10 @@ pub struct SceneRun {
     pub pipelines_missing: u32,
     #[serde(default)]
     pub draws_avg: f32,
+    /// What loading the scene came to, before anything was measured; none in
+    /// runs of routes without a loading screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load: Option<crate::load::LoadReport>,
     /// ms of CPU per real frame, in order, 0 when unknown; empty in older runs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cpu_ms: Vec<f32>,
@@ -349,6 +353,7 @@ impl SceneRun {
             gpu_p99_ms,
             pipelines_missing: details.iter().filter(|d| waited_on_pipeline(d)).count() as u32,
             draws_avg: mean(details.iter().map(|d| d.draws.map(|n| n as f32))).unwrap_or(0.0),
+            load: None,
             cpu_ms: details.iter().map(|d| d.cpu_ms.unwrap_or(0.0)).collect(),
             gpu_ms: details.iter().map(|d| d.gpu_ms.unwrap_or(0.0)).collect(),
         }

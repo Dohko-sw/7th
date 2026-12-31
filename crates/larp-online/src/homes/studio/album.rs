@@ -9,17 +9,20 @@ use std::sync::OnceLock;
 
 use seventh_house::page::Picture;
 use seventh_house::{catalogue, vehicles};
+use seventh_proto::goods::{self, Good};
 
+use super::super::jpeg;
 use super::room::{self, Sight};
 use super::set::{self, Cut, Seen};
 use crate::photo::Frame;
 
-/// What the photos are of: the catalogue's objects, or the dealer's vehicles.
+/// What the photos are of: the catalogue's objects, the dealer's vehicles, or what the shops sell.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Kind {
     #[default]
     Pieces,
     Cars,
+    Goods,
 }
 
 impl Kind {
@@ -28,6 +31,7 @@ impl Kind {
         match self {
             Kind::Pieces => set::MADE,
             Kind::Cars => vehicles::PHOTOS,
+            Kind::Goods => goods::PHOTOS,
         }
     }
 
@@ -36,6 +40,22 @@ impl Kind {
         match self {
             Kind::Pieces => catalogue::find(key).is_some(),
             Kind::Cars => vehicles::photo_of(key).is_some(),
+            Kind::Goods => Good::of(key).is_some(),
+        }
+    }
+
+    /// Whether it comes from the server before anyone looks at it: not the clothes, which are
+    /// thousands.
+    pub fn comes_first(self, key: u64) -> bool {
+        self != Kind::Goods || !matches!(Good::of(key), Some(Good::Piece(_)))
+    }
+
+    /// For the log.
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Pieces => "objects",
+            Kind::Cars => "vehicles",
+            Kind::Goods => "goods",
         }
     }
 
@@ -45,6 +65,7 @@ impl Kind {
         let name = match self {
             Kind::Pieces => "home-pictures",
             Kind::Cars => "vehicle-pictures",
+            Kind::Goods => "shop-pictures",
         };
         format!("{name}-{}", self.made())
     }
@@ -67,13 +88,16 @@ pub(super) fn folder(kind: Kind) -> Option<PathBuf> {
 /// What is to be seen in a picture.
 pub(super) enum Shown {
     Pieces(Vec<Cut>),
-    Car(Sight),
+    /// One thing alone in the white room.
+    One(Sight),
 }
 
 pub(super) enum Errand {
     /// What there is.
     List,
     Read(Vec<u64>),
+    /// For our own menus ([`larp_ui::pictures`]).
+    Show(u64),
     /// Cuts the engine's picture and keeps the photos. The picture goes.
     /// `strict`: one too bright is to be taken again.
     Develop { picture: PathBuf, frame: Frame, shown: Shown, strict: bool },
@@ -88,6 +112,8 @@ pub(super) enum Errand {
 pub(super) enum Word {
     Listed { have: HashSet<u64>, none: HashSet<u64> },
     Read(Vec<Picture>),
+    /// Whether the menus have it.
+    Shown { key: u64, there: bool },
     /// Kept: what is new in the folder, and those of the picture that were not to be seen in it or
     /// were too bright.
     Kept { new: Vec<Picture>, unseen: Vec<u64>, burnt: Vec<u64> },
@@ -117,6 +143,7 @@ impl Album {
                 let word = match e {
                     Errand::List => list(&dir, kind),
                     Errand::Read(keys) => Word::Read(keys.into_iter().filter_map(|k| read(&dir, k)).collect()),
+                    Errand::Show(key) => Word::Shown { key, there: show(&dir, key) },
                     Errand::Develop { picture, frame, shown, strict } => develop(&dir, &picture, frame, &shown, strict),
                     Errand::Bytes(key) => Word::Bytes { key, jpeg: whole(&dir, key) },
                     Errand::Keep { key, jpeg } => match keep(&dir, key, &jpeg) {
@@ -181,6 +208,29 @@ fn read(dir: &Path, key: u64) -> Option<Picture> {
     Some(Picture { key, picture: Some(super::super::url(&whole(dir, key)?)) })
 }
 
+/// Laid out as the menus' photos are.
+fn show(dir: &Path, key: u64) -> bool {
+    let Some((rgb, w, h)) = whole(dir, key).and_then(|j| jpeg::decode(&j, room::WIDE * room::TALL)) else { return false };
+    larp_ui::pictures::put(key, &fitted(&rgb, w, h, larp_ui::pictures::WIDE, larp_ui::pictures::TALL))
+}
+
+/// Stretched to another size, each point the mean of those it covers.
+fn fitted(rgb: &[u8], w: usize, h: usize, to_w: usize, to_h: usize) -> Vec<u8> {
+    const N: usize = 3;
+    let mut out = Vec::with_capacity(to_w * to_h * 4);
+    for i in 0..to_w * to_h {
+        let mut of = [0usize; 3];
+        for s in 0..N * N {
+            let at = |v: usize, s: usize, n: usize, to: usize| ((v * N + s) * 2 + 1) * n / (to * N * 2);
+            let from = at(i / to_w, s / N, h, to_h) * w + at(i % to_w, s % N, w, to_w);
+            (0..3).for_each(|c| of[c] += usize::from(rgb[from * 3 + c]));
+        }
+        out.extend(of.map(|v| (v / (N * N)) as u8));
+        out.push(255);
+    }
+    out
+}
+
 fn keep(dir: &Path, key: u64, jpeg: &[u8]) -> Result<Picture, String> {
     std::fs::create_dir_all(dir)
         .and_then(|()| write(&file(dir, key, PHOTO), jpeg))
@@ -204,7 +254,7 @@ fn develop(dir: &Path, picture: &Path, frame: Frame, shown: &Shown, strict: bool
     let done = raw.map_err(|e| e.to_string()).and_then(|raw| {
         let done = match shown {
             Shown::Pieces(cuts) => set::develop(&raw, frame, cuts, strict),
-            Shown::Car(sight) => room::develop(&raw, frame, sight, strict),
+            Shown::One(sight) => room::develop(&raw, frame, sight, strict),
         };
         done.map_err(String::from)
     });
@@ -214,11 +264,11 @@ fn develop(dir: &Path, picture: &Path, frame: Frame, shown: &Shown, strict: bool
     };
     let keys: Vec<u64> = match shown {
         Shown::Pieces(cuts) => cuts.iter().map(|c| c.key).collect(),
-        Shown::Car(sight) => vec![sight.key],
+        Shown::One(sight) => vec![sight.key],
     };
     match shown {
         Shown::Pieces(cuts) => tracing::info!("online: homes: a picture of {} objects: {}", cuts.len(), cut.says),
-        Shown::Car(sight) => tracing::info!("online: homes: a picture of vehicle {:016x}: {}", sight.key, cut.says),
+        Shown::One(sight) => tracing::info!("online: homes: a picture of {:016x}: {}", sight.key, cut.says),
     }
     if let Some(why) = cut.blank {
         return Word::Blank { keys, why };

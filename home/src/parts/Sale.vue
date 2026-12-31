@@ -9,8 +9,8 @@ import Tier from '@/parts/Tier.vue'
 import { money, spaced } from '@/store'
 
 export interface Sale { shell: number; name: string; about: string; price: number; base: boolean; tier: number; rent: number; sale: boolean }
-/** `zone`: it has grounds, so it may be a house of the map. */
-const props = defineProps<{ home: HomeForm; zone: boolean }>()
+/** `zone`: it has grounds, so it may be a building of the map; `door`: a way in of ours is placed. */
+const props = defineProps<{ home: HomeForm; zone: boolean; door?: boolean }>()
 const emit = defineEmits<{ change: [sale: Sale, missing: string] }>()
 
 const { home } = props
@@ -24,8 +24,15 @@ const price = computed(() => number(form.price))
 const rent = computed(() => (form.let && !form.base ? number(form.rent) : 0))
 const sale = computed(() => form.sale || form.base)
 const world = computed(() => form.shell === NO_SHELL)
-/** Whoever lives there keeps what they have: a house of the map, or an interior of ours. */
-const inTown = computed(() => (home.owned ? home.shell === NO_SHELL : !form.base))
+/** Whoever lives there keeps what they have: a building of the map, or an interior of ours. */
+const inTown = !home.owned || home.shell === NO_SHELL
+/** A new base has an interior once a way into it is placed, until one is chosen here. */
+let chose = home.id !== 0 || !home.base || props.door === undefined
+watch(() => props.door, (door) => { if (!chose) form.shell = door ? home.shell : NO_SHELL }, { immediate: true })
+function choose(shell: number): void {
+  chose = true
+  form.shell = shell
+}
 const ours = computed(() => !(home.owned && home.shell === NO_SHELL))
 /** Why it cannot be saved yet. */
 const missing = computed(() => {
@@ -34,8 +41,7 @@ const missing = computed(() => {
   if (form.let && !form.base && !rent.value) return 'Donne le loyer par jour.'
   if (rent.value > MOST_RENT) return `Le loyer va jusqu'à ${money(MOST_RENT)} par jour.`
   if (price.value > MOST_PRICE) return `Le prix va jusqu'à ${money(MOST_PRICE)}.`
-  if (world.value && form.base) return 'Une base a besoin d’un intérieur à toi.'
-  if (world.value && !props.zone) return 'Dessine la zone autour de la maison.'
+  if (world.value && !props.zone) return 'Dessine la zone autour du bâtiment.'
   if (!world.value && !props.home.shells.some((s) => s.id === form.shell)) return 'Choisis un intérieur.'
   return ''
 })
@@ -77,12 +83,12 @@ const BUYERS = [
       <p v-if="!props.home.shells.length && !inTown" class="soft none">Aucun intérieur : dessine-en un d'abord.</p>
       <ul>
         <li v-if="inTown">
-          <button :class="{ on: world }" @click="form.shell = NO_SHELL">
-            <MapPinned size="1.125rem" /><span>La maison de la ville<small class="soft">On entre par sa vraie porte.</small></span><Check v-if="world" size="1.125rem" />
+          <button :class="{ on: world }" @click="choose(NO_SHELL)">
+            <MapPinned size="1.125rem" /><span>{{ form.base ? 'Le bâtiment de la ville' : 'La maison de la ville' }}<small class="soft">On entre par ses vraies portes.</small></span><Check v-if="world" size="1.125rem" />
           </button>
         </li>
         <li v-for="s in ours ? props.home.shells : []" :key="s.id">
-          <button :class="{ on: s.id === form.shell }" @click="form.shell = s.id">
+          <button :class="{ on: s.id === form.shell }" @click="choose(s.id)">
             <House size="1.125rem" /><span class="one-line">{{ s.name }}</span><Check v-if="s.id === form.shell" size="1.125rem" />
           </button>
         </li>

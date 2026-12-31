@@ -45,19 +45,22 @@ frame's time goes, so it has to say more than an FPS.
   is a single ASCII token, so the zone names stay upstream's and
   `route::zone_label` maps them to French: `highway_cars_noon` reads
   `Autoroute sous la pluie`, unknown names read with spaces). The
-  built-in route, `leonida-7th-v2` (`Leonida 7th`, 2026-12-29), is 7 scenes of
-  10 measured seconds: 2 s + 5 s + 6 x 3 s of settle + 7 x 12 s of flight =
-  109 s, and up to 2 s more per scene while textures still come in. In order:
+  built-in route, `leonida-7th-v3` (`Leonida 7th`, 2026-12-31), is 7 scenes of
+  10 measured seconds, each loaded behind a full-screen loading screen before
+  it is flown (`load 1.0 25`, section 4.0): 7 x 12 s of flight and, on a PC
+  that loads quickly, about 6,5 s of loading per scene, so about 2 min 10 s.
+  In order:
   `highway_cars_noon` (28 m/s), `downtown_glass_noon`
   (14 m/s), `coast_beach_water_sand` (9 m/s) and `balcony_ferns_foliage` under
   noon rain, `port_harbor_boats` at a clear 5:00 (12 m/s),
   `nightclub_nine1nine_vault` at 22:30 in the rain (9 m/s) and
-  `downtown_rt_mirrors` in the 21:30 thunderstorm. The paths are those of the
+  `downtown_storm_night` in the 21:30 thunderstorm (14 m/s; it replaces the
+  mirrors scene, whose camera stood still). The paths are those of the
   first route (10 scenes, 192 s), which made stutter of its own: 54 and
   108 m/s, time and weather changed in mid-scene, measured from the first
   frame after a jump. `lead 2.0` is new in the route format: the first seconds
   of every zone are flown, not measured, while the camera picks up speed (a
-  zone's seconds include them). Runs of the two routes do not compare: their
+  zone's seconds include them). Runs of the three routes do not compare: their
   `route_hash` differs.
   `LARP_BENCH_ROUTE=<file>` keeps working as before (QA mode: no recording,
   no screens).
@@ -75,8 +78,10 @@ it by path `../../../crates/larp-bench`). Modules:
   (French name, text), `zone_label(name)` and `route_hash(text)` (FNV-1a of
   the text without line endings, the `route_hash` of a run).
 - `flight`: what the flight and the recorder share: `Hooks` (section 4.1,
-  with `Hooks::NONE` for QA mode), `FlightPhase` (`Waiting`, `Settling`,
-  `Flying`, `Done`) and `Progress`.
+  with `Hooks::NONE` for QA mode), `FlightPhase` (`Waiting`, `Loading`,
+  `Settling`, `Flying`, `Done`) and `Progress`.
+- `load`: when a scene is loaded (`LoadGate`, section 4.0) and what its load
+  came to (`LoadReport`, saved as `SceneRun::load`).
 - `stats`: `Stats::of`, percentiles, 1 % and 0,1 % lows, `cap()`, `hitches`,
   `microstutters` (handed-over variant only: we have no screen times), as in
   VItals `stats.rs`; `p99(values)` for the CPU and GPU percentiles.
@@ -121,6 +126,30 @@ Where VItals code is ported, the file header says so and `LICENSE-VITALS`
 holds the MIT notice. Tests of the ported logic come along.
 
 ## 4. Engine flow
+
+### 4.0 The load of a scene
+
+A route with a `load <calm s> <longest s>` line has no settle. For each scene:
+
+1. The loading screen covers the picture; the camera only jumps 0,35 s later.
+2. Behind it the camera goes over the scene's whole path in 3 s and back in
+   1,5 s, which asks the title for all the scene shows. Back is a flight too:
+   a jump would load again.
+3. At the start, it waits until the world is calm for the first number of
+   seconds: the ground is there, no pipeline is being made or waiting, no
+   hitch, and new textures come at under 5 % of the most seen in this load
+   (never under 8 nor over 40 a second, since a street always asks for some).
+4. The flight starts in that same tick, and the screen fades off while the
+   camera picks up speed (`lead`), before anything is measured.
+
+After the second number of seconds it leaves anyway; the run then says how
+many scenes left early. Nothing of steps 1 to 3 is in any figure: the recorder
+drops these presents, the live strip included. `play.log.err` has a
+`bench_route: zone N '...' loaded in ...` line per scene.
+
+Frame generation is held off for the run (`dlssfg::hold`) and given back when
+it ends, stops or fails; the run is saved with it off and says so. The one
+exception is the run that confirms frame generation as a proposed setting.
 
 `crates/larp-gpu/src/overlay/bench.rs` (new, `pub mod bench` in
 `overlay/mod.rs`, re-exported as `larp_gpu::bench`):

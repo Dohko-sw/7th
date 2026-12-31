@@ -1,38 +1,56 @@
 <script setup lang="ts">
 // The outside of a base or of a home, drawn over the world from above: one step after the other, then its sale.
-import { Camera, Check, CheckCheck, DoorOpen, KeyRound, RotateCcw, RotateCw, Scan, SquareDashed, SquareParking, Tag, Trash2, Warehouse } from 'lucide-vue-next'
+import { Archive, Building2, Camera, Check, CheckCheck, DoorOpen, KeyRound, RotateCcw, RotateCw, Scan, SquareDashed, SquareParking, Tag, Trash2, Warehouse } from 'lucide-vue-next'
 import { computed, onMounted, ref } from 'vue'
 import { ask, say } from '@/host'
-import { MOST_SPOTS, type HomeForm, type SiteView, type Step } from '@/messages'
+import { MOST_CHESTS, MOST_SPOTS, NO_SHELL, type HomeForm, type SiteView, type Step } from '@/messages'
+import Flats from '@/parts/Flats.vue'
 import Ground from '@/parts/Ground.vue'
 import Sale, { type Sale as Sold } from '@/parts/Sale.vue'
-import { attempt, filming, lay, onLeave, photos, question, tell } from '@/store'
+import { attempt, counted, filming, lay, onLeave, photos, question, tell } from '@/store'
 
 const props = defineProps<{ view: SiteView; home: HomeForm }>()
-const STEPS: { is: Step; icon: typeof Tag; label: string; about: string; must?: boolean }[] = [
+const STEPS: { is: Step; icon: typeof Tag; label: string; about: string }[] = [
   { is: 'zone', icon: SquareDashed, label: 'Zone', about: 'Clique au sol tout autour du terrain, puis reclique sur le premier point.' },
   { is: 'doors', icon: KeyRound, label: 'Portes à clé', about: "Clique sur les portes à verrouiller. Celui qui achète ou loue a la clé pour les ouvrir et les fermer." },
-  { is: 'door', icon: DoorOpen, label: 'Entrée', about: 'Clique devant la porte du bâtiment : la flèche montre par où tu ressors.', must: true },
+  { is: 'door', icon: DoorOpen, label: 'Entrée', about: 'Clique devant la porte du bâtiment : la flèche montre par où tu ressors.' },
   { is: 'garage', icon: Warehouse, label: 'Garage', about: 'Clique là où tu veux ranger et ressortir les véhicules.' },
-  { is: 'exit', icon: Scan, label: 'Sortie des véhicules', about: 'Clique là où les véhicules sortent du garage, et garde le clic pour tourner la flèche vers leur avant.' },
+  { is: 'exit', icon: Scan, label: 'Sortie', about: 'Clique là où les véhicules sortent du garage, et garde le clic pour tourner la flèche vers leur avant.' },
   { is: 'spots', icon: SquareParking, label: 'Parking', about: 'Clique pour poser une place : le véhicule que tu y laisses reste visible, fermé à clé, et personne ne monte dedans.' },
+  { is: 'chest', icon: Archive, label: 'Stockage', about: 'Clique au sol là où s’ouvre le stockage de tous ceux qui ont les clés.' },
+  { is: 'flats', icon: Building2, label: 'Apparts', about: "Partage le bâtiment : chaque appart est à une seule personne, choisie par celui qui a le bâtiment. Lui aussi garde les clés." },
   { is: 'sale', icon: Tag, label: 'Offre', about: "Choisis l'intérieur, le prix, le loyer et la photo." },
 ]
 const SPOT_KEYS: [string, string][] = [
   ['R ou clic gardé', 'tourner la place'],
   ['Suppr', 'la retirer'],
 ]
-const now = computed(() => STEPS.findIndex((s) => s.is === props.view.step))
-const step = computed(() => STEPS[now.value])
-const steps = computed(() => STEPS.map((s) => ({ ...s, says: says(s.is), done: done(s.is) })))
+/** What is placed for one flat is under the step of them all. */
+const at = computed<Step>(() => (props.view.flat ? 'flats' : props.view.step))
+const now = computed(() => STEPS.findIndex((s) => s.is === at.value))
+/** A house of the map with its own way in: ours is not needed. */
+const walkIn = computed(() => (sold.value?.shell ?? props.home.shell) === NO_SHELL)
+const WALK_IN = "Passe cette étape si on entre par la vraie porte. La maison s'achète alors à ses portes à clé, ou depuis le téléphone."
+const COMMON = "Clique là où tout le groupe entre dans l'intérieur commun. Passe cette étape s'il n'y en a pas : on entre alors par les vraies portes."
+const step = computed(() => {
+  const s = STEPS[now.value]
+  // The one that is open says what to do itself.
+  if (props.view.flat) return { ...s, about: '' }
+  if (s.is !== 'door') return s
+  return { ...s, about: (sold.value?.base ?? props.home.base) ? COMMON : walkIn.value ? WALK_IN : s.about }
+})
+const must = (s: Step): boolean => s === 'door' && !walkIn.value
+const steps = computed(() => STEPS.map((s) => ({ ...s, about: s.is === step.value.is ? step.value.about : s.about, says: says(s.is), done: done(s.is) })))
 const done = (s: Step): boolean =>
-  ({ zone: props.view.closed, doors: props.view.keys > 0, door: props.view.door, garage: props.view.garage, exit: props.view.exit, spots: props.view.spots > 0, sale: false })[s]
+  ({ zone: props.view.closed, doors: props.view.keys > 0, door: props.view.door, garage: props.view.garage, exit: props.view.exit, spots: props.view.spots > 0, chest: props.view.chests > 0, flats: props.view.flats.length > 0, way: false, sale: false })[s]
 const says = (s: Step): string => {
   if (s === 'zone') return props.view.closed ? `${props.view.area} m²` : props.view.corners ? `${props.view.corners} points` : 'Facultatif'
   if (s === 'doors') return props.view.keys ? `${props.view.keys} sur ${props.view.found}` : 'Facultatif'
   if (s === 'sale') return sold.value?.name || 'À remplir'
   if (s === 'spots') return props.view.spots ? `${props.view.spots} sur ${MOST_SPOTS}` : 'Facultatif'
-  if (s === 'door') return done(s) ? 'Placée' : 'À placer'
+  if (s === 'chest') return props.view.chests ? `${props.view.chests} sur ${MOST_CHESTS}` : 'Facultatif'
+  if (s === 'flats') return props.view.flats.length ? counted(props.view.flats.length, 'appart', 'apparts') : 'Facultatif'
+  if (s === 'door') return done(s) ? 'Placée' : must(s) ? 'À placer' : 'Facultatif'
   return done(s) ? (s === 'exit' ? 'Placée' : 'Placé') : 'Facultatif'
 }
 /** Those that point somewhere. */
@@ -51,7 +69,7 @@ async function shoot(): Promise<void> {
   const went = await attempt(() => ask('home.photo', {}))
   if (went === undefined) filming.value = false
 }
-const why = computed(() => props.view.refused || missing.value)
+const why = computed(() => props.view.refused || (must('door') && !props.view.door ? "Place l'entrée devant le bâtiment, ou choisis d'entrer par ses vraies portes." : missing.value))
 const busy = ref(false)
 async function save(): Promise<void> {
   if (!sold.value || why.value) return tell(why.value)
@@ -75,21 +93,22 @@ onMounted(() => onLeave(leave))
 </script>
 
 <template>
-  <Ground :title="home.id ? home.name : home.base ? 'Nouvelle base' : home.shell ? 'Nouveau logement' : 'Nouvelle maison'" :steps="steps" :view="view" :keys="view.step === 'spots' ? SPOT_KEYS : []" @leave="leave">
-    <p v-if="view.step === 'doors' && !view.found" class="soft">{{ view.closed ? 'Aucune porte ici pour le moment. Approche la caméra du bâtiment.' : 'Dessine d’abord la zone autour du bâtiment.' }}</p>
-    <div v-if="view.step !== 'sale'" class="tools">
+  <Ground :title="home.id ? home.name : home.base ? 'Nouvelle base' : home.shell ? 'Nouveau logement' : 'Nouvelle maison'" :steps="steps" :view="{ ...view, step: at }" :keys="view.step === 'spots' ? SPOT_KEYS : []" @leave="leave">
+    <Flats v-if="at === 'flats'" :view="view" :shells="home.shells" />
+    <p v-if="at === 'doors' && !view.found" class="soft">{{ view.closed ? 'Aucune porte ici pour le moment. Approche la caméra du bâtiment.' : 'Dessine d’abord la zone autour du bâtiment.' }}</p>
+    <div v-if="at !== 'sale' && at !== 'flats'" class="tools">
       <button v-if="view.step === 'doors'" class="button" :disabled="!view.found || view.keys === view.found" @click="lay({ do: 'all' })"><CheckCheck size="1.125rem" />Toutes les portes</button>
       <template v-if="turns">
         <button class="button square" title="Tourner à gauche (R)" :disabled="!done(view.step)" @click="lay({ do: 'turn', by: 15 })"><RotateCcw size="1.25rem" /></button>
         <button class="button square" title="Tourner à droite (Maj R)" :disabled="!done(view.step)" @click="lay({ do: 'turn', by: -15 })"><RotateCw size="1.25rem" /></button>
       </template>
-      <button class="button bad" :disabled="view.step === 'zone' ? !view.corners : !done(view.step)" @click="lay({ do: view.step === 'spots' ? 'delete' : 'clear' })">
+      <button class="button bad" :disabled="view.step === 'zone' ? !view.corners : !done(view.step)" @click="lay({ do: ['spots', 'chest'].includes(view.step) ? 'delete' : 'clear' })">
         <Trash2 size="1.125rem" />{{ view.step === 'zone' ? 'Effacer la zone' : 'Retirer' }}
       </button>
     </div>
     <!-- Kept while another step is shown: what is written stays. -->
     <div v-show="view.step === 'sale'" class="sell">
-      <Sale :home="home" :zone="view.closed" @change="sell" />
+      <Sale :home="home" :zone="view.closed" :door="view.door" @change="sell" />
       <div class="photo" :class="{ empty: !photo }">
         <img v-if="photo" :src="photo" alt="" />
         <p v-else class="soft">Place la caméra devant le bâtiment, puis prends la photo.</p>
@@ -103,7 +122,7 @@ onMounted(() => onLeave(leave))
       </template>
       <template v-else>
         <p v-if="view.crowded || (home.id && why)" class="soft">{{ why }}</p>
-        <button class="button" :class="{ main: !home.id }" :disabled="step.must && !done(step.is)" @click="go(STEPS[now + 1].is)">Suivant : {{ STEPS[now + 1].label.toLowerCase() }}</button>
+        <button class="button" :class="{ main: !home.id }" :disabled="must(step.is) && !done(step.is) && !home.base" @click="go(STEPS[now + 1].is)">Suivant : {{ STEPS[now + 1].label.toLowerCase() }}</button>
         <!-- One that is there already may be kept from any step. -->
         <button v-if="home.id" class="button main" :disabled="!view.dirty || !!why || busy" @click="save"><Check size="1.25rem" />{{ busy ? 'Envoi…' : 'Enregistrer' }}</button>
       </template>

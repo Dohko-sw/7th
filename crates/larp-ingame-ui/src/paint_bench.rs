@@ -14,6 +14,7 @@ use crate::paint::{
     Cue, PROMPT_H, PROMPT_KEY_TYPE, PROMPT_TYPE, View, WHITE, backdrop, faded, prompt_glyph, prompt_item,
     prompt_plate,
 };
+use crate::prewarm;
 use crate::shell::node;
 
 /// The live strip at the bottom of the screen: 196 design px (zone line, trace,
@@ -176,6 +177,58 @@ fn fps_text(fps: f32) -> Line<16> {
 
 fn count_text(n: u32) -> Line<16> {
     Line::format(format_args!("{n}"))
+}
+
+const LOADING_TITLE: &str = "CHARGEMENT DU MONDE";
+const LOADING_HELP: &str = "La caméra part dès que la scène est chargée. Rien n'est mesuré avant.";
+/// From the title's baseline down to the scene's name, and from there to the bar.
+const LOADING_NAME_GAP: f32 = 58.0;
+const LOADING_BAR_GAP: f32 = 34.0;
+
+/// The screen while a run is on: the loading screen over the whole picture until the scene is
+/// loaded, the live strip under it as it comes off.
+pub(crate) fn live(p: &mut Painter, v: &View, bench: Option<&BenchState>) {
+    let cover = bench.map_or(0.0, |b| b.cover.value(v.t).clamp(0.0, 1.0));
+    if cover < 1.0 {
+        live_strip(p, v, bench);
+    }
+    if cover > crate::paint::VISIBLE
+        && let Some(b) = bench
+    {
+        loading_screen(p, v, b, cover);
+    }
+}
+
+/// The launcher's backdrop, opaque, with the logo, the scene and how far its load is.
+fn loading_screen(p: &mut Painter, v: &View, b: &BenchState, level: f32) {
+    let (fw, fh) = (p.full_w(), p.full_h());
+    p.set_opacity(level);
+    backdrop(p, Rect::new(0.0, 0.0, fw, fh));
+    let bar = prewarm::boot_bar(fw, fh);
+    let cx = fw * 0.5;
+    let name_y = bar.y - LOADING_BAR_GAP;
+    let title_y = name_y - LOADING_NAME_GAP;
+    p.logo(cx - prewarm::LOGO * 0.5, title_y - prewarm::LOGO_GAP - prewarm::LOGO, prewarm::LOGO);
+    p.text_center(LOADING_TITLE, cx, title_y, prewarm::HEADING, prewarm::TITLE_INK);
+    let empty = Default::default();
+    let s = b.snapshot.as_ref().unwrap_or(&empty);
+    let name = if s.scene_name.is_empty() { "Benchmark" } else { s.scene_name.as_str() };
+    p.text_center(name, cx, name_y, SCENE_NAME, vd::TEXT);
+
+    let load = b.load.value(v.t).clamp(0.0, 1.0);
+    p.rect(bar, prewarm::TRACK, prewarm::BAR_RADIUS);
+    let w = bar.w * load;
+    if w >= 1.0 {
+        let fill = Rect::new(bar.x, bar.y, w, bar.h);
+        p.gradient(fill, [prewarm::FILL, prewarm::FILL, prewarm::FILL_LIGHT], 90.0, prewarm::BAR_RADIUS.min(w * 0.5));
+    }
+    let y = bar.bottom() + prewarm::READOUT_GAP + prewarm::PERCENT.size * 0.72;
+    p.text(bench::scene_line(s).as_str(), bar.x, y - 4.0, prewarm::COUNT, prewarm::COUNT_INK, true);
+    let percent: Line<8> = Line::format(format_args!("{:.0}%", load * 100.0));
+    p.text_right(percent.as_str(), bar.right(), y, prewarm::PERCENT, prewarm::PERCENT_INK, true);
+    p.text_center(LOADING_HELP, cx, y + prewarm::HELP_GAP, prewarm::HELP, vd::TEXT_DIM);
+    screen_prompts(p, v.device, &[("Échap", Some(Cue::Back), "Arrêter")]);
+    p.set_opacity(1.0);
 }
 
 /// The live strip while a run is on, and the small `Échap Arrêter` prompt above it:

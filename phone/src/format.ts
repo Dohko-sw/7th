@@ -24,3 +24,7 @@ export function when(at: number): string {
   if (d.toDateString() === today.toDateString()) return 'Hier'
   return d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })
 }
+
+/** What a flat has, in words. */
+export const flatHas = (f: { doors: number; inside: boolean; chest: boolean }): string =>
+  [f.doors && (f.doors === 1 ? '1 porte' : `${f.doors} portes`), f.inside && 'intérieur', f.chest && 'stockage'].filter(Boolean).join(', ')

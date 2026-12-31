@@ -6748,7 +6748,9 @@ impl State {
         if !ok {
             return false;
         }
-        if let Some(target) = p.vignette_cb {
+        if p.pc_meta().is_none()
+            && let Some(target) = p.vignette_cb
+        {
             self.apply_vignette_cb_override(list, p, compute, target);
         }
         true
@@ -9023,6 +9025,7 @@ impl State {
         if let Some(stage) = p.stages.first() {
             let program = stage.shader.hash.as_str();
             self.capture_resolve_camera(list, program, crate::rrhit::ResolveDispatch::Direct([x, y, z]));
+            self.capture_glass_surface(program);
             self.capture_live_ic(program);
             crate::rt_telemetry_dump::maybe_dump(program, self.heaps[0], |slot| match self.roots_ref(true).get(slot) {
                 Some(Root::Table(base)) => Some(*base),
@@ -9074,7 +9077,36 @@ impl State {
             list.bump_indirect_epoch();
             c.clear();
         }
+        self.smooth_fog(list, p);
         self.local_dispatched += 1;
+    }
+
+    /// Right after the title's fog reconstruction (`fog_smooth`).
+    fn smooth_fog(&mut self, list: &HostList, p: &HostPipeline) {
+        use crate::{descriptor, rrdecode::frontdoor::fog, rrhit};
+        let Some(program) = p.stages.first().map(|stage| stage.shader.hash.as_str()) else { return };
+        let Some(entries) = fog::table_dwords(program) else { return };
+        if !fog::enabled() || self.heaps[0] == 0 {
+            return;
+        }
+        let heap = descriptor::heap(self.heaps[0] as This);
+        if heap.samplers() {
+            return;
+        }
+        let Some(&Root::Table(base)) = self.roots_ref(true).get(fog::TABLE) else { return };
+        let [depth, light, clear] = entries.map(|entry| {
+            let view = rrhit::checked_descriptor_handle(base, entry, heap.start, heap.end())
+                .and_then(|handle| descriptor::view_safe(handle, heap.owns_memory()))?;
+            match descriptor::host::placed_texture(&view).unwrap_or(view) {
+                descriptor::View::Shader(texture, _) | descriptor::View::Unordered(texture, ..) if texture != 0 => Some(texture),
+                _ => None,
+            }
+        });
+        if let (Some(depth), Some(light), Some(clear)) = (depth, light, clear)
+            && fog::smooth(list, fog::Bound { depth, light, clear })
+        {
+            self.after_foreign(list);
+        }
     }
 
     fn run_uber(&self, list: &HostList, p: Option<&HostPipeline>, compute: bool, command: impl Fn()) {
@@ -14235,6 +14267,24 @@ impl State {
         }
     }
 
+    fn capture_glass_surface(&self, program: &str) {
+        use crate::{descriptor, rrdecode::frontdoor::glass, rrhit};
+        if program != glass::PREPASS || self.heaps[0] == 0 || !glass::wanted() || !crate::dlss::rr_active() {
+            return;
+        }
+        let heap = descriptor::heap(self.heaps[0] as This);
+        if heap.samplers() {
+            return;
+        }
+        let Some(Root::Table(base)) = self.roots_ref(true).get(glass::SURFACE.0) else { return };
+        let view = rrhit::checked_descriptor_handle(*base, glass::SURFACE.1, heap.start, heap.end())
+            .and_then(|handle| descriptor::view_safe(handle, heap.owns_memory()));
+        let Some(view) = view else { return };
+        if let descriptor::View::Shader(texture, _) = descriptor::host::placed_texture(&view).unwrap_or(view) {
+            glass::note_surface(texture);
+        }
+    }
+
     fn capture_live_ic(&self, program: &str) {
         if program != crate::rt_telemetry_dump::IC_SHADER_HASH
             || self.heaps[0] == 0
@@ -14700,6 +14750,7 @@ impl State {
         list.mark_work();
         if kind == DISPATCH && let Some(stage) = p.stages.first() {
             self.capture_resolve_camera(list, stage.shader.hash.as_str(), crate::rrhit::ResolveDispatch::Indirect { max, counted: count.is_some() });
+            self.capture_glass_surface(stage.shader.hash.as_str());
         }
         let count_resource = counter.as_ref().map(|(s, _)| &s.buffer);
         let count_offset = counter.as_ref().map_or(0, |(s, at)| s.offset(*at));
@@ -14788,6 +14839,7 @@ impl State {
                 list.bump_indirect_epoch();
                 c.clear();
             }
+            self.smooth_fog(list, bound_p);
             self.local_dispatched += 1;
         } else {
             self.local_drawn += 1;
@@ -15359,7 +15411,7 @@ const COMPOSITE_CB4_PATCH_START: usize = 592;
 /// Exclusive byte end in PostFX CB4 (through `CB1(800)` gradient min floor at `0x320..0x324`).
 #[cfg(test)]
 const COMPOSITE_CB4_PATCH_END: usize = 804;
-const COMPOSITE_CB4_PATCH_LEN: usize = 212;
+pub(super) const COMPOSITE_CB4_PATCH_LEN: usize = 212;
 
 /// Mathematically proven identity constants for `CB4(592..804)` in all 12 `PS_Composite*_97148495`
 /// shaders when Vignette (Dark Edges) is off:
@@ -15412,7 +15464,7 @@ const fn build_composite_cb4_patch_bytes() -> [u8; COMPOSITE_CB4_PATCH_LEN] {
     out
 }
 
-const COMPOSITE_CB4_PATCH_BYTES: [u8; COMPOSITE_CB4_PATCH_LEN] = build_composite_cb4_patch_bytes();
+pub(super) const COMPOSITE_CB4_PATCH_BYTES: [u8; COMPOSITE_CB4_PATCH_LEN] = build_composite_cb4_patch_bytes();
 
 #[cold]
 fn append_composite_override_table(

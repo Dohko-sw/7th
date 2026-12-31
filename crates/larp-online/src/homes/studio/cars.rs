@@ -357,6 +357,7 @@ impl Cars {
                     self.wanted.insert(key);
                 }
             }
+            Word::Shown { .. } => {}
             Word::Bytes { key, jpeg } => self.share.read(key, jpeg),
             Word::Came(p) => {
                 self.have.insert(p.key);
@@ -735,7 +736,7 @@ impl Cars {
             Step::Taking { path, asked, until } => {
                 if asked && path.is_file() {
                     if let Some(a) = &self.album {
-                        a.ask(Errand::Develop { picture: path, frame: room::frame(aspect), shown: Shown::Car(run.sight), strict: !run.last_round });
+                        a.ask(Errand::Develop { picture: path, frame: room::frame(aspect), shown: Shown::One(run.sight), strict: !run.last_round });
                         self.out += 1;
                     }
                     run.job.sides.pop();

@@ -30,10 +30,10 @@ mod hand;
 mod hollows;
 mod overlay;
 mod pick;
-mod place;
+pub(crate) mod place;
 mod ray;
 mod say;
-mod stairs;
+pub(crate) mod stairs;
 mod storeys;
 mod swing;
 #[cfg(test)]
@@ -57,6 +57,7 @@ pub use arena::View as ArenaView;
 pub use yard::{Do as YardDo, Step as YardStep, View as YardView, Yard, GARAGE_RING_M};
 
 use crate::page::{Do, Face, Set, Tool, Walls};
+use crate::ready::Model;
 use crate::plan::{FLIGHTS, HEIGHTS, Item, Light, Opening, Plan, Stair, Stash};
 use crate::hollow::{Hollow, Layer};
 use crate::uses::Use;
@@ -243,10 +244,11 @@ pub struct Editor {
     ready: Option<Ready>,
 }
 
-/// The ready-made flat ([`crate::ready`]) while its furniture finds its place: how large it is
+/// A ready-made interior ([`crate::ready`]) while its furniture finds its place: how large it is
 /// comes from the game bit by bit.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 struct Ready {
+    model: &'static Model,
     /// Some size came since it was last laid out.
     news: bool,
     /// Seconds since then, and since it was begun.
@@ -272,15 +274,15 @@ fn tidy(mut house: Plan) -> Plan {
 }
 
 impl Editor {
-    /// On the ready-made flat, not saved yet.
-    pub fn ready() -> Editor {
-        let mut e = Editor::new(crate::ready::plan(body::Size::guess_of));
+    /// On a ready-made interior, not saved yet.
+    pub fn ready(model: &'static Model) -> Editor {
+        let mut e = Editor::new(model.plan(body::Size::guess_of));
         e.saved = Plan::default();
-        e.ready = Some(Ready::default());
+        e.ready = Some(Ready { model, news: false, waited: 0.0, age: 0.0 });
         e
     }
 
-    /// Lays the ready-made flat out with the sizes that are known by now, until all are, or until
+    /// Lays it out with the sizes that are known by now, until all are, or until
     /// the player changes something: from then on it is theirs.
     fn lay(&mut self, seconds: f32) {
         let Some(r) = &mut self.ready else { return };
@@ -292,12 +294,12 @@ impl Editor {
         }
         let over = self.unknown().is_empty() || r.age > LAID_FOR;
         if r.news && (over || r.waited > LAID_EVERY) && self.hold == Hold::No {
-            let house = tidy(crate::ready::plan(|m| self.sizes.of(m)));
+            let house = tidy(r.model.plan(|m| self.sizes.of(m)));
             if house != self.house {
                 self.house = house;
                 self.changed();
             }
-            self.ready = Some(Ready { news: false, waited: 0.0, age: r.age });
+            self.ready = Some(Ready { news: false, waited: 0.0, ..r });
         } else if over && !r.news {
             self.ready = None;
         }

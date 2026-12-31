@@ -2,15 +2,16 @@
 // crates/seventh-house/src/estate.rs.
 import { computed, reactive } from 'vue'
 import { ask, onPush, say } from '../../host'
+import type { Flat } from '../../store'
 import { places } from './places'
 
 export type Home = { id: number; name: string; about: string; photo: boolean; at: [number, number]; world: boolean; garage: boolean; spots: number }
 /** No price: only for rent. No rent, for a day: only for sale. */
 export type Ad = Home & { price: number | null; rent: number | null }
-/** `of`: whose it is, when one only has a double of the keys. `left`: seconds of rent. */
-export type Mine = Home & { of: string | null; left: number | null; rent: number; back: number }
+/** `of`: whose it is, when one only has a double of the keys, or a flat there (`flat`). `left`: seconds of rent. */
+export type Mine = Home & { of: string | null; left: number | null; rent: number; back: number; flat?: boolean; flats?: Flat[] }
 export type Estate = { money: number; bank: number; ads: Ad[]; mine: Mine[]; most: number }
-export type Layer = { kind: 'ad'; id: number } | { kind: 'mine'; id: number } | { kind: 'pay'; id: number; way: 'buy' | 'rent' }
+export type Layer = { kind: 'ad'; id: number } | { kind: 'mine'; id: number } | { kind: 'pay'; id: number; way: 'buy' | 'rent' } | { kind: 'flat'; id: number; flat: number }
 
 /** How many days are paid at once, and the most one has ahead. */
 export const TERMS = [1, 3, 7]
@@ -99,6 +100,8 @@ export async function pay(home: number, way: 'buy' | 'rent', days: number, sum: 
 export async function leave(m: Mine): Promise<void> {
   if (await run('est.leave', { id: m.id })) agency.layers = []
 }
+/** A flat to someone or, for null, taken back. */
+export const give = (id: number, n: number, who: string | null): Promise<boolean> => run('est.flat', { id, n, who })
 /** The game takes the player there, and the phone away. */
 export async function visit(h: Home): Promise<void> {
   if (agency.busy) return

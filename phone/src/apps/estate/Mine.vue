@@ -3,7 +3,7 @@ import { ChevronRight } from 'lucide-vue-next'
 import Photo from '../group/Photo.vue'
 import { agency, lasts, open, owned, show, type Mine } from './estate'
 
-const under = (m: Mine): string => (m.of ? `Clés données par ${m.of}` : m.left === null ? 'Il est à toi' : `Loué encore ${lasts(m.left)}`)
+const under = (m: Mine): string => (m.flat ? `Ton appart, donné par ${m.of}` : m.of ? `Clés données par ${m.of}` : m.left === null ? 'Il est à toi' : `Loué encore ${lasts(m.left)}`)
 </script>
 
 <template>

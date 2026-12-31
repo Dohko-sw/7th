@@ -72,12 +72,21 @@ const REPEAT_AFTER_MS: u64 = 380;
 const REPEAT_EVERY_MS: u64 = 80;
 const FASTER_AFTER_MS: u64 = 1_500;
 
-const WORLD_SHOPS: u32 = joaat("worldshops");
+pub(crate) const WORLD_SHOPS: u32 = joaat("worldshops");
 const BANK_SCRIPT: u32 = 0xF226_8CED;
 
 /// What the game says of a place, for the log.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PlaceFacts {
+    /// The place, 0 for none known near, and what it is filed under.
+    pub name: u32,
+    pub category: Option<u32>,
+    /// The other attribute the game wants of a shop.
+    pub second: Option<u32>,
+    /// Its own program ([`crate::natives::id::PLACE_PROGRAM`]): there is one, it is on, it is there.
+    pub own: bool,
+    pub own_on: Option<bool>,
+    pub own_live: Option<bool>,
     /// Which of the game's two its scripts take the player for.
     pub character: Option<u32>,
     pub kind: Option<u32>,
@@ -292,6 +301,14 @@ fn sold(kind: Kind, man: bool) -> Vec<Page> {
     }
 }
 
+/// The weapons that are sold.
+pub(crate) fn arms() -> impl Iterator<Item = u32> {
+    [HANDGUNS, SMGS, SHOTGUNS, RIFLES, SNIPERS, BLADES].into_iter().flatten().filter_map(|l| match l.give {
+        Give::Weapon { item, .. } => Some(item),
+        _ => None,
+    })
+}
+
 /// Served at the wheel, and only there.
 fn for_vehicles(kind: Kind) -> bool {
     matches!(kind, Kind::Paint | Kind::Garage)
@@ -378,6 +395,8 @@ pub struct Desk {
     pub busy: bool,
     wish: Option<(Line, Pay)>,
     held: Vec<u8>,
+    /// For a list whose things are shown in three dimensions ([`crate::showcase`]).
+    pub fair: crate::showcase::Showcase,
     /// The key held down: since when, and when it counts again.
     press: Option<(u8, u64, u64)>,
 }
@@ -432,12 +451,25 @@ impl Desk {
         self.note.as_ref().filter(|n| now.saturating_sub(n.at) < NOTE_MS)
     }
 
+    /// The character with a piece on, to be looked at.
+    pub(crate) fn seen_in(&self, slot: u8, item: u32) -> Look {
+        let mut look = if wears(&self.look, item) { self.look } else { with_piece(&self.look, slot, item) };
+        // Without what would be over it.
+        let over: &[u8] = match slot {
+            TOP | SHIRT | TATTOO => &[JACKET],
+            HAIR | HAIR_COLOUR => &[HAT],
+            _ => &[],
+        };
+        over.iter().for_each(|s| look.wear(*s, Some(Worn::default())));
+        look
+    }
+
     /// Whether the character wears what a line sells.
     pub fn worn(&self, line: &Line) -> bool {
         matches!(line.give, Give::Piece { item, .. } if wears(&self.look, item))
     }
 
-    fn say(&mut self, text: impl Into<String>, good: bool, now: u64) {
+    pub(crate) fn say(&mut self, text: impl Into<String>, good: bool, now: u64) {
         self.note = Some(Note { text: text.into(), good, at: now });
     }
 
@@ -451,11 +483,14 @@ impl Desk {
     }
 
     fn close(&mut self) {
+        if self.open && self.offered.is_some_and(crate::showcase::has) {
+            crate::showcase::closed();
+        }
         (self.open, self.press, self.wish, self.paying) = (false, None, None, None);
         self.lines = Vec::new();
     }
 
-    fn turn_to(&mut self, page: usize) {
+    pub(crate) fn turn_to(&mut self, page: usize) {
         (self.page, self.focus, self.scroll) = (page, 0, 0);
         self.lines = match self.pages.get(page).map(|p| p.1) {
             Some(Stock::Lines(l)) => l.to_vec(),
@@ -509,12 +544,23 @@ impl Desk {
                 if act.contains(&key) {
                     (self.open, self.opened_at) = (true, now);
                     self.turn_to(0);
+                    self.fair.reset();
                 }
             } else if crate::hub::KEYS.contains(&key) {
-                self.press = Some((key, now, now + REPEAT_AFTER_MS));
-                self.press(key, 1, true);
+                self.press_first(key, now);
             }
         }
+        self.go_on(down, now);
+        Taken { act: true, panel: self.open || was_open }
+    }
+
+    pub(crate) fn press_first(&mut self, key: u8, now: u64) {
+        self.press = Some((key, now, now + REPEAT_AFTER_MS));
+        self.press(key, 1, true);
+    }
+
+    /// The key held on to.
+    pub(crate) fn go_on(&mut self, down: &[u8], now: u64) {
         if let Some((key, since, at)) = self.press {
             if !down.contains(&key) || !self.open {
                 self.press = None;
@@ -523,7 +569,6 @@ impl Desk {
                 self.press(key, if now.saturating_sub(since) > FASTER_AFTER_MS { 5 } else { 1 }, false);
             }
         }
-        Taken { act: true, panel: self.open || was_open }
     }
 }
 
@@ -795,7 +840,9 @@ impl Shops {
         let served = for_vehicles(kind) == f.vehicle.is_some();
         let calm = f.stars == 0 && !f.threat && !f.arrested;
         // Being dressed is not being "ours": the list stays while what was bought goes on.
-        let offered = served && calm && (ours || self.sale.is_some());
+        // Where the game's own shop runs, it sells; the account at the banks is on the server alone.
+        let title = self.here.is_some_and(|h| h.title && h.kind == kind) && !matches!(kind, Kind::Bank | Kind::Machine);
+        let offered = served && calm && !title && (ours || self.sale.is_some());
         if let Some(here) = self.here.as_mut().filter(|_| offered)
             && !std::mem::replace(&mut here.was_offered, true)
         {
@@ -805,6 +852,14 @@ impl Shops {
         if offered && self.teller.asked.is_none() && (self.teller.balance.is_none() || d.open) && now >= self.teller.next {
             let call = self.teller.ask(Errand::Balance, kind, now);
             self.calls.push(call);
+        }
+        if offered && crate::showcase::has(kind) {
+            d.fair.at = circle.at;
+            d.fair.hand = g.held_weapon(ped);
+            if d.open {
+                let sold = d.lines().iter().filter_map(|l| if let Give::Weapon { item, .. } = l.give { Some(item) } else { None });
+                d.fair.owned = sold.filter(|i| g.has_weapon(ped, *i)).collect();
+            }
         }
         (d.money, d.bank) = (g.money(), self.teller.balance);
         d.busy = self.sale.is_some() || self.bill.is_some() || self.teller.busy();
@@ -1115,12 +1170,12 @@ impl Shops {
 
 /// All a shop that does not answer has to go on.
 fn tell(g: &mut impl Game, ped: Entity, h: &Here, f: &Facts, pos: [f32; 3], how: &str) {
-    let p = g.place_facts(h.name);
+    let p = g.place_facts(h.name, h.at);
     let hex = |v: Option<u32>| v.map_or("?".to_string(), |v| format!("{v:x}"));
     let yes = |v: Option<bool>| v.map_or("?", |v| if v { "on" } else { "off" });
     let scripts: Vec<String> = g.running_scripts().iter().map(|(_, h)| format!("{h:08x}")).collect();
     tracing::info!(
-        "online: {how} a place ({:?}, {}), {:.0} m from it, {}, {}, {} star(s); the game's place: kind {}, flags {}, script {}; \
+        "online: {how} a place ({:?}, {}), {:.0} m from it, {}, {}, {} star(s); the game's place {:08x}: under {}, kind {}, flags {}, shop {}, {}, program {} {}; \
          systems: shops {}, cash machines {}; taken for {}, ways {:x?}; scripts {}",
         h.kind,
         if h.name == 0 { "of our list".to_string() } else { format!("{:08x}", h.name) },
@@ -1128,9 +1183,14 @@ fn tell(g: &mut impl Game, ped: Entity, h: &Here, f: &Facts, pos: [f32; 3], how:
         if f.inside { "inside" } else { "outside" },
         if f.vehicle.is_some() { "in a vehicle" } else { "on foot" },
         f.stars,
+        p.name,
+        hex(p.category),
         hex(p.kind),
         hex(p.flags),
         hex(p.program),
+        hex(p.second),
+        if p.own { yes(p.own_on) } else { "none" },
+        if p.own_live == Some(true) { "there" } else { "not there" },
         yes(p.shops_on),
         yes(p.machines_on),
         hex(p.character),
@@ -1309,8 +1369,6 @@ pub(crate) mod tests {
     #[test]
     fn a_shop_serves_in_its_circle_and_nowhere_else() {
         let mut r = Run::at(Kind::Grocery);
-        // The game's own script, which may run for nothing, does not keep ours away.
-        r.g.scripts.push((9, WORLD_SHOPS));
         r.stand(5.0);
         r.pass(20_000);
         assert_eq!((r.d.kind(), r.s.circles.there()), (None, 1), "in the shop, not in the circle");
@@ -1332,6 +1390,21 @@ pub(crate) mod tests {
         r.stand(90.0);
         r.pass(250);
         assert!(r.s.here.is_none() && r.s.circles.there() == 0);
+    }
+
+    #[test]
+    fn where_the_games_own_shop_runs_ours_sells_nothing() {
+        for (kind, ours) in [(Kind::Grocery, None), (Kind::Guns, None), (Kind::Machine, Some(Kind::Machine))] {
+            let mut r = Run::at(kind);
+            r.pass(500);
+            assert_eq!(r.d.kind(), Some(kind));
+            r.g.scripts.push((9, WORLD_SHOPS));
+            r.pass(SCRIPTS_EVERY_MS + 500);
+            assert_eq!(r.d.kind(), ours, "{kind:?}");
+            r.g.scripts.clear();
+            r.pass(SCRIPTS_EVERY_MS + 500);
+            assert_eq!(r.d.kind(), Some(kind), "{kind:?}: ended, ours again");
+        }
     }
 
     #[test]

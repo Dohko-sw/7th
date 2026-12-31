@@ -4,12 +4,16 @@
 //! and the recorder in `larp-gpu`, which the binary depends on; the binary
 //! hands the recorder function pointers over these types.
 
+use crate::load::LoadReport;
 use crate::ui::Text;
 
 /// Fired by the flight's state machine, on the title's script thread.
 #[derive(Clone, Copy)]
 pub struct Hooks {
-    /// A zone's settle is over and its flight begins: index and file name.
+    /// A zone is loaded and its camera leaves now: index and what the load
+    /// came to. Routes without a `load` line never fire it.
+    pub zone_loaded: fn(usize, LoadReport),
+    /// What is measured of a zone begins: index and file name.
     pub zone_begins: fn(usize, &str),
     /// A zone's flight ended (its frames are complete).
     pub zone_ends: fn(usize),
@@ -23,6 +27,7 @@ pub struct Hooks {
 impl Hooks {
     /// Hooks that do nothing (QA mode).
     pub const NONE: Hooks = Hooks {
+        zone_loaded: |_, _| {},
         zone_begins: |_, _| {},
         zone_ends: |_| {},
         done: || {},
@@ -35,7 +40,10 @@ pub enum FlightPhase {
     /// Waiting for the world (screen faded in, player ped present).
     #[default]
     Waiting,
-    /// The camera is placed and the scene loads around it.
+    /// Behind the loading screen: the camera goes over the zone's path, then
+    /// waits at its start until the world is loaded (routes with a `load` line).
+    Loading,
+    /// The camera is placed and the scene loads around it (routes without one).
     Settling,
     Flying,
     Done,
@@ -54,6 +62,8 @@ pub struct Progress {
     pub seconds_in: f32,
     pub seconds_total: f32,
     pub settling: bool,
+    /// How far the zone's load is, 0..1; it never goes back within a zone.
+    pub load: f32,
     /// Where the camera was last placed.
     pub pos: [f32; 3],
     /// Engine frames of this zone in which no script tick ran (the camera stood still).

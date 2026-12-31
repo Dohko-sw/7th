@@ -28,6 +28,9 @@ pub(crate) fn paint(p: &mut Painter, d: &mut Desk, now: u64) {
         // Low in the middle, where the game asks its own.
         return prompt(p, d.key, kind.label());
     }
+    if crate::showcase::has(kind) {
+        return crate::showcase_paint::paint(p, d, now);
+    }
     if let Some(line) = d.paying {
         return till(p, d, &line, now);
     }
@@ -137,11 +140,54 @@ mod tests {
             ("9-prompt.png", Kind::Grocery, &[][..]),
             ("9-guns.png", Kind::Guns, &[&[b'E'][..], &[], &[0x27], &[], &[0x28], &[], &[0x28]][..]),
             ("9-tattoo.png", Kind::Tattoo, &[&[b'E'][..]]),
+            ("9-clothes.png", Kind::Clothes, &[&[b'E'][..], &[], &[0x27], &[], &[0x28]]),
+            ("9-food.png", Kind::Food, &[&[b'E'][..], &[], &[0x28]]),
             ("9-bank.png", Kind::Bank, &[&[b'E'][..]]),
             ("9-pay.png", Kind::Guns, &[&[b'E'][..], &[], &[0x27], &[], &[0x28], &[], &[0x0D], &[], &[0x28]]),
         ] {
             crate::ui::tests::shot(file, (1920, 1080), |p| super::paint(p, &mut shown(kind, keys), 10_000));
         }
+        // With photos: a white room, and something dark in its middle.
+        let photo: Vec<u8> = (0..320 * 200)
+            .flat_map(|i| {
+                let (x, y) = ((i % 320) as f32 - 160.0, (i / 320) as f32 - 100.0);
+                let v = if x.abs() < 110.0 && (y + 10.0).abs() < 18.0 || (x - 70.0).abs() < 18.0 && (0.0..60.0).contains(&y) { 48 } else { 226 };
+                [v, v, v, 255]
+            })
+            .collect();
+        let mut d = shown(Kind::Guns, &[&[b'E'], &[], &[0x27], &[], &[0x28]]);
+        let keys: Vec<u64> = d.lines().iter().filter_map(crate::showcase::good).map(|g| g.key()).collect();
+        keys.iter().for_each(|k| _ = larp_ui::pictures::put(*k, &photo));
+        d.fair.shows = crate::display::Shows { held: true, thing: true, clear: [0.31, 0.2, 0.38, 0.3], ..Default::default() };
+        crate::ui::tests::shot("9-guns-photos.png", (1920, 1080), |p| super::paint(p, &mut d, 10_000));
+        larp_ui::pictures::drop_all();
+        // With the weapon seen, a weapon carried already, and on a narrow screen.
+        let open = |keys: &[&[u8]]| {
+            let mut d = shown(Kind::Guns, keys);
+            d.fair.owned = vec![0x362C_337E];
+            d
+        };
+        let pistols: &[&[u8]] = &[&[b'E'], &[], &[0x27], &[], &[0x28]];
+        for (file, size) in [("9-guns-room.png", (1920, 1080)), ("9-guns-narrow.png", (1280, 960)), ("9-guns-wide.png", (3440, 1440))] {
+            crate::ui::tests::shot(file, size, |p| {
+                let mut d = open(pistols);
+                d.fair.shows = crate::display::Shows { held: true, thing: file.contains("room"), clear: [0.31, 0.2, 0.38, 0.3], ..Default::default() };
+                super::paint(p, &mut d, 10_000)
+            });
+        }
+    }
+
+    /// Neighbours in a list are told apart by the end of their names.
+    #[test]
+    fn a_long_name_keeps_its_end() {
+        let mut text = larp_ui::text::TextSystem::new();
+        let mut packet = larp_ui::primitives::FramePacket::with_capacity();
+        packet.reset(larp_ui::primitives::OutputSpec::new(1920, 1080, 1), 1);
+        let mut p = larp_ui::views::Painter::new(&mut packet, &mut text);
+        let mut of = |name| crate::showcase_paint::two_lines(&mut p, name, 138.0);
+        assert_eq!(of("Chemise décontractée noire 1"), ["Chemise", "… noire 1"]);
+        assert_eq!(of("Klose K17"), ["Klose K17"]);
+        assert!(of("Anticonstitutionnellement-long-et-encore 12").len() <= 2);
     }
 
     #[test]
@@ -160,7 +206,7 @@ mod tests {
                     p.set_screen_origin();
                     super::paint(&mut p, &mut d, 10_000);
                     assert!(p.error().is_none(), "{:?}", p.error());
-                    assert!(d.scroll <= focus && focus < d.scroll + 14);
+                    assert!(d.scroll <= focus && focus < d.scroll + 20);
                     packet.finish();
                 }
             }

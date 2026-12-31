@@ -871,8 +871,10 @@ impl OverlayShell {
         let live = self.sheet_open && self.screen == Screen::BenchLive;
         let running = matches!(
             phase,
-            BenchPhase::Waiting | BenchPhase::Settling | BenchPhase::Flying | BenchPhase::Saving
+            BenchPhase::Waiting | BenchPhase::Loading | BenchPhase::Settling | BenchPhase::Flying | BenchPhase::Saving
         );
+        let still = self.reduce_motion();
+        self.bench.follow_load(snapshot.as_ref(), t, still);
         if running {
             self.bench.snapshot = snapshot;
             self.bench.progress = snapshot.map_or(0.0, |s| bench::run_progress(self.bench.route_text(), &s));
@@ -5227,6 +5229,45 @@ mod tests {
             assert_eq!((r.shell.sheet_state(), r.shell.screen()), (SheetState::Closed, Screen::Settings), "the run opened the sheet, Échap closes it");
             r.advance(2.0);
             assert!(r.shell.is_idle());
+        }
+
+        #[test]
+        fn the_loading_screen_covers_every_scene_until_it_is_loaded_and_comes_off_when_it_flies() {
+            let mut r = rig();
+            let at = |phase, scene, load| larp_bench::ui::BenchSnapshot { scene, load, ..sample_snapshot(phase) };
+            r.host.bench_snapshot = Some(at(BenchPhase::Waiting, 0, 0.0));
+            r.advance(0.02);
+            assert_eq!(r.shell.screen(), Screen::BenchLive);
+            assert_eq!(r.shell.bench().cover.value(r.t), 1.0, "up in one frame");
+            for scene in 0..2 {
+                r.host.bench_snapshot = Some(at(BenchPhase::Loading, scene, 0.0));
+                r.advance(0.02);
+                assert_eq!((r.shell.bench().cover.value(r.t), r.shell.bench().load.value(r.t)), (1.0, 0.0), "scene {scene}");
+                r.host.bench_snapshot = Some(at(BenchPhase::Loading, scene, 0.8));
+                r.advance(0.02);
+                r.advance(0.04);
+                let part = r.shell.bench().load.value(r.t);
+                assert!(part > 0.0 && part < 0.8, "the bar moves, it does not jump: {part}");
+                r.advance(2.0);
+                assert_ne!(r.build(), 0);
+                r.host.bench_snapshot = Some(at(BenchPhase::Settling, scene, 1.0));
+                r.advance(0.02);
+                assert!(r.shell.bench().cover.value(r.t) <= 1.0);
+                r.advance(0.6);
+                let left = r.shell.bench().cover.value(r.t);
+                assert!(left < 0.02, "off long before the measure, 2 s later: {left}");
+            }
+            // Échap stops a run behind the loading screen as in flight.
+            r.host.bench_snapshot = Some(at(BenchPhase::Loading, 1, 0.3));
+            r.advance(0.1);
+            r.key(Key::Escape);
+            assert_eq!(r.host.bench_stops, 1);
+            // The engine drops the run: nothing stays over the game.
+            r.host.bench_snapshot = None;
+            r.advance(0.02);
+            assert_eq!((r.shell.sheet_state(), r.shell.screen()), (SheetState::Closed, Screen::Settings));
+            r.advance(2.0);
+            assert_eq!(r.shell.bench().cover.value(r.t), 0.0);
         }
 
         #[test]

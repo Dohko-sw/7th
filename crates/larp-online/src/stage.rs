@@ -71,7 +71,7 @@ pub struct View {
 
 impl View {
     /// How far the camera is and how high it looks, from the middle of the body.
-    fn frame(self) -> (f32, f32) {
+    pub(crate) fn frame(self) -> (f32, f32) {
         let (far, high) = self.part.frame();
         let zoom = self.zoom.clamp(-1.0, 1.0);
         // Each notch is the same share of the distance.
@@ -344,6 +344,7 @@ fn shot(at: [f32; 3], heading: f32, (far, high): (f32, f32)) -> Shot {
         pos: [at[0] + front[0] * far - right[0] * aside, at[1] + front[1] * far - right[1] * aside, at[2] + high],
         pitch: 0.0,
         yaw: heading.to_degrees() + 180.0,
+        fov: None,
     }
 }
 

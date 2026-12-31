@@ -3,9 +3,12 @@ import { DoorOpen, House, MapPin, MapPinned, Pencil, Plus, Sofa, Trash2, UsersRo
 import { nextTick, ref } from 'vue'
 import { ask, say } from '@/host'
 import { MOST_NAME, type ShellCard } from '@/messages'
+import ReadyMade from '@/parts/Ready.vue'
 import Sheet from '@/parts/Sheet.vue'
 import { attempt, question, shells, tell } from '@/store'
 
+/** The list of those already made is open. */
+const made = ref(false)
 const naming = ref<number | null>(null)
 const word = ref('')
 function rename(s: ShellCard): void {
@@ -33,10 +36,11 @@ const homes = (n: number): string => (n === 0 ? 'Aucun logement' : n === 1 ? '1 
 </script>
 
 <template>
-  <Sheet title="Intérieurs" about="Dessine un intérieur, puis pose-le devant une porte de la ville. Tu peux aussi vendre ou louer une maison de la ville." wide="64rem" @close="say('ui.close', {})">
+  <ReadyMade v-if="made" @close="made = false" />
+  <Sheet v-else title="Intérieurs" about="Dessine un intérieur, puis pose-le devant une porte de la ville. Tu peux aussi vendre ou louer une maison de la ville." wide="64rem" @close="say('ui.close', {})">
     <div class="top">
       <button class="button main" @click="attempt(() => ask('shell.new', {}))"><Plus size="1.25rem" />Nouvel intérieur</button>
-      <button class="button" title="Cinq pièces déjà meublées et éclairées, à garder ou à changer" @click="attempt(() => ask('shell.new', { ready: true }))"><Sofa size="1.25rem" />Appartement meublé</button>
+      <button class="button" title="Maisons et bases déjà meublées et éclairées, à garder ou à changer" @click="made = true"><Sofa size="1.25rem" />Intérieurs tout faits</button>
       <button class="button" title="Une maison qui existe déjà en ville : sa zone, ses portes à clé, son prix" @click="attempt(() => ask('site.new', { house: true }))"><MapPinned size="1.25rem" />Maison de la ville</button>
       <button class="button" @click="say('admins', {})"><UsersRound size="1.25rem" />Administrateurs</button>
     </div>

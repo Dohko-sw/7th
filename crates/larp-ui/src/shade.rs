@@ -1,4 +1,5 @@
-use crate::primitives::{Kind, QuadInstance};
+use crate::pictures::{SHEET, Store};
+use crate::primitives::{Kind, QuadInstance, RADIUS_UNITS_PER_PX, Shape};
 use crate::theme::{Rgba, vd};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -219,6 +220,45 @@ pub fn primary_distance(q: &QuadInstance, p: [f32; 2]) -> f32 {
     }
 }
 
+fn is_around(q: &QuadInstance) -> bool {
+    q.shape == Shape::Around as u8
+}
+
+/// How much of the glass is there: none in the hole of `Shape::Around`, all of
+/// it once past the soft edge.
+fn around_coverage(q: &QuadInstance, p: [f32; 2]) -> f32 {
+    let half = [q.uv[0], q.uv[1]].map(|v| v as f32 / RADIUS_UNITS_PER_PX);
+    if half[0] <= 0.0 || half[1] <= 0.0 {
+        return 1.0;
+    }
+    let centre = [f32::from_bits(q.color[1]), f32::from_bits(q.color[2])];
+    let v = sub(sub(p, [q.rect[0], q.rect[1]]), centre);
+    let n = [v[0] / half[0], v[1] / half[1]];
+    let k = dot(n, n).sqrt();
+    if k <= 1.0 {
+        return 0.0;
+    }
+    let slope = [n[0] / half[0], n[1] / half[1]];
+    let t = saturate(k * (k - 1.0) / dot(slope, slope).sqrt() / q.aux);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The usual cap on the light of a glass would make a clear one dark over a
+/// bright picture: it rises with `dim`, from the usual cap at the usual dimming
+/// to no cap at all when nothing is dimmed.
+fn around_cap(lum_max: f32, tint: [f32; 4], dim: f32) -> f32 {
+    let white = relative_luminance(glass_composite([1.0; 3], tint, dim));
+    let t = saturate((dim - vd::GLASS_DIM) / (1.0 - vd::GLASS_DIM));
+    lerp(lum_max, white.max(lum_max), t)
+}
+
+/// The glass of `Shape::Around` where the picture behind cannot be blurred:
+/// the same dimming and tint over the sharp picture.
+fn around_solid(tint: [f32; 4], dim: f32) -> [f32; 4] {
+    let [r, g, b, a] = premultiplied_linear(tint);
+    [r, g, b, 1.0 - dim * (1.0 - a)]
+}
+
 pub fn gradient_srgba(q: &QuadInstance, p: [f32; 2]) -> [f32; 4] {
     let angle = q.param.to_radians();
     let dir = [angle.sin(), -angle.cos()];
@@ -344,6 +384,42 @@ pub fn rim_alpha(edge_alpha: f32, sheen: f32, top: f32, params: &UiParams) -> f3
     (edge_alpha + sheen * top * params.rim_gain).clamp(params.rim_min, params.rim_max)
 }
 
+/// A bilinear sample of the photo sheet at `at`, in texels, in linear light.
+fn sample_picture(store: &Store, at: [f32; 2]) -> [f32; 3] {
+    let (x, y) = (at[0] - 0.5, at[1] - 0.5);
+    let (x0, y0) = (x.floor(), y.floor());
+    let texel = |dx: usize, dy: usize| {
+        let last = SHEET as usize - 1;
+        let c = store.texel((x0 as usize + dx).min(last), (y0 as usize + dy).min(last));
+        c.map(|v| srgb_to_linear(v as f32 / 255.0))
+    };
+    let top = lerp3(texel(0, 0), texel(1, 0), x - x0);
+    let bottom = lerp3(texel(0, 1), texel(1, 1), x - x0);
+    lerp3(top, bottom, y - y0)
+}
+
+/// Four bilinear taps spread over what the pixel covers, so that a photo drawn
+/// up to four times smaller loses no texel; one tap at its own size.
+fn picture_color(q: &QuadInstance, store: &Store, p: [f32; 2]) -> [f32; 3] {
+    let mut taps = [[0.0f32; 2]; 2];
+    for (axis, tap) in taps.iter_mut().enumerate() {
+        let (from, to) = (q.uv[axis] as f32, q.uv[axis + 2] as f32);
+        let size = (q.rect[axis + 2] - q.rect[axis]).max(1.0);
+        let step = (to - from) / size;
+        let at = from + (p[axis] - q.rect[axis]) * step;
+        let spread = ((step - 1.0) * 0.5).max(0.0).min(step * 0.25);
+        // Half a texel inside the photo, so that no neighbour shows.
+        *tap = [at - spread, at + spread].map(|v| v.max(from + 0.5).min(to - 0.5));
+    }
+    let mut sum = [0.0; 3];
+    for y in taps[1] {
+        for x in taps[0] {
+            sum = add3(sum, sample_picture(store, [x, y]), 0.25);
+        }
+    }
+    sum
+}
+
 pub struct ShadeInputs<'a> {
     pub params: UiParams,
     pub viewport: [f32; 2],
@@ -352,11 +428,15 @@ pub struct ShadeInputs<'a> {
     pub atlas: &'a [u8],
     pub atlas_size: u32,
     pub glass_blur: Option<&'a Plane>,
+    pub pictures: Option<&'a Store>,
 }
 
 pub fn shade(q: &QuadInstance, inputs: &ShadeInputs, p: [f32; 2], d: f32, w: f32) -> [f32; 4] {
     let w = w.max(1e-3);
-    let cov = saturate(0.5 - d / w);
+    let mut cov = saturate(0.5 - d / w);
+    if is_around(q) {
+        cov *= around_coverage(q, p);
+    }
     let cr = inputs.clips[q.clip as usize];
     let inside = p[0] >= cr[0] && p[1] >= cr[1] && p[0] < cr[2] && p[1] < cr[3];
     let opacity = if inside {
@@ -370,6 +450,7 @@ pub fn shade(q: &QuadInstance, inputs: &ShadeInputs, p: [f32; 2], d: f32, w: f32
     let c0 = unpack_rgba(q.color[0]);
     let c1 = unpack_rgba(q.color[1]);
     let o = match q.kind() {
+        Kind::Solid if is_around(q) => around_solid(c0, q.param).map(|v| v * cov),
         Kind::Solid | Kind::SparklineSeg => premultiplied_linear(c0).map(|v| v * cov),
         Kind::Gradient => premultiplied_linear(gradient_srgba(q, p)).map(|v| v * cov),
         Kind::Border => {
@@ -397,7 +478,12 @@ pub fn shade(q: &QuadInstance, inputs: &ShadeInputs, p: [f32; 2], d: f32, w: f32
             };
             let mut col = glass_composite(bg, c0, q.param);
             col = lerp3(col, [1.0; 3], sheen * 0.5 * wash * wash);
-            col = clamp_luminance(col, inputs.params.lum_max);
+            let cap = if is_around(q) {
+                around_cap(inputs.params.lum_max, c0, q.param)
+            } else {
+                inputs.params.lum_max
+            };
+            col = clamp_luminance(col, cap);
             let rim = saturate(cov - saturate(0.5 - (d + q.stroke) / w));
             let top = saturate(1.0 - yl / inputs.params.rim_band);
             let rim_a = rim_alpha(c1[3], sheen, top, &inputs.params);
@@ -425,6 +511,10 @@ pub fn shade(q: &QuadInstance, inputs: &ShadeInputs, p: [f32; 2], d: f32, w: f32
                 srgb_to_linear(c0[2]) * a,
                 a,
             ]
+        }
+        Kind::Picture => {
+            let c = inputs.pictures.map_or([0.0; 3], |s| picture_color(q, s, p));
+            [c[0] * cov, c[1] * cov, c[2] * cov, cov]
         }
     };
     o.map(|v| v * opacity)
@@ -521,6 +611,7 @@ mod tests {
             atlas: &[],
             atlas_size: 0,
             glass_blur: None,
+            pictures: None,
         };
         assert_eq!(shade(&q, &inputs, [2.5, 2.5], -2.0, 1.0), [1.0; 4]);
         assert_eq!(shade(&q, &inputs, [7.5, 2.5], -2.0, 1.0), [0.0; 4]);

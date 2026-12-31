@@ -54,6 +54,7 @@ pub(super) enum For {
     /// one sent.
     Pictures,
     CarPictures,
+    GoodsPictures,
     Picture { key: u64 },
     PictureKept { key: u64 },
     /// A page of a storage's content; `first`: of the list asked for in this round.
@@ -88,7 +89,7 @@ impl For {
             | For::ArenaGone { n }
             | For::Moved { n } => Some(*n).filter(|n| *n != 0),
             For::Hello | For::Shells | For::Edit | For::Leave | For::Inside { .. } | For::Photo { .. } | For::Arenas => None,
-            For::Pictures | For::CarPictures | For::Picture { .. } | For::PictureKept { .. } | For::Garage { .. } | For::Parked { .. } | For::Stash { .. } => None,
+            For::Pictures | For::CarPictures | For::GoodsPictures | For::Picture { .. } | For::PictureKept { .. } | For::Garage { .. } | For::Parked { .. } | For::Stash { .. } => None,
         }
     }
 }

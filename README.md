@@ -1,4 +1,4 @@
-# 7th 0.9.9.4
+# 7th 0.9.9.5
 
 7th permet de faire tourner sur PC (Windows 11, 64 bits) un titre Xbox Series
 que vous possédez déjà. Il apporte son propre launcher, un panneau de réglages
@@ -26,7 +26,7 @@ interface is in French. GPL-3.0. No game files are included.*
 | Processeur | Les attentes du moteur (carte graphique, génération d'images, limiteur, manette) dorment au lieu de tourner à vide | Moins de travail inutile pour le processeur |
 | Images par seconde | Le moteur prépare les images sur ses propres threads dès le début de la partie | Départ direct dans le mode rapide. Le gain en FPS n'est pas chiffré séparément (voir plus bas) |
 | Image | L'éclairage indirect abandonne plus vite une ombre périmée | La traînée sombre derrière les véhicules est corrigée |
-| Benchmark | Un vol de caméra de 109 secondes sur sept scènes, avec FPS, 1 % low, saccades, processeur, carte graphique et mémoire | Des réglages proposés selon les FPS que vous visez |
+| Benchmark | Un vol de caméra sur sept scènes, un peu plus de deux minutes avec les chargements, avec FPS, 1 % low, saccades, processeur, carte graphique et mémoire | Des réglages proposés selon les FPS que vous visez |
 | Touches | Réglables en jeu (F10) et dans la page Touches du launcher, gardées après un redémarrage, avec une copie locale | Vos touches ne se perdent plus |
 | Mises à jour | Le launcher signale chaque nouvelle version et ne l'installe qu'avec votre accord | Plus de zip à remplacer à la main |
 | En jeu | Panneau F10 et compteur F9 refaits, écran de préparation des shaders | Tout se règle sans quitter la partie |
@@ -85,7 +85,24 @@ voit marcher et conduire les autres joueurs, et on peut monter à plusieurs dans
 un véhicule. Les joueurs proches partagent les mêmes passants ; `/pnj` dans le
 chat coupe ce partage s'il pose problème.
 
-**Nouveau dans la 0.9.9.4 :** le nouveau moteur démarre aussi avec un mod qui touche au son, comme une radio
+**Nouveau dans la 0.9.9.5 :**
+
+- **Boutiques :** l'article choisi s'affiche en 3D dans le vrai magasin, vu à travers un fond flou. Clic
+  maintenu pour le tourner, molette pour zoomer. Armes, nourriture, boissons, vêtements, coiffures et
+  tatouages. Les photos des articles arrivent au fur et à mesure que les administrateurs les prennent.
+- **Logements :** un immeuble peut être partagé en appartements, chacun donné à un joueur, avec sa porte
+  et son rangement. Une maison peut se vendre avec ses vraies portes, sans entrée ajoutée.
+- **Administrateurs :** dix intérieurs meublés prêts à poser, suppression de n'importe quel logement,
+  outils pour filmer (interface cachée, trajet de caméra, heure et météo).
+
+**En mode histoire comme en ligne :**
+
+- **Benchmark :** chaque scène se charge derrière un écran de chargement avant le vol de la caméra. Il
+  dure un peu plus de deux minutes, et ses résultats ne se comparent pas à ceux des versions précédentes.
+- **Image :** moins de points blancs et d'anneaux dans les reflets, brouillard moins pixelisé. Sur les
+  cartes de 12 Go et plus, ombres et textures plus fines. Ces réglages n'ont été essayés que sur un seul PC.
+
+**Depuis la 0.9.9.4 :** le nouveau moteur démarre aussi avec un mod qui touche au son, comme une radio
 personnalisée. Avec la 0.9.9.3, il s'arrêtait et l'ancien prenait sa place.
 
 **Depuis la 0.9.9.3 :**
@@ -191,7 +208,7 @@ administrateurs du serveur. Un joueur les visite, les achète et les utilise.
 ## Installation
 
 1. Sur la page [Releases](https://github.com/Dohko-sw/7th/releases),
-   téléchargez `7th-0.9.9.4-windows-x64.zip`.
+   téléchargez `7th-0.9.9.5-windows-x64.zip`.
 2. Dézippez-le dans un dossier à lui, par exemple `C:\Jeux\7th`. Évitez
    `Program Files` : le launcher écrit à côté de lui.
 3. Ouvrez `7th-launcher.exe`. Au premier lancement, il vous demande :
@@ -208,7 +225,7 @@ Vos fichiers du jeu ne sont ni copiés ni modifiés, et la sauvegarde d'origine
 reste à sa place.
 
 Vous avez la 0.9.6 ou une version plus récente ? Le launcher vous propose la mise à jour. Depuis
-la 0.9.5, dézippez la 0.9.9.4 par-dessus : vos réglages et vos sauvegardes restent en place.
+la 0.9.5, dézippez la 0.9.9.5 par-dessus : vos réglages et vos sauvegardes restent en place.
 
 Windows peut afficher « Windows a protégé votre ordinateur », car les
 exécutables ne sont pas signés. Vérifiez d'abord que votre téléchargement est
@@ -216,7 +233,7 @@ intact : dans PowerShell, cette commande doit donner la même valeur que
 `SHA256SUMS.txt`, publié avec la release.
 
 ```powershell
-Get-FileHash .\7th-0.9.9.4-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\7th-0.9.9.5-windows-x64.zip -Algorithm SHA256
 ```
 
 **Prérequis :** Windows 11 64 bits et une carte compatible DirectX 12 Ultimate.

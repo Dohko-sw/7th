@@ -1,28 +1,31 @@
-# Parcours "Leonida 7th", version 2 (29/12/2026) : 7 scenes de 10 s mesurees,
-# environ 1 min 50 en tout, contre 10 scenes et 192 s avant.
+# Parcours "Leonida 7th", version 3 (31/12/2026) : 7 scenes de 10 s mesurees,
+# environ 2 min 15 en tout.
 #
-# La version 1 creait ses propres saccades : l'autoroute a 54 puis 108 m/s
-# (390 km/h), l'heure et la meteo changees au milieu d'une scene, la mesure
-# lancee des la premiere image apres une teleportation. Ici la camera part
-# de l'arret, atteint une vitesse de conduite pendant l'elan de 2 s
-# (`lead`, vole mais pas mesure), puis la garde pendant les 10 s mesurees.
-# Les quatre scenes de midi se suivent : moins de changements de temps.
+# Le benchmark ne doit rien ajouter a ce que fait le moteur. Avant chaque
+# scene, un ecran de chargement couvre l'image (`load`) : la camera parcourt
+# le trajet une fois pour tout faire charger, revient au depart, puis attend
+# que le monde soit calme pendant 1 s (25 s au plus). L'heure et la meteo ne
+# changent que derriere cet ecran. Des que tout est charge, l'ecran se leve
+# et la camera part : 2 s d'elan (`lead`, vole mais pas mesure), puis 10 s
+# mesurees a une vitesse de conduite.
+#
+# La version 2 (29/12/2026) attendait au plus 5 s sans rien cacher : dans ses
+# 7 scenes la camera partait pendant que les textures arrivaient encore. Sa
+# scene des miroirs, camera fixe, comptait a elle seule la plupart des
+# saccades ; elle laisse la place a une rue de nuit sous l'orage.
 #
 # Les trajets sont ceux de la version 1 (coordonnees verifiees sur la
-# 1.0.2.1), parcourus moins vite. Duree : 2 s de depart, 5 s puis 6 x 3 s de
-# mise en place, 7 x 12 s de vol = 109 s.
-# Les noms de zone sont des mots ASCII ; les libelles francais sont dans
-# larp_bench::route::zone_label.
+# 1.0.2.1), parcourus moins vite. Les noms de zone sont des mots ASCII ; les
+# libelles francais sont dans larp_bench::route::zone_label.
 
-route leonida-7th-v2
-start 2.0
-settle 3.0
+route leonida-7th-v3
+start 1.0
+load 1.0 25
 lead 2.0
 fov 55
 
 # Scene 1 : autoroute, circulation sous la pluie de midi, 28 m/s (100 km/h)
 zone highway_cars_noon 12
-settle 5
 clock 12
 weather rain
 point 0.00 -2050.575 -5427.012 16.667 -6.00 3.38
@@ -225,36 +228,36 @@ point 11.00 -705.643 479.800 12.295 -9.10 -82.77
 point 11.50 -701.171 480.298 12.231 -9.05 -82.39
 point 12.00 -696.700 480.796 12.167 -9.00 -82.00
 
-# Scene 7 : miroirs du centre-ville dans l'orage de 21 h 30, la camera tourne
-zone downtown_rt_mirrors 12
+# Scene 7 : centre-ville de nuit dans l'orage de 21 h 30, 14 m/s (49 km/h)
+zone downtown_storm_night 12
 clock 21 30 0
 weather thunderstorm
-point 0.00 -352.250 1518.516 3.218 -15.00 -97.00
-point 0.25 -352.250 1518.515 3.218 -15.00 -96.98
-point 0.50 -352.250 1518.511 3.218 -15.00 -96.92
-point 0.75 -352.250 1518.506 3.218 -15.00 -96.83
-point 1.00 -352.250 1518.498 3.218 -15.00 -96.69
-point 1.25 -352.249 1518.488 3.218 -15.00 -96.52
-point 1.50 -352.249 1518.475 3.218 -15.00 -96.30
-point 1.75 -352.249 1518.460 3.218 -15.00 -96.05
-point 2.00 -352.248 1518.443 3.218 -15.00 -95.76
-point 2.50 -352.247 1518.407 3.218 -15.00 -95.15
-point 3.00 -352.247 1518.371 3.218 -15.00 -94.53
-point 3.50 -352.246 1518.334 3.218 -15.00 -93.91
-point 4.00 -352.245 1518.298 3.218 -15.00 -93.29
-point 4.50 -352.244 1518.261 3.218 -15.00 -92.67
-point 5.00 -352.243 1518.225 3.218 -15.00 -92.05
-point 5.50 -352.242 1518.189 3.218 -15.00 -91.44
-point 6.00 -352.241 1518.152 3.218 -15.00 -90.82
-point 6.50 -352.240 1518.116 3.218 -15.00 -90.20
-point 7.00 -352.240 1518.080 3.218 -15.00 -89.58
-point 7.50 -352.239 1518.043 3.218 -15.00 -88.96
-point 8.00 -352.238 1518.007 3.218 -15.00 -88.35
-point 8.50 -352.237 1517.971 3.218 -15.00 -87.73
-point 9.00 -352.236 1517.934 3.218 -15.00 -87.11
-point 9.50 -352.235 1517.898 3.218 -15.00 -86.49
-point 10.00 -352.234 1517.861 3.218 -15.00 -85.87
-point 10.50 -352.233 1517.825 3.218 -15.00 -85.25
-point 11.00 -352.233 1517.789 3.218 -15.00 -84.64
-point 11.50 -352.232 1517.752 3.218 -15.00 -84.02
-point 12.00 -352.231 1517.716 3.218 -15.00 -83.40
+point 0.00 -737.652 -663.042 15.820 -5.50 -10.50
+point 0.25 -737.613 -662.833 15.820 -5.50 -10.49
+point 0.50 -737.495 -662.204 15.820 -5.50 -10.47
+point 0.75 -737.299 -661.157 15.820 -5.49 -10.43
+point 1.00 -737.025 -659.691 15.820 -5.49 -10.38
+point 1.25 -736.672 -657.806 15.820 -5.48 -10.30
+point 1.50 -736.241 -655.502 15.820 -5.47 -10.22
+point 1.75 -735.732 -652.780 15.820 -5.47 -10.12
+point 2.00 -735.144 -649.638 15.820 -5.45 -10.00
+point 2.50 -733.889 -642.936 15.820 -5.43 -9.75
+point 3.00 -732.635 -636.235 15.820 -5.41 -9.50
+point 3.50 -731.381 -629.533 15.820 -5.39 -9.25
+point 4.00 -730.127 -622.831 15.820 -5.36 -9.00
+point 4.50 -728.873 -616.129 15.820 -5.34 -8.75
+point 5.00 -727.619 -609.427 15.820 -5.32 -8.50
+point 5.50 -726.364 -602.725 15.820 -5.30 -8.25
+point 6.00 -725.110 -596.023 15.820 -5.27 -8.00
+point 6.50 -723.856 -589.322 15.820 -5.25 -7.75
+point 7.00 -722.602 -582.620 15.820 -5.23 -7.50
+point 7.50 -721.348 -575.918 15.820 -5.20 -7.25
+point 8.00 -720.093 -569.216 15.820 -5.18 -7.00
+point 8.50 -718.839 -562.514 15.820 -5.16 -6.75
+point 9.00 -717.585 -555.812 15.820 -5.14 -6.50
+point 9.50 -716.331 -549.110 15.820 -5.11 -6.25
+point 10.00 -715.077 -542.408 15.820 -5.09 -6.00
+point 10.50 -713.823 -535.707 15.820 -5.07 -5.75
+point 11.00 -712.568 -529.005 15.820 -5.05 -5.50
+point 11.50 -711.314 -522.303 15.820 -5.02 -5.25
+point 12.00 -710.060 -515.601 15.820 -5.00 -5.00

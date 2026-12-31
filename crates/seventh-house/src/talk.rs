@@ -126,7 +126,12 @@ pub const BOLT_M: f32 = 8.0;
 pub const BOLTS: usize = 64;
 pub const LEAVES: std::ops::RangeInclusive<usize> = 1..=4;
 /// Those an administrator picks for a home or a base.
-pub const MOST_DOORS: usize = 24;
+pub const MOST_DOORS: usize = 40;
+/// The flats of one building, and the storage points in the world that all who live there share.
+pub const MOST_FLATS: usize = 16;
+pub const MOST_CHESTS: usize = 4;
+/// How near one of those one opens it: the server is a little behind.
+pub const CHEST_M: f32 = 5.0;
 /// The interior of a home that has none of ours: it is a house of the game's own map.
 pub const NO_SHELL: i64 = 0;
 /// Parking places of one home.
@@ -254,15 +259,69 @@ pub struct Site {
     /// Every other one on the grounds is as they leave it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub doors: Vec<Leaf>,
+    /// A house of the map with no way in of ours: one walks in through its real doors, and the
+    /// home's `door` only says where it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub walk_in: bool,
+    /// Points on the ground, in the world, where the home's storage is opened.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chests: Vec<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flats: Vec<Flat>,
+}
+
+/// A part of a building that is one person's: whoever has the building gives it to them, and only
+/// these two open it. It has doors of the world, a way into an interior of ours, a storage of its
+/// own, or several of them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Flat {
+    /// Its number, from 1, the same as long as it is there.
+    pub n: u8,
+    /// Which of [`Site::doors`] are its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub doors: Vec<u64>,
+    /// Its way in, as a home's door, and the interior behind it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub way: Option<[f32; 4]>,
+    #[serde(default, skip_serializing_if = "is_no_shell")]
+    pub shell: i64,
+    /// Where its storage is opened in the world.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chest: Option<[f32; 3]>,
+}
+
+fn is_no_shell(shell: &i64) -> bool {
+    *shell == NO_SHELL
+}
+
+/// A flat as the game of someone who has to do with it knows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lot {
+    pub n: u8,
+    /// It is a home of its own to the server: this one. One with a way in is among the others too.
+    pub home: i64,
+    /// Who it was given to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub who: Option<String>,
+    /// The player opens it.
+    #[serde(default)]
+    pub mine: bool,
+}
+
+/// What a flat is called.
+pub fn flat_name(building: &str, n: u8) -> String {
+    format!("{building} · Appart {n}")
 }
 
 impl Site {
     /// Why it cannot be that of a home with this door.
     pub fn check(&self, door: [f32; 4]) -> Result<(), String> {
         let places: Vec<[f32; 4]> = [self.garage, self.exit].into_iter().flatten().chain(self.spots.iter().copied()).collect();
-        let all = self.zone.iter().copied().chain(places.iter().map(|p| [p[0], p[1], p[2]]));
+        let ways: Vec<[f32; 4]> = self.flats.iter().filter_map(|f| f.way).collect();
+        let points = self.chests.iter().copied().chain(self.flats.iter().filter_map(|f| f.chest));
+        let all = self.zone.iter().copied().chain(places.iter().chain(&ways).map(|p| [p[0], p[1], p[2]])).chain(points);
         let far = |p: [f32; 3]| !((p[0] - door[0]).hypot(p[1] - door[1]) <= SITE_M && (p[2] - door[2]).abs() <= SITE_M);
-        if all.into_iter().any(far) || places.iter().any(|p| !p[3].is_finite()) {
+        if all.into_iter().any(far) || places.iter().chain(&ways).any(|p| !p[3].is_finite()) {
             return Err(format!("tout doit être à moins de {SITE_M} m de la porte"));
         }
         if !self.zone.is_empty() && !CORNERS.contains(&self.zone.len()) {
@@ -280,7 +339,40 @@ impl Site {
         if self.doors.iter().any(|d| !self.has_door(d.at)) {
             return Err("une porte à clé n'est plus dans la zone".into());
         }
+        if self.chests.len() > MOST_CHESTS {
+            return Err(format!("{MOST_CHESTS} stockages communs au plus"));
+        }
+        self.check_flats()
+    }
+
+    fn check_flats(&self) -> Result<(), String> {
+        if self.flats.len() > MOST_FLATS {
+            return Err(format!("{MOST_FLATS} apparts au plus"));
+        }
+        for (i, f) in self.flats.iter().enumerate() {
+            let n = f.n;
+            if n == 0 || self.flats[..i].iter().any(|o| o.n == n) {
+                return Err("deux apparts ont le même numéro".into());
+            }
+            if f.doors.is_empty() && f.way.is_none() && f.chest.is_none() {
+                return Err(format!("l'appart {n} est vide : donne-lui une porte, une entrée ou un stockage"));
+            }
+            if f.way.is_some() != (f.shell != NO_SHELL) {
+                return Err(format!("l'appart {n} a besoin d'une entrée et de son intérieur, ou d'aucun des deux"));
+            }
+            if f.doors.iter().enumerate().any(|(k, d)| !self.doors.iter().any(|l| l.id == *d) || f.doors[..k].contains(d)) {
+                return Err(format!("une porte de l'appart {n} n'est plus dans la zone"));
+            }
+            if self.flats[..i].iter().any(|o| o.doors.iter().any(|d| f.doors.contains(d))) {
+                return Err("une porte est dans deux apparts".into());
+            }
+        }
         Ok(())
+    }
+
+    /// The flat a door of the world is of; None: it is everyone's who lives there.
+    pub fn flat_of(&self, door: u64) -> Option<u8> {
+        self.flats.iter().find(|f| f.doors.contains(&door)).map(|f| f.n)
     }
 
     /// Whether a door of the world is on these grounds: their line is drawn along the walls the
@@ -436,10 +528,14 @@ pub const MOST_PILED: i64 = 1_000_000_000;
 pub struct StashGet {
     pub item: i64,
     pub weapon: i64,
+    /// Opened at a point of the world: of this home, or of this flat ([`Lot::home`]). What is laid
+    /// in or taken after that is there too. None: that of the home one is in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<i64>,
 }
 
 impl StashGet {
-    pub const START: StashGet = StashGet { item: -1, weapon: 0 };
+    pub const START: StashGet = StashGet { item: -1, weapon: 0, home: None };
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -593,12 +689,31 @@ pub struct Home {
     /// Whoever lives there rents it.
     #[serde(default)]
     pub rented: bool,
+    /// Its flats, for who lives there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flats: Vec<Lot>,
+    /// It is a flat itself, of this home; 0: it is not. `key` then says that it is the player's own.
+    #[serde(default, skip_serializing_if = "is_no_shell")]
+    pub of: i64,
 }
 
 impl Home {
     /// A house of the game's own map: one walks in.
     pub fn is_world(&self) -> bool {
         self.shell == NO_SHELL
+    }
+
+    /// Whether the player turns the key of this door of the world, on its grounds.
+    pub fn turns(&self, door: u64) -> bool {
+        match self.site.as_ref().and_then(|s| s.flat_of(door)) {
+            Some(n) => self.flats.iter().any(|l| l.n == n && l.mine),
+            None => self.bolts,
+        }
+    }
+
+    /// It has no way in of ours ([`Site::walk_in`]).
+    pub fn walks_in(&self) -> bool {
+        self.site.as_ref().is_some_and(|s| s.walk_in)
     }
 }
 
@@ -728,7 +843,7 @@ mod tests {
     fn a_site_is_near_its_door_and_whole() {
         let door = [100.0, 50.0, 5.0, 0.0];
         let square = vec![[90.0, 40.0, 5.0], [130.0, 40.0, 5.0], [130.0, 80.0, 5.0], [90.0, 80.0, 5.0]];
-        let s = Site { zone: square.clone(), garage: Some([120.0, 60.0, 5.0, 0.0]), exit: Some([125.0, 60.0, 5.0, 1.0]), spots: vec![], doors: vec![] };
+        let s = Site { zone: square.clone(), garage: Some([120.0, 60.0, 5.0, 0.0]), exit: Some([125.0, 60.0, 5.0, 1.0]), ..Site::default() };
         assert_eq!((s.check(door), Site::default().check(door)), (Ok(()), Ok(())));
         assert!(s.holds([100.0, 50.0, 9.0]) && !s.holds([80.0, 50.0, 5.0]) && !Site::default().holds([0.0; 3]));
         assert!(s.has_door([100.0, 50.0, 9.0]) && s.has_door([88.5, 50.0, 5.0]) && s.has_door([110.0, 81.5, 5.0]));
@@ -745,6 +860,46 @@ mod tests {
         assert!(spots(MOST_SPOTS, [118.0, 62.0, 5.0, 1.0]).is_ok() && spots(MOST_SPOTS + 1, [118.0, 62.0, 5.0, 1.0]).is_err());
         assert!(spots(1, [f32::NAN, 0.0, 0.0, 0.0]).is_err() && spots(1, [118.0, 62.0, 5.0, f32::NAN]).is_err());
         assert!(!serde_json::to_string(&s).unwrap().contains("spots"), "as it was for a game from before");
+    }
+
+    #[test]
+    fn the_flats_of_a_building_are_whole_and_apart() {
+        let door = [100.0, 50.0, 5.0, 0.0];
+        let zone = vec![[90.0, 40.0, 5.0], [130.0, 40.0, 5.0], [130.0, 80.0, 5.0], [90.0, 80.0, 5.0]];
+        let leaf = |id: u64| Leaf { id, at: [100.0 + id as f32, 50.0, 5.0] };
+        let flat = |n: u8, doors: Vec<u64>| Flat { n, doors, ..Flat::default() };
+        let with = |flats: Vec<Flat>| Site { zone: zone.clone(), doors: vec![leaf(1), leaf(2), leaf(3)], flats, ..Site::default() };
+        let way = Flat { way: Some([110.0, 60.0, 5.0, 0.0]), shell: 4, ..flat(3, vec![]) };
+        let good = with(vec![flat(1, vec![1]), Flat { chest: Some([105.0, 55.0, 5.0]), ..flat(2, vec![2]) }, way.clone()]);
+        assert_eq!(good.check(door), Ok(()));
+        assert_eq!((good.flat_of(2), good.flat_of(3)), (Some(2), None));
+        assert_eq!(serde_json::from_str::<Site>(&serde_json::to_string(&good).unwrap()).unwrap(), good);
+        assert!(!serde_json::to_string(&with(vec![])).unwrap().contains("flats"), "as it was for a game from before");
+        for (bad, why) in [
+            (vec![flat(1, vec![])], "vide"),
+            (vec![flat(1, vec![1]), flat(1, vec![2])], "numéro"),
+            (vec![flat(0, vec![1])], "numéro"),
+            (vec![flat(1, vec![1]), flat(2, vec![1])], "deux apparts"),
+            (vec![flat(1, vec![9])], "plus dans la zone"),
+            (vec![Flat { shell: 0, ..way.clone() }], "intérieur"),
+            (vec![Flat { way: None, ..way.clone() }, flat(1, vec![1])], "vide"),
+            ((1..=MOST_FLATS as u8 + 1).map(|n| Flat { chest: Some([105.0, 55.0, 5.0]), ..flat(n, vec![]) }).collect(), "au plus"),
+            (vec![Flat { chest: Some([9_000.0, 55.0, 5.0]), ..flat(1, vec![]) }], ""),
+            (vec![Flat { way: Some([110.0, 60.0, 5.0, f32::NAN]), ..way }], ""),
+        ] {
+            let said = with(bad).check(door).unwrap_err();
+            assert!(said.contains(why), "{said} / {why}");
+        }
+        let many = Site { chests: vec![[105.0, 55.0, 5.0]; MOST_CHESTS + 1], ..with(vec![]) };
+        assert!(many.check(door).is_err());
+        // Who turns which key.
+        let old = r#"{"id":1,"shell":0,"rev":0,"name":"","about":"","price":0,"door":[0,0,0,0],"entry":[0,0],"facing":0,"photo":0,"owner":"me"}"#;
+        let mut h: Home = serde_json::from_str(old).unwrap();
+        (h.site, h.bolts) = (Some(good), true);
+        h.flats = vec![Lot { n: 1, home: 8, who: None, mine: true }, Lot { n: 2, home: 9, ..Lot::default() }];
+        assert_eq!([1, 2, 3].map(|d| h.turns(d)), [true, false, true]);
+        h.bolts = false;
+        assert_eq!([1, 2, 3].map(|d| h.turns(d)), [true, false, false]);
     }
 
     #[test]

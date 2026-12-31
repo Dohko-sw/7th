@@ -470,6 +470,36 @@ fn glyphs_reach_the_screen_on_first_open_after_new_digits_and_on_another_tab() {
 }
 
 #[test]
+fn a_photo_reaches_the_gpu_with_the_next_frame_and_its_copy_is_given_back() {
+    if run_in_child("a_photo_reaches_the_gpu_with_the_next_frame_and_its_copy_is_given_back") {
+        return;
+    }
+    let Some(host) = crate::host::host() else {
+        panic!("no D3D12 device: the photo proof needs one");
+    };
+    let mut rig = Rig::new(host);
+    assert!(install(Box::new(RecordingHost::default()), quiet_saved(), false));
+    set_pause(GamePauseState::Playing);
+    let _ = tick();
+    open_settled(&mut rig);
+    let state = || {
+        let state = lock();
+        let d = state.as_ref().and_then(|o| o.draw.as_ref()).expect("a drawn frame");
+        (d.renderer.pictures_behind(), d.gpu.retired())
+    };
+    assert!(rig.present().0);
+    assert_eq!(state(), (false, 0));
+    assert!(larp_ui::pictures::put(1, &vec![90; larp_ui::pictures::BYTES]));
+    assert!(state().0);
+    let (drew, shown) = rig.present();
+    assert!(drew);
+    assert_eq!(state(), (false, 1));
+    rig.assert_glyphs(&shown, "with a photo");
+    assert!(rig.present().0);
+    assert_eq!(state(), (false, 0));
+}
+
+#[test]
 fn the_overlay_hands_the_buffer_back_in_the_state_it_found_it_in() {
     if run_in_child("the_overlay_hands_the_buffer_back_in_the_state_it_found_it_in") {
         return;

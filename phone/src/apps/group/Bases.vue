@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ask } from '../../host'
-import { dollars } from '../../format'
-import { may, state, type Base } from '../../store'
+import { dollars, flatHas } from '../../format'
+import { may, state, type Base, type Flat } from '../../store'
 import Photo from './Photo.vue'
 
 defineProps<{ busy: boolean }>()
-const emit = defineEmits<{ buy: [base: Base]; sell: [base: Base] }>()
+const emit = defineEmits<{ buy: [base: Base]; sell: [base: Base]; flat: [flat: Flat] }>()
+const mine = computed(() => state.group?.members.find((m) => m.id === state.myId)?.name)
 const all = ref<Base[] | null>(null)
 const places = ref<Record<number, string>>({})
 const bad = ref('')
@@ -19,7 +20,7 @@ function why(b: Base): string {
 }
 
 watch(
-  () => state.crew?.base?.id,
+  () => state.crew?.base,
   async () => {
     bad.value = ''
     try {
@@ -48,7 +49,15 @@ watch(
       <small v-if="places[b.id]">{{ places[b.id] }}</small>
       <p v-if="b.about">{{ b.about }}</p>
       <template v-if="state.crew?.base?.id === b.id">
-        <small>La porte est marquée sur ta carte. Range tes affaires dans le coffre, depuis l'intérieur.</small>
+        <small>Elle est marquée sur ta carte. Le coffre du groupe s'ouvre à ses points de stockage.</small>
+        <template v-if="b.flats?.length">
+          <h3>Apparts</h3>
+          <div class="pick">
+            <button v-for="f in b.flats" :key="f.n" :class="{ on: !!f.who && f.who === mine }" :disabled="busy || !may('base')" @click="emit('flat', f)">
+              <b>Appart {{ f.n }}</b><small>{{ f.who ? (f.who === mine ? 'Le tien' : `À ${f.who}`) : 'Libre' }} · {{ flatHas(f) }}</small>
+            </button>
+          </div>
+        </template>
         <button v-if="may('base')" class="go danger" :disabled="busy" @click="emit('sell', b)">Vendre pour {{ dollars(b.refund ?? 0) }}</button>
       </template>
       <template v-else>

@@ -1,5 +1,6 @@
 //! The storage of a home: where it is opened, and the screen with what is on the player on one
-//! side and what is stored on the other. In a group's base it is the group's chest.
+//! side and what is stored on the other. In a group's base it is the group's chest. It opens from
+//! inside, and from the points an administrator placed for it in the world.
 //!
 //! The server has the content and does the exchanges; from the asking to the body it is
 //! [`crate::chest`]'s. What the screen shows is made here again from the server's pages and from
@@ -27,6 +28,9 @@ const ROUNDS_SLOT: u32 = 0xB011_7842;
 #[derive(Default)]
 pub(super) struct Stash {
     home: i64,
+    name: String,
+    /// Opened in the world, not from inside.
+    outside: bool,
     take: bool,
     items: BTreeMap<u32, i64>,
     weapons: BTreeMap<i64, (u32, Option<u16>)>,
@@ -125,8 +129,36 @@ pub(super) fn is_here(plan: &Plan, floor: [f32; 3], pos: [f32; 3]) -> bool {
 impl Homes {
     /// The storage of the home one is in, if one may open it: the server looks again.
     pub(super) fn storage(&self) -> Option<i64> {
-        let h = self.home(self.stay.as_ref()?.home)?;
-        (h.owner == Owner::Me || h.key || h.mine).then_some(h.id)
+        self.home(self.stay.as_ref()?.home).filter(|h| turns(h)).map(|h| h.id)
+    }
+
+    /// The points of the world where the player opens a storage: whose it is, and what that is
+    /// called. The one everyone with the keys shares, and those of the flats that are theirs.
+    pub(super) fn chests(&self) -> impl Iterator<Item = (i64, [f32; 3], String)> + '_ {
+        self.all.iter().filter_map(|h| Some((h, h.site.as_ref()?))).flat_map(|(h, site)| {
+            let shared = site.chests.iter().filter(|_| turns(h)).map(|at| (h.id, *at, h.name.clone()));
+            let own = h.flats.iter().filter(|l| l.mine).filter_map(|l| {
+                let at = site.flats.iter().find(|f| f.n == l.n)?.chest?;
+                Some((l.home, at, talk::flat_name(&h.name, l.n)))
+            });
+            shared.chain(own)
+        })
+    }
+
+    /// On foot in the world: the storage in whose circle the player is.
+    pub(super) fn at_storage(&mut self, now: u64, feet: [f32; 3], acted: bool, d: &mut Desk) -> Option<String> {
+        if d.mode() != Mode::None || crate::phone::is_open() {
+            return None;
+        }
+        let here = |at: [f32; 3]| (at[0] - feet[0]).hypot(at[1] - feet[1]) < RING_M && (at[2] - feet[2]).abs() < 1.5;
+        let (home, _, name) = self.chests().find(|c| here(c.1))?;
+        // It is there when the key is pressed.
+        d.wanted = true;
+        if acted {
+            self.open_stash(home, name, true, now, d);
+            return None;
+        }
+        Some("Ouvrir le stockage".into())
     }
 
     /// From the tick: what the character owns now.
@@ -139,13 +171,13 @@ impl Homes {
         }
     }
 
-    pub(super) fn open_stash(&mut self, home: i64, now: u64, d: &mut Desk) {
+    pub(super) fn open_stash(&mut self, home: i64, name: String, outside: bool, now: u64, d: &mut Desk) {
         if d.dead {
             return tell("Le stockage ne peut pas s'ouvrir : sa page manque ou n'a pas démarré.");
         }
         d.offer = None;
         // The last one's content is not shown for this one's.
-        self.stash = Stash { home, round: self.stash.round, ..Stash::default() };
+        self.stash = Stash { home, name, outside, round: self.stash.round, ..Stash::default() };
         self.list_stash(now);
     }
 
@@ -153,7 +185,7 @@ impl Homes {
     fn list_stash(&mut self, now: u64) {
         let s = &mut self.stash;
         s.round = s.round.wrapping_add(1);
-        self.calls.ask(talk::STASH, &StashGet::START, For::Stash { round: s.round, first: true }, now);
+        self.calls.ask(talk::STASH, &StashGet { home: s.outside.then_some(s.home), ..StashGet::START }, For::Stash { round: s.round, first: true }, now);
     }
 
     pub(super) fn shut_stash(&mut self) {
@@ -168,7 +200,7 @@ impl Homes {
         if first {
             (s.items, s.weapons) = Default::default();
         }
-        let after = StashGet { item: page.items.last().map_or(-1, |i| i.0 as i64), weapon: page.weapons.last().map_or(0, |w: &Laid| w.0) };
+        let after = StashGet { item: page.items.last().map_or(-1, |i| i.0 as i64), weapon: page.weapons.last().map_or(0, |w: &Laid| w.0), home: s.outside.then_some(s.home) };
         s.take = page.take;
         s.apply(StashNow { items: page.items, weapons: page.weapons, gone: vec![] });
         s.whole = !page.more;
@@ -185,11 +217,10 @@ impl Homes {
 
     fn show_stash(&mut self, now: u64, d: &mut Desk) {
         (self.stash.stale, self.stash.said_at) = (false, now);
-        let name = self.home(self.stash.home).map_or(String::new(), |h| h.name.clone());
-        d.push(&Tells::Stash { stash: self.stash.view(name) });
+        d.push(&Tells::Stash { stash: self.stash.view(self.stash.name.clone()) });
     }
 
-    /// Every frame inside.
+    /// Every frame, inside as in the world.
     pub(super) fn step_stash(&mut self, now: u64, d: &mut Desk) {
         if self.stash.home == 0 || d.mode() != Mode::Stash {
             return;

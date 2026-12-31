@@ -1,0 +1,99 @@
+//! What the shops show in three dimensions and in a photo: the weapons, the articles and what one
+//! wears. The game and the server hold the same list, and the server keeps no photo of anything else.
+
+use crate::look::{BAG, BEARD, BOTTOM, DRESS, GLASSES, GLOVES, HAIR, HAIR_COLOUR, HAT, JACKET, SHIRT, SHOES, TOP, WATCH};
+use crate::{things, wardrobe};
+
+/// How the photos are made, for the server: never a number of another sort of photos.
+pub const PHOTOS: i64 = 601;
+/// The first bytes of a photo's key, then its sort, then what it is of.
+const MARK: u64 = 0x7368;
+
+/// The articles, by the names they are sold under, and the game's own model for each.
+pub const ARTICLES: [(&str, &str); 18] = [
+    ("Eau", "prop_am_water_raine_bottle_01a"),
+    ("Soda", "prop_am_soda_ecola_can_01a"),
+    ("Barre chocolatée", "prop_am_snack_candy_bar_meteorite_01a"),
+    ("Chips", "prop_am_snack_chips_phat_bag_01a"),
+    ("Sandwich", "prop_am_sandwich_01a"),
+    ("Plat préparé", "prop_am_food_noodle_01a"),
+    ("Trousse de soins", "prop_am_com_bag_firstaid_01a"),
+    ("Frites", "prop_am_food_fries_bs_01a"),
+    ("Hot-dog", "prop_am_food_hotdog_01b"),
+    ("Burger", "prop_am_food_burger_01a"),
+    ("Menu complet", "prop_am_food_burger_meal_01a"),
+    ("Bière", "prop_am_beer_patriot_bottle_01a"),
+    ("Verre de rhum", "prop_am_drink_cocktail_02a"),
+    ("Cocktail", "prop_am_drink_cocktail_01a"),
+    ("Assiette à partager", "prop_am_plate_food_l_01a"),
+    ("Bouteille de rhum", "prop_am_rum_baracoa_bottle_01a"),
+    ("Cacahuètes", "prop_am_bowl_nuts_01a"),
+    ("Munitions", "prop_am_ammo_box_handgun_01a"),
+];
+
+/// What the shops sell to wear, and shows in a photo: a tattoo may be under what one has on.
+pub const WORN: [u8; 14] = [HAIR, HAIR_COLOUR, BEARD, HAT, GLASSES, TOP, SHIRT, JACKET, DRESS, BOTTOM, SHOES, GLOVES, WATCH, BAG];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Good {
+    Weapon(u32),
+    /// Its place in [`ARTICLES`].
+    Article(u8),
+    Piece(u32),
+}
+
+impl Good {
+    pub fn article(name: &str) -> Option<Good> {
+        ARTICLES.iter().position(|a| a.0 == name).map(|i| Good::Article(i as u8))
+    }
+
+    pub fn key(self) -> u64 {
+        let (sort, id) = match self {
+            Good::Weapon(w) => (1, w),
+            Good::Article(i) => (2, i.into()),
+            Good::Piece(p) => (3, p),
+        };
+        MARK << 48 | sort << 32 | u64::from(id)
+    }
+
+    /// `None`: not the key of anything that is sold.
+    pub fn of(key: u64) -> Option<Good> {
+        let id = key as u32;
+        let good = match key >> 32 {
+            k if k == MARK << 16 | 1 => Good::Weapon(id),
+            k if k == MARK << 16 | 2 => Good::Article(u8::try_from(id).ok()?),
+            k if k == MARK << 16 | 3 => Good::Piece(id),
+            _ => return None,
+        };
+        let sold = match good {
+            Good::Weapon(w) => things::weapon(w).is_some(),
+            Good::Article(i) => usize::from(i) < ARTICLES.len(),
+            Good::Piece(p) => wardrobe::piece(p).is_some_and(|p| WORN.contains(&p.slot)),
+        };
+        sold.then_some(good)
+    }
+}
+
+/// All there is to wear in the shops, one kind after the other.
+pub fn pieces() -> impl Iterator<Item = Good> {
+    WORN.into_iter().flat_map(|slot| [false, true].into_iter().flat_map(move |man| wardrobe::pieces(slot, man).filter(move |p| p.man.unwrap_or(false) == man))).map(|p| Good::Piece(p.item))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn a_key_says_what_it_is_of_and_nothing_else_has_one() {
+        let all: Vec<Good> = pieces().chain((0..ARTICLES.len() as u8).map(Good::Article)).chain([Good::Weapon(0x5875_B5DC)]).collect();
+        assert!(all.iter().all(|g| Good::of(g.key()) == Some(*g)));
+        let keys: HashSet<u64> = all.iter().map(|g| g.key()).collect();
+        assert_eq!(keys.len(), all.len(), "one of each");
+        assert!(pieces().count() > 8_000);
+        for key in [0, 5, u64::MAX, Good::Weapon(1).key(), Good::Article(200).key(), Good::Piece(1).key(), Good::Article(0).key() | 1 << 20] {
+            assert_eq!(Good::of(key), None, "{key:x}");
+        }
+        assert_eq!(Good::article("Burger").map(Good::key).and_then(Good::of), Some(Good::Article(9)));
+    }
+}

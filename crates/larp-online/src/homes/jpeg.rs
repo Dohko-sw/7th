@@ -1,5 +1,6 @@
 //! A baseline JPEG of a picture, for the photo of a home: the server takes nothing else and this
-//! needs no library. Three colours at full size, the tables of the standard's annex K.
+//! needs no library. Three colours at full size, the tables of the standard's annex K. And the way
+//! back, for the photos our own menus show: what [`encode`] writes, and nothing else.
 
 const LIGHT: [u8; 64] = [
     16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62, 18,
@@ -157,12 +158,190 @@ pub fn within(rgb: &[u8], w: usize, h: usize, most: usize) -> Option<Vec<u8>> {
     [88, 78, 65, 50, 35, 20].iter().find_map(|q| encode(rgb, w, h, *q).filter(|j| j.len() <= most))
 }
 
+/// The bits of a picture, one after the other; none at its end.
+struct Read<'a> {
+    of: &'a [u8],
+    at: usize,
+    held: u32,
+    n: u32,
+}
+
+impl Read<'_> {
+    fn bit(&mut self) -> Option<u32> {
+        if self.n == 0 {
+            let byte = *self.of.get(self.at)?;
+            self.at += 1;
+            if byte == 0xFF {
+                // Never a mark inside the picture: ours has none.
+                if self.of.get(self.at) != Some(&0) {
+                    return None;
+                }
+                self.at += 1;
+            }
+            (self.held, self.n) = (byte.into(), 8);
+        }
+        self.n -= 1;
+        Some(self.held >> self.n & 1)
+    }
+
+    fn says(&mut self, t: &Codes) -> Option<u8> {
+        let (mut code, mut first, mut before) = (0u32, 0u32, 0usize);
+        for n in t.counts {
+            code = code << 1 | self.bit()?;
+            if code < first + u32::from(n) {
+                return t.says.get(before + (code - first) as usize).copied();
+            }
+            before += usize::from(n);
+            first = (first + u32::from(n)) << 1;
+        }
+        None
+    }
+
+    fn number(&mut self, size: u8) -> Option<i32> {
+        if size == 0 {
+            return Some(0);
+        }
+        if size > 15 {
+            return None;
+        }
+        let mut v = 0i32;
+        for _ in 0..size {
+            v = v << 1 | self.bit()? as i32;
+        }
+        Some(if v < 1 << (size - 1) { v - (1 << size) + 1 } else { v })
+    }
+}
+
+#[derive(Default)]
+struct Codes {
+    counts: [u8; 16],
+    says: Vec<u8>,
+}
+
+/// The colours of what [`encode`] wrote, with its width and height; `None`: it is anything else, or
+/// larger than `most` points.
+pub fn decode(jpeg: &[u8], most: usize) -> Option<(Vec<u8>, usize, usize)> {
+    let mut at = 2;
+    let (mut tables, mut codes) = ([[0f32; 64]; 2], <[Codes; 4]>::default());
+    let (mut w, mut h) = (0usize, 0usize);
+    if !jpeg.starts_with(&[0xFF, 0xD8]) {
+        return None;
+    }
+    loop {
+        let head = jpeg.get(at..at + 4)?;
+        let long = usize::from(u16::from_be_bytes([head[2], head[3]]));
+        let part = jpeg.get(at + 4..at + 2 + long)?;
+        at += 2 + long;
+        match (head[0], head[1]) {
+            (0xFF, 0xDB) => {
+                let (to, from) = (tables.get_mut(usize::from(*part.first()?))?, part.get(1..65)?);
+                ZIGZAG.iter().zip(from).for_each(|(z, v)| to[*z] = f32::from(*v));
+            }
+            (0xFF, 0xC4) => {
+                let i = match part.first()? {
+                    n @ (0 | 1) => usize::from(*n),
+                    n @ (0x10 | 0x11) => usize::from(n - 0x10) + 2,
+                    _ => return None,
+                };
+                codes[i] = Codes { counts: part.get(1..17)?.try_into().ok()?, says: part.get(17..)?.to_vec() };
+            }
+            (0xFF, 0xC0) => {
+                h = usize::from(u16::from_be_bytes([*part.get(1)?, *part.get(2)?]));
+                w = usize::from(u16::from_be_bytes([*part.get(3)?, *part.get(4)?]));
+                let whole = [8, 11, 14].iter().zip([7usize, 10, 13]).all(|(t, s)| part.get(s) == Some(&0x11) && part.get(*t).is_some());
+                if part.first() != Some(&8) || part.get(5) != Some(&3) || !whole || w == 0 || h == 0 || w * h > most {
+                    return None;
+                }
+            }
+            (0xFF, 0xDA) => break,
+            (0xFF, 0xE0..=0xEF | 0xFE) => {}
+            _ => return None,
+        }
+    }
+    if w == 0 {
+        return None;
+    }
+    let waves: [[f32; 8]; 8] = std::array::from_fn(|u| {
+        std::array::from_fn(|x| {
+            let k = if u == 0 { std::f32::consts::FRAC_1_SQRT_2 } else { 1.0 };
+            0.5 * k * ((2 * x + 1) as f32 * u as f32 * std::f32::consts::PI / 16.0).cos()
+        })
+    });
+    let mut bits = Read { of: jpeg, at, held: 0, n: 0 };
+    let (mut last, mut out) = ([0i32; 3], vec![0u8; w * h * 3]);
+    for by in (0..h).step_by(8) {
+        for bx in (0..w).step_by(8) {
+            let mut blocks = [[0f32; 64]; 3];
+            for (c, block) in blocks.iter_mut().enumerate() {
+                let table = &tables[c.min(1)];
+                // One pair of codes serves the three colours.
+                let size = bits.says(&codes[0])?;
+                last[c] = last[c].checked_add(bits.number(size)?)?;
+                let mut waves_of = [0f32; 64];
+                waves_of[0] = last[c] as f32 * table[0];
+                let mut i = 1;
+                while i < 64 {
+                    let said = bits.says(&codes[2])?;
+                    let (run, size) = (usize::from(said >> 4), said & 15);
+                    match (run, size) {
+                        (0, 0) => break,
+                        (15, 0) => i += 16,
+                        (_, 0) => return None,
+                        _ => {
+                            i += run;
+                            let z = *ZIGZAG.get(i)?;
+                            waves_of[z] = bits.number(size)? as f32 * table[z];
+                            i += 1;
+                        }
+                    }
+                }
+                let rows: [f32; 64] = std::array::from_fn(|i| (0..8).map(|v| waves_of[v * 8 + i % 8] * waves[v][i / 8]).sum());
+                *block = std::array::from_fn(|i| (0..8).map(|u| rows[i / 8 * 8 + u] * waves[u][i % 8]).sum());
+            }
+            for i in 0..64 {
+                let (x, y) = (bx + i % 8, by + i / 8);
+                if x < w && y < h {
+                    let (l, b, r) = (blocks[0][i] + 128.0, blocks[1][i], blocks[2][i]);
+                    let rgb = [l + 1.402 * r, l - 0.344_136 * b - 0.714_136 * r, l + 1.772 * b];
+                    out[(y * w + x) * 3..][..3].copy_from_slice(&rgb.map(|v| v.round().clamp(0.0, 255.0) as u8));
+                }
+            }
+        }
+    }
+    Some((out, w, h))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn picture(w: usize, h: usize) -> Vec<u8> {
         (0..w * h).flat_map(|i| [(i % w * 255 / w) as u8, (i / w * 255 / h) as u8, if (i % w / 9 + i / w / 9) % 2 == 0 { 220 } else { 40 }]).collect()
+    }
+
+    #[test]
+    fn what_is_written_is_read_again_and_nothing_else_is() {
+        for (w, h) in [(125, 70), (480, 300), (8, 8), (1, 1)] {
+            let rgb = picture(w, h);
+            let jpeg = encode(&rgb, w, h, 95).unwrap();
+            let (back, bw, bh) = decode(&jpeg, 480 * 300).unwrap();
+            assert_eq!((bw, bh, back.len()), (w, h, rgb.len()));
+            let off = rgb.iter().zip(&back).map(|(a, b)| u64::from(a.abs_diff(*b))).sum::<u64>() as f32 / rgb.len() as f32;
+            assert!(off < 6.0, "{w}x{h}: {off} on average");
+        }
+        // Whatever is cut or changed in one: read or not, and it never goes wrong.
+        let jpeg = encode(&picture(24, 16), 24, 16, 80).unwrap();
+        assert!(decode(&jpeg, 24 * 16 - 1).is_none() && decode(b"", 9).is_none() && decode(b"\x89PNG", 9_999).is_none());
+        for n in 0..jpeg.len() - 2 {
+            assert!(decode(&jpeg[..n], 1 << 20).is_none() || n > jpeg.len() - 6);
+        }
+        for i in 0..jpeg.len() {
+            for v in [0, 0x11, 0xFF, jpeg[i] ^ 0x40] {
+                let mut bad = jpeg.clone();
+                bad[i] = v;
+                let _ = decode(&bad, 1 << 12);
+            }
+        }
     }
 
     /// `LARP_JPEG_OUT=<dir>`: one to look at, and to read with something else.

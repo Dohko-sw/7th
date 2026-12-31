@@ -3,7 +3,7 @@ import { onPush, say } from './host'
 import type { Admin, Arena, ArenaView, Base, Card, Do, Garage, HomeForm, Mode, Set, ShellCard, SiteDo, SiteView, Stash, Stock, Style, Thing, Tool, View } from './messages'
 
 export const mode = ref<Mode>('none')
-export const stock = shallowRef<Stock>({ categories: [], objects: [], openings: [], finishes: [], uses: [], looks: [] })
+export const stock = shallowRef<Stock>({ categories: [], objects: [], openings: [], finishes: [], uses: [], looks: [], ready: [] })
 export const view = shallowRef<View | null>(null)
 export const name = ref('')
 export const shells = ref<ShellCard[]>([])

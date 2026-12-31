@@ -162,6 +162,8 @@ export interface Card {
   mine: boolean
   /** Its door is open to everyone. */
   unlocked: boolean
+  /** The building it is a flat of; 0: it is not one. */
+  of: number
 }
 
 /** The interior of a home that has none of ours: it is a house of the map. */
@@ -170,7 +172,7 @@ export const MOST_RENT = 1_000_000
 /** How many days are paid at once. */
 export const TERMS = [1, 3, 7]
 /** What is placed outside a base or a home. */
-export type Step = 'zone' | 'doors' | 'door' | 'garage' | 'exit' | 'spots' | 'sale'
+export type Step = 'zone' | 'doors' | 'door' | 'garage' | 'exit' | 'spots' | 'chest' | 'flats' | 'way' | 'sale'
 /** What is placed on the map of an activity. */
 export type MapStep = 'zone' | 'defence' | 'attack' | 'loot' | 'outs' | 'settings'
 export type SiteDo =
@@ -178,6 +180,14 @@ export type SiteDo =
   | { do: 'undo' | 'redo' | 'delete' | 'clear' | 'all' | 'centre' }
   | { do: 'turn'; by: number }
   | { do: 'top'; on: boolean }
+  /** What is placed from there on is for this flat alone. */
+  | { do: 'of'; flat: number; step: 'doors' | 'way' | 'chest' }
+  | { do: 'add_flat' }
+  | { do: 'drop_flat'; flat: number }
+  | { do: 'shell'; flat: number; shell: number }
+export const MOST_FLATS = 16
+export const MOST_CHESTS = 4
+export interface FlatView { n: number; doors: number; way: boolean; shell: number; chest: boolean }
 export interface SiteView {
   step: Step
   corners: number
@@ -193,6 +203,11 @@ export interface SiteView {
   exit: boolean
   /** How many parking places. */
   spots: number
+  /** Storage points everyone shares. */
+  chests: number
+  /** The flat something is placed for; 0: none. */
+  flat: number
+  flats: FlatView[]
   /** Vehicles would stand in each other: what is drawn in red is to be moved. */
   crowded: boolean
   undo: boolean
@@ -280,6 +295,17 @@ export interface Stock {
   finishes: Finish[]
   uses: { is: Use; name: string; look: number }[]
   looks: Look[]
+  ready: Ready[]
+}
+/** An interior that is there at once. walls: its ground floor's, seen from above: from, to, and how thick. */
+export interface Ready {
+  key: string
+  name: string
+  about: string
+  kind: 'house' | 'base'
+  storeys: number
+  rooms: number
+  walls: [number, number, number, number, number][]
 }
 
 /** What the client says by itself. */
@@ -329,7 +355,7 @@ export interface Says {
 /** What the page asks, and what it is answered. */
 export interface Asks {
   save: [{ name: string }, { id: number; name: string }]
-  'shell.new': [{ ready?: boolean }, null]
+  'shell.new': [{ ready?: string }, null]
   'shell.open': [{ id: number }, null]
   'shell.rename': [{ id: number; name: string }, null]
   'shell.delete': [{ id: number }, null]

@@ -12,6 +12,8 @@ pub enum Kind {
     Glass = 3,
     Glyph = 4,
     SparklineSeg = 5,
+    /// A photo of `crate::pictures`: `uv` is its place in the sheet.
+    Picture = 6,
 }
 
 #[repr(u8)]
@@ -23,6 +25,11 @@ pub enum Shape {
     TriangleLeft = 3,
     TriangleUp = 4,
     TriangleDown = 5,
+    /// Glass over the whole rectangle but for an ellipse, clear inside and
+    /// soft outside. Its centre, in pixels from the rectangle's corner, is in
+    /// the bits of `color[1]` and `color[2]`, its half size in `uv` in the
+    /// unit of the radii, and the width of the soft edge in `aux`.
+    Around = 6,
 }
 
 #[repr(C, align(64))]
@@ -58,6 +65,7 @@ impl QuadInstance {
             2 => Kind::Border,
             3 => Kind::Glass,
             4 => Kind::Glyph,
+            6 => Kind::Picture,
             _ => Kind::SparklineSeg,
         }
     }
@@ -318,6 +326,7 @@ impl FramePacket {
     }
 
     pub fn reset(&mut self, spec: OutputSpec, revision: u64) {
+        crate::pictures::next_frame();
         self.spec = spec;
         self.stamp = Stamp {
             epoch: spec.epoch,

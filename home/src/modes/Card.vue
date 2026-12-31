@@ -13,6 +13,7 @@ const props = defineProps<{ card: Card }>()
 const photo = computed(() => photos.get(props.card.id))
 const busy = ref(false)
 const state = computed(() => {
+  if (props.card.of) return props.card.key ? 'Ton appart' : props.card.owner === 'friend' ? 'Un appart de ton bâtiment' : 'Appart habité'
   if (props.card.group) return props.card.mine ? 'La base de ton groupe' : `Base du groupe « ${props.card.group} »`
   if (props.card.base) return 'Base de groupe, à vendre'
   if (props.card.unlocked && props.card.owner === 'other') return 'Porte ouverte à tous'
@@ -73,7 +74,7 @@ function pay(card: boolean): void {
         </button>
       </div>
       <p v-if="!card.base && card.bank < price && card.cash < price" class="soft">Il te manque {{ money(price - Math.max(card.bank, card.cash)) }}.</p>
-      <p v-if="card.world" class="soft place"><Footprints size="1.125rem" />C'est une maison de la ville : pousse sa porte pour la visiter.</p>
+      <p v-if="card.world" class="soft place"><Footprints size="1.125rem" />C'est un bâtiment de la ville : pousse sa porte pour le visiter.</p>
       <button v-else class="button" :disabled="busy" @click="go(() => ask('home.visit', { id: card.id }))"><Eye size="1.25rem" />Visiter</button>
     </template>
     <p v-else-if="card.world" class="soft">{{ holds ? 'Approche-toi d’une porte pour l’ouvrir ou la fermer avec ta clé.' : 'Quelqu’un y habite : lui seul a la clé.' }}</p>
@@ -93,7 +94,7 @@ function pay(card: boolean): void {
     </div>
     <p v-if="card.owner === 'me' && card.rented" class="soft">Prolonge ou rends ta location dans l'appli Immobilier du téléphone.</p>
     <Keys v-if="card.owner === 'me'" :card="card" />
-    <button v-if="card.admin" class="button" @click="say('home.edit', { id: card.id })"><Pencil size="1.125rem" />Modifier le logement</button>
+    <button v-if="card.admin" class="button" @click="say('home.edit', { id: card.of || card.id })"><Pencil size="1.125rem" />Modifier le logement</button>
   </Sheet>
 </template>
 

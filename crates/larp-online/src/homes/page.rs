@@ -418,7 +418,7 @@ pub fn set_up(setup: Setup) {
 }
 
 /// The picture's width in heights.
-pub(super) fn aspect() -> f32 {
+pub(crate) fn aspect() -> f32 {
     let size = SETUP.get().and_then(|s| (s.window)()).map(|w| w.1).filter(|s| s.0 > 0 && s.1 > 0);
     size.map_or(16.0 / 9.0, |(w, h)| w as f32 / h as f32)
 }

@@ -18,7 +18,9 @@ use serde_json::Value;
 
 use crate::catalogue::{Category, Place};
 use crate::hollow::Layer;
+use crate::edit::body::Size;
 use crate::plan::{key, Flight, Hole};
+use crate::ready::{Kind, Model, MODELS};
 use crate::edit::{ArenaView, YardDo, YardView};
 use crate::heist::Arena;
 use crate::talk::{Admin, Owner, ShellCard};
@@ -75,9 +77,9 @@ pub enum FromPage {
     Shells {},
     #[serde(rename = "admins")]
     Admins {},
-    /// Draws a new interior; `ready`: on the ready-made flat ([`crate::ready`]).
+    /// Draws a new interior; `ready`: on this ready-made one ([`crate::ready::MODELS`]).
     #[serde(rename = "shell.new")]
-    ShellNew { #[serde(default)] ready: bool },
+    ShellNew { #[serde(default)] ready: Option<String> },
     /// Draws on this one.
     #[serde(rename = "shell.open")]
     ShellOpen { id: i64 },
@@ -362,6 +364,8 @@ pub struct Card {
     pub group: Option<String>,
     pub mine: bool,
     pub unlocked: bool,
+    /// The building it is a flat of; 0: it is not one.
+    pub of: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -432,6 +436,20 @@ pub struct Stock {
     pub finishes: Vec<Finish>,
     pub uses: Vec<UseSays>,
     pub looks: Vec<LookSays>,
+    pub ready: Vec<ReadySays>,
+}
+
+/// An interior that is there at once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadySays {
+    pub key: String,
+    pub name: String,
+    pub about: String,
+    pub kind: Kind,
+    pub storeys: usize,
+    pub rooms: usize,
+    /// The walls of its ground floor, seen from above: from, to, and how thick.
+    pub walls: Vec<[i32; 5]>,
 }
 
 /// What a room can be for. `look`: the place of the finishes a new one starts with.
@@ -552,6 +570,12 @@ pub fn openings() -> Vec<Style> {
     OPENINGS.iter().map(one).collect()
 }
 
+fn ready(m: &Model) -> ReadySays {
+    let ground = m.plan(Size::guess_of);
+    let walls = ground.walls.iter().map(|w| [w.a[0], w.a[1], w.b[0], w.b[1], w.thick]).collect();
+    ReadySays { key: m.key.into(), name: m.name.into(), about: m.about.into(), kind: m.kind, storeys: m.storeys(), rooms: m.rooms(), walls }
+}
+
 impl Stock {
     /// `finishes`: each of the plan's, in their order.
     pub fn new(finishes: Vec<Finish>) -> Stock {
@@ -565,6 +589,7 @@ impl Stock {
             finishes,
             uses: USES.iter().map(|u| UseSays { is: u.is, name: u.name.into(), look: u.look }).collect(),
             looks: LOOKS.iter().map(|l| LookSays { name: l.name.into(), walls: l.walls, floor: l.floor, ceiling: l.ceiling }).collect(),
+            ready: MODELS.iter().map(|m| ready(m)).collect(),
         }
     }
 }
@@ -853,6 +878,20 @@ mod tests {
         let put = FromPage::StashPut { what: serde_json::json!({ "item": 7, "n": 2 }) };
         assert_eq!(read(r#"{"n":2,"route":"stash.put","data":{"item":7,"n":2}}"#).what, put);
         assert_eq!(serde_json::to_value(put).unwrap()["data"], serde_json::json!({ "item": 7, "n": 2 }));
+    }
+
+    #[test]
+    fn each_ready_made_interior_is_offered_and_found_again() {
+        let ready = Stock::new(vec![]).ready;
+        let of = |kind| ready.iter().filter(|r| r.kind == kind).count();
+        assert_eq!((of(Kind::House), of(Kind::Base)), (6, 4));
+        for r in &ready {
+            assert!(crate::ready::find(&r.key).is_some() && !r.about.is_empty() && r.walls.len() >= 4, "{r:?}");
+        }
+        assert!(ready.iter().any(|r| r.storeys == 3));
+        if let Some(to) = std::env::var_os("LARP_READY") {
+            std::fs::write(std::path::Path::new(&to).join("ready.json"), serde_json::to_string(&ready).unwrap()).unwrap();
+        }
     }
 
     #[test]

@@ -5,7 +5,7 @@
     "RootConstants(num32BitConstants=16, b0)," \
     "SRV(t0)," \
     "SRV(t3)," \
-    "DescriptorTable(SRV(t1, numDescriptors=2))," \
+    "DescriptorTable(SRV(t1, numDescriptors=2), SRV(t4), visibility=SHADER_VISIBILITY_PIXEL)," \
     "StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP, addressW=TEXTURE_ADDRESS_CLAMP)"
 
 #define KIND_SOLID 0
@@ -14,6 +14,11 @@
 #define KIND_GLASS 3
 #define KIND_GLYPH 4
 #define KIND_SEGMENT 5
+#define KIND_PICTURE 6
+
+#define PICTURE_SHEET 2048.0
+#define SHAPE_AROUND 6
+#define GLASS_DIM 0.35
 
 struct Quad
 {
@@ -50,6 +55,7 @@ StructuredBuffer<Quad> quads : register(t0);
 StructuredBuffer<float4> clips : register(t3);
 Texture2D<float> glyph_atlas : register(t1);
 Texture2D<float4> glass_blur : register(t2);
+Texture2D<float4> pictures : register(t4);
 SamplerState linear_clamp : register(s0);
 
 struct VSOut
@@ -185,6 +191,25 @@ float primary_distance(Quad q, float2 p, uint kind)
     return shape_sdf(q, p);
 }
 
+float around_coverage(Quad q, float2 p)
+{
+    float2 he = float2(q.uv.x & 0xffff, q.uv.x >> 16) * 0.25;
+    if (min(he.x, he.y) <= 0.0)
+        return 1.0;
+    float2 n = (p - q.rect.xy - asfloat(q.color.yz)) / he;
+    float k = length(n);
+    if (k <= 1.0)
+        return 0.0;
+    float t = saturate(k * (k - 1.0) / length(n / he) / q.aux);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+float around_cap(float4 tint, float dim)
+{
+    float white = relative_luminance(glass_composite(float3(1.0, 1.0, 1.0), tint, dim));
+    return lerp(lum_max, max(white, lum_max), saturate((dim - GLASS_DIM) / (1.0 - GLASS_DIM)));
+}
+
 float4 gradient_srgba(Quad q, float2 p)
 {
     float angle = radians(q.param);
@@ -213,6 +238,22 @@ float3 glass_background(float2 p)
     return s / 12.0;
 }
 
+float3 picture_color(Quad q, float2 p)
+{
+    float2 from = float2(q.uv.x & 0xffff, q.uv.x >> 16);
+    float2 to = float2(q.uv.y & 0xffff, q.uv.y >> 16);
+    float2 texels = (to - from) / max(q.rect.zw - q.rect.xy, 1.0);
+    float2 at = from + (p - q.rect.xy) * texels;
+    float2 spread = min(max((texels - 1.0) * 0.5, 0.0), texels * 0.25);
+    float2 a = clamp(at - spread, from + 0.5, to - 0.5) / PICTURE_SHEET;
+    float2 b = clamp(at + spread, from + 0.5, to - 0.5) / PICTURE_SHEET;
+    float3 s = pictures.SampleLevel(linear_clamp, a, 0).rgb;
+    s += pictures.SampleLevel(linear_clamp, float2(b.x, a.y), 0).rgb;
+    s += pictures.SampleLevel(linear_clamp, float2(a.x, b.y), 0).rgb;
+    s += pictures.SampleLevel(linear_clamp, b, 0).rgb;
+    return s * 0.25;
+}
+
 float4 ps_ui(VSOut i) : SV_Target
 {
     if (i.id >= quad_count)
@@ -225,6 +266,9 @@ float4 ps_ui(VSOut i) : SV_Target
     float d = primary_distance(q, p, kind);
     float w = max(abs(ddx_fine(d)) + abs(ddy_fine(d)), 1e-3);
     float cov = saturate(0.5 - d / w);
+    bool around = ((q.ksso >> 8) & 0xff) == SHAPE_AROUND;
+    if (around)
+        cov *= around_coverage(q, p);
     float4 cr = clips[q.clip];
     float inside = all(and(p >= cr.xy, p < cr.zw)) ? 1.0 : 0.0;
     float opacity = float(q.ksso >> 24) / 255.0 * inside;
@@ -233,7 +277,10 @@ float4 ps_ui(VSOut i) : SV_Target
     float4 o = float4(0.0, 0.0, 0.0, 0.0);
     if (kind == KIND_SOLID || kind == KIND_SEGMENT)
     {
-        o = premultiplied_linear(c0) * cov;
+        o = premultiplied_linear(c0);
+        if (around)
+            o.a = 1.0 - q.param * (1.0 - o.a);
+        o *= cov;
     }
     else if (kind == KIND_GRADIENT)
     {
@@ -255,7 +302,10 @@ float4 ps_ui(VSOut i) : SV_Target
         float wash = saturate(1.0 - yl / sheen_band);
         float3 col = glass_composite(glass_background(p), c0, q.param);
         col = lerp(col, float3(1.0, 1.0, 1.0), sheen * 0.5 * wash * wash);
-        col = clamp_luminance(col, lum_max);
+        float cap = lum_max;
+        if (around)
+            cap = around_cap(c0, q.param);
+        col = clamp_luminance(col, cap);
         float rim = saturate(cov - saturate(0.5 - (d + q.stroke) / w));
         float top = saturate(1.0 - yl / rim_band);
         float rim_a = clamp(c1.a + sheen * top * rim_gain, rim_min, rim_max);
@@ -267,6 +317,10 @@ float4 ps_ui(VSOut i) : SV_Target
         int2 texel = int2(q.uv.x & 0xffff, q.uv.x >> 16) + int2(floor(p - q.rect.xy));
         float a = pow(glyph_atlas.Load(int3(texel, 0)), text_gamma) * c0.a;
         o = float4(srgb_to_linear(c0.rgb) * a, a);
+    }
+    else if (kind == KIND_PICTURE)
+    {
+        o = float4(picture_color(q, p) * cov, cov);
     }
     o *= opacity;
     return float4(o.rgb * output_scale, o.a);

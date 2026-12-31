@@ -1,1 +1,2 @@
 libdxcompiler.so: 1.10(5607-b6a4228f)(1.10.2611.19)
+ui_vs, ui_ps: dxcompiler.dll: 1.9(5184-21d28f72)(1.9.2602.17)

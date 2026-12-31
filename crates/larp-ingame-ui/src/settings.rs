@@ -104,6 +104,7 @@ pub const PANEL: &[PanelRow] = &[
     row(Tab::Effects, SettingId::DepthOfField, "Floute ce qui est loin du regard."),
     row(Tab::Effects, SettingId::Vignette, "Assombrit les bords de l'écran."),
     row(Tab::Effects, SettingId::HeatHaze, "L'air qui ondule quand il fait chaud."),
+    row(Tab::Effects, SettingId::TextureBias, "À monter si la pluie brille en blanc."),
     row(Tab::Screen, SettingId::WindowMode, "La façon dont le jeu remplit l'écran."),
     row(Tab::Screen, SettingId::Resolution, "La taille de l'image du jeu."),
     row(Tab::Screen, SettingId::Hdr, "Seulement si ton écran est HDR."),
@@ -1302,7 +1303,7 @@ pub const CATALOG: [SettingSpec; SETTING_COUNT] = [
     },
     SettingSpec {
         id: SettingId::TextureBias,
-        label: "Biais LOD des textures",
+        label: "Douceur des surfaces",
         when: When::Now,
         control: Control::Choice,
         options: &["Auto", "0", "0.25", "0.5", "0.75", "1", "1.25", "1.5", "2"],

@@ -5,6 +5,7 @@ use larp_ui::primitives::Rect;
 use larp_ui::views::Painter;
 
 use crate::admin::{Deed, Page, Panel, Row};
+use crate::film::Cut;
 use crate::homes::Wish;
 use crate::hub_paint::{End, Line, Sheet, Sign, sheet};
 use crate::look::{self, BLUE, Mark, PAPER, SOFT};
@@ -33,10 +34,17 @@ fn mark_of(row: Row) -> Option<Mark> {
         Row::Homes(Wish::Admins) => Mark::Star,
         Row::Homes(Wish::Arenas) => Mark::Flag,
         Row::Homes(Wish::Cars) => Mark::Car,
+        Row::Homes(Wish::Goods | Wish::Clothes) => Mark::Eye,
         Row::Open(Page::Money) => Mark::Star,
         Row::Open(Page::Items) => Mark::Tool,
         Row::Open(Page::Cars) => Mark::Car,
-        Row::Open(_) | Row::Unban(_) | Row::Bank | Row::Gift(_) | Row::Item(_) | Row::Vehicle(_) | Row::Power(Order::Give(_) | Order::Spawn(_)) | Row::Nothing(_) => return None,
+        Row::Open(Page::Film) | Row::Film(Cut::Hide) => Mark::Eye,
+        Row::Film(Cut::Point) => Mark::Pin,
+        Row::Film(Cut::Undo) => Mark::No,
+        Row::Film(Cut::Play) => Mark::Walk,
+        Row::Open(Page::Lasts) => Mark::Hold,
+        Row::Open(Page::Hours | Page::Skies) => Mark::Star,
+        Row::Open(_) | Row::Film(_) | Row::Unban(_) | Row::Bank | Row::Gift(_) | Row::Item(_) | Row::Vehicle(_) | Row::Power(Order::Give(_) | Order::Spawn(_)) | Row::Nothing(_) => return None,
     })
 }
 
@@ -144,5 +152,12 @@ mod tests {
         shot("server", Page::Server, 0, &|a| a.typing = Some("Rendez-vous à la plage dans dix minutes".into()));
         shot("bans", Page::Bans, 0, &nothing);
         shot("homes", Page::Homes, 1, &nothing);
+        let filming = |a: &mut Panel| {
+            (a.known.shown.flying, a.known.shown.speed) = (true, 12.0);
+            a.known.film = crate::film::Shown { points: 3, seconds: 8, hour: Some(19), weather: Some(6), hidden: false };
+        };
+        shot("film", Page::Film, 2, &filming);
+        shot("film-hours", Page::Hours, 0, &filming);
+        shot("film-skies", Page::Skies, 7, &filming);
     }
 }

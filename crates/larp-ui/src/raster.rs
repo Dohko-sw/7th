@@ -1,5 +1,6 @@
 use crate::blur::{BlurPlan, level_sizes};
-use crate::primitives::{FramePacket, SLOT_BITS};
+use crate::pictures;
+use crate::primitives::{FramePacket, Kind, SLOT_BITS};
 use crate::shade::{
     Plane, ShadeInputs, UiParams, encode_unorm, kawase_down, kawase_up, linear_to_srgb,
     primary_distance, round_f16, shade, srgb_decode_lut,
@@ -163,6 +164,7 @@ pub fn render_with(
     }
     let plan = BlurPlan::new(packet.glass(), mask, packet.width(), packet.height());
     let blurred = glass_blur(&frame, &plan, opts.poison);
+    let store = packet.quads().iter().any(|q| q.kind() == Kind::Picture).then(pictures::lock);
     let inputs = ShadeInputs {
         params: opts.params,
         viewport: [packet.width() as f32, packet.height() as f32],
@@ -171,6 +173,7 @@ pub fn render_with(
         atlas,
         atlas_size,
         glass_blur: blurred.as_ref(),
+        pictures: store.as_deref(),
     };
     let lut = srgb_decode_lut();
     let (w, h) = (packet.width() as i32, packet.height() as i32);
@@ -286,7 +289,10 @@ pub fn parity(a: &Image, b: &Image) -> ParityReport {
 mod tests {
     use super::*;
     use crate::primitives::{Kind, OutputSpec, QuadInstance, SLOT_ALL, SLOT_MIDDLE, pack_radius};
+    use crate::primitives::Rect;
+    use crate::text::TextSystem;
     use crate::theme::{Rgba, vd};
+    use crate::views::Painter;
     use bytemuck::Zeroable;
 
     fn packet(w: u32, h: u32) -> FramePacket {
@@ -332,6 +338,189 @@ mod tests {
         assert_eq!(a(16, 16), 255);
         let edge = a(3, 3);
         assert!(edge > 0 && edge < 255, "{edge}");
+    }
+
+    const TINT: Rgba = Rgba::hex(0x10141C).with_alpha(120);
+    const HOLE: Rect = Rect::new(700.0, 300.0, 500.0, 400.0);
+
+    /// A quad over the whole of a 1080p scene.
+    fn glazed(bg: &Image, draw: impl FnOnce(&mut Painter, Rect)) -> Image {
+        let mut p = packet(1920, 1080);
+        let mut text = TextSystem::new();
+        let mut painter = Painter::new(&mut p, &mut text);
+        draw(&mut painter, Rect::new(0.0, 0.0, 1920.0, 1080.0));
+        assert_eq!(painter.error(), None);
+        assert_eq!(p.glass().len(), 1);
+        p.finish();
+        render(&p, bg, &[], 0, UiParams::default())
+    }
+
+    #[test]
+    fn glass_around_a_hole_leaves_the_middle_sharp_and_is_plain_glass_far_away() {
+        let mut bg = Image::new(1920, 1080);
+        for (i, px) in bg.rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let on = (i % 1920 / 7 + i / 1920 / 5).is_multiple_of(2);
+            *px = if on { [240, 160, 30, 255] } else { [10, 40, 80, 255] };
+        }
+        let tint = vd::GLASS_TINT_SHEET;
+        let plain = glazed(&bg, |p, r| p.glass(r, tint, [0.0; 4], vd::SHEEN_MAX));
+        let holed = glazed(&bg, |p, r| p.glass_around(r, tint, vd::SHEEN_MAX, HOLE, 80.0, vd::GLASS_DIM));
+        let whole = glazed(&bg, |p, r| p.glass_around(r, tint, vd::SHEEN_MAX, Rect::default(), 80.0, vd::GLASS_DIM));
+        let (mut clear, mut full) = (0, 0);
+        for y in 2..1078usize {
+            for x in 2..1918usize {
+                assert_eq!(at(&whole, x, y), at(&plain, x, y), "{x} {y}");
+                let v = [(x as f32 + 0.5 - 950.0) / 250.0, (y as f32 + 0.5 - 500.0) / 200.0];
+                let k = (v[0] * v[0] + v[1] * v[1]).sqrt();
+                if k < 1.0 {
+                    assert_eq!(at(&holed, x, y), at(&bg, x, y), "{x} {y}");
+                    clear += 1;
+                } else if k > 1.6 {
+                    assert_eq!(at(&holed, x, y), at(&plain, x, y), "{x} {y}");
+                    full += 1;
+                }
+            }
+        }
+        assert!(clear > 150_000 && full > 1_000_000, "{clear} {full}");
+    }
+
+    #[test]
+    fn the_edge_of_the_hole_goes_steadily_from_the_scene_to_the_glass() {
+        let mut bg = Image::new(1920, 1080);
+        bg.rgba.as_chunks_mut::<4>().0.fill([230, 240, 250, 255]);
+        let lut = srgb_decode_lut();
+        for dim in [vd::GLASS_DIM, 0.8, 1.0] {
+            let out = glazed(&bg, |p, r| p.glass_around(r, TINT, 0.0, HOLE, 80.0, dim));
+            let far = at(&out, 40, 500);
+            if dim == vd::GLASS_DIM {
+                let plain = glazed(&bg, |p, r| p.glass(r, TINT, [0.0; 4], 0.0));
+                assert_eq!(far, at(&plain, 40, 500));
+            } else if dim == 1.0 {
+                // Nothing darkens a clear glass over a bright picture.
+                let glass = crate::shade::glass_composite(
+                    [230, 240, 250].map(|v| lut[v]),
+                    crate::shade::unpack_rgba(TINT.pack()),
+                    dim,
+                );
+                let want = glass.map(|v| encode_unorm(linear_to_srgb(v)));
+                assert!((0..3).all(|c| far[c].abs_diff(want[c]) <= 1), "{far:?} {want:?}");
+            }
+            for (dx, dy) in [(1i32, 0i32), (0, 1), (-1, 0), (0, -1), (3, 2), (-2, 1)] {
+                let line: Vec<_> = (0..480 / dx.abs().max(dy.abs()))
+                    .map(|i| at(&out, (950 + i * dx) as usize, (500 + i * dy) as usize))
+                    .collect();
+                assert_eq!((line[0], *line.last().unwrap()), ([230, 240, 250], far));
+                for w in line.windows(2) {
+                    assert!((0..3).all(|c| w[1][c] <= w[0][c]), "{dim} {dx} {dy}: {w:?}");
+                    assert!(w[0][0] - w[1][0] < 24, "{dim} {dx} {dy}: {w:?}");
+                }
+            }
+        }
+    }
+
+    fn photo(pixel: impl Fn(usize, usize) -> [u8; 3]) -> Vec<u8> {
+        (0..pictures::TALL)
+            .flat_map(|y| (0..pictures::WIDE).map(move |x| (x, y)))
+            .flat_map(|(x, y)| {
+                let [r, g, b] = pixel(x, y);
+                [r, g, b, 255]
+            })
+            .collect()
+    }
+
+    /// What `draw` paints at 1080p, where a logical unit is a pixel.
+    fn painted(draw: impl FnOnce(&mut Painter)) -> Image {
+        let mut p = packet(1920, 1080);
+        let mut text = TextSystem::new();
+        let mut painter = Painter::new(&mut p, &mut text);
+        draw(&mut painter);
+        assert_eq!(painter.error(), None);
+        p.finish();
+        let mut bg = Image::new(1920, 1080);
+        bg.rgba.as_chunks_mut::<4>().0.fill([20, 90, 40, 255]);
+        render(&p, &bg, &[], 0, UiParams::default())
+    }
+
+    fn at(img: &Image, x: usize, y: usize) -> [u8; 3] {
+        let i = (y * img.width as usize + x) * 4;
+        [img.rgba[i], img.rgba[i + 1], img.rgba[i + 2]]
+    }
+
+    #[test]
+    fn a_photo_at_its_own_size_is_copied_pixel_for_pixel() {
+        let _one = pictures::one_test_at_a_time();
+        let color = |x: usize, y: usize| [(x % 256) as u8, y as u8, (x * 7 + y * 13) as u8];
+        assert!(pictures::put(1, &photo(color)));
+        let out = painted(|p| assert!(p.picture(1, Rect::new(50.0, 60.0, 320.0, 200.0), [0.0; 4])));
+        for y in 0..pictures::TALL {
+            for x in 0..pictures::WIDE {
+                assert_eq!(at(&out, 50 + x, 60 + y), color(x, y), "{x} {y}");
+            }
+        }
+        for (x, y) in [(49, 60), (50, 59), (370, 60), (50, 260)] {
+            assert_eq!(at(&out, x, y), [20, 90, 40]);
+        }
+    }
+
+    #[test]
+    fn a_white_photo_has_the_corners_clip_and_opacity_of_a_white_rectangle() {
+        let _one = pictures::one_test_at_a_time();
+        assert!(pictures::put(2, &photo(|_, _| [255; 3])));
+        let r = Rect::new(100.0, 100.0, 146.0, 91.0);
+        let radii = [30.0, 0.0, 12.0, 5.0];
+        let draw = |photo: bool| {
+            painted(|p| {
+                p.set_opacity(0.6);
+                p.push_clip(Rect::new(90.0, 110.0, 120.0, 200.0));
+                if photo {
+                    assert!(p.picture(2, r, radii));
+                } else {
+                    p.rect_corners(r, Rgba::hex(0xFFFFFF), radii);
+                }
+                p.pop_clip();
+            })
+        };
+        let out = draw(true);
+        assert_eq!(out, draw(false));
+        assert_eq!(at(&out, 150, 109), [20, 90, 40], "clipped");
+        assert!(at(&out, 150, 110)[0] > 150);
+    }
+
+    #[test]
+    fn a_missing_photo_draws_nothing() {
+        let _one = pictures::one_test_at_a_time();
+        pictures::drop_all();
+        let out = painted(|p| assert!(!p.picture(3, Rect::new(0.0, 0.0, 320.0, 200.0), [0.0; 4])));
+        assert!(out.rgba.as_chunks::<4>().0.iter().all(|c| *c == [20, 90, 40, 255]));
+    }
+
+    #[test]
+    fn a_small_photo_keeps_its_neighbours_out_and_its_fine_detail_even() {
+        let _one = pictures::one_test_at_a_time();
+        pictures::drop_all();
+        for key in 10..18 {
+            assert!(pictures::put(key, &photo(|_, _| [0, 255, 0])));
+        }
+        // The middle of three, with a photo on every side it can have.
+        assert!(pictures::put(11, &photo(|_, _| [255, 0, 0])));
+        assert!(pictures::put(17, &photo(|x, y| [((x + y) % 2 * 255) as u8; 3])));
+        for w in [80.0, 97.0, 146.0, 219.0, 292.0, 500.0] {
+            let r = Rect::new(10.0, 10.0, w, (w * 0.625).round());
+            let out = painted(|p| assert!(p.picture(11, r, [0.0; 4])));
+            assert_eq!(out, painted(|p| p.rect(r, Rgba::hex(0xFF0000), 0.0)), "{w}");
+            let squares = painted(|p| assert!(p.picture(17, r, [0.0; 4])));
+            let (mut low, mut high) = (255, 0);
+            for y in 12..r.bottom() as usize - 2 {
+                for x in 12..r.right() as usize - 2 {
+                    low = low.min(at(&squares, x, y)[0]);
+                    high = high.max(at(&squares, x, y)[0]);
+                }
+            }
+            // Half of the light of white is 188.
+            if w == 80.0 || w == 146.0 {
+                assert!(low >= 187 && high <= 189, "{w}: {low} to {high}");
+            }
+        }
     }
 
     #[test]

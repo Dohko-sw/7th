@@ -27,8 +27,8 @@ const steps = computed<Stage<MapStep>[]>(() => {
   const zone = v.closed ? `${spaced(String(v.area))} m²` : v.corners ? counted(v.corners, 'point', 'points') : 'À tracer'
   return [
     { is: 'zone', icon: SquareDashed, label: 'Zone', about: 'Clique au sol tout autour du lieu, puis reclique sur le premier point pour fermer.', says: zone, done: v.closed },
-    { is: 'defence', icon: Shield, label: 'Départ des défenseurs', about: "Clique là où ils commencent, près de l'argent, et garde le clic pour les tourner.", says: v.defence ? 'Placé' : 'À placer', done: v.defence },
-    { is: 'attack', icon: Swords, label: 'Départ des attaquants', about: "Clique là où ils commencent, loin de l'argent, et garde le clic pour les tourner.", says: v.attack ? 'Placé' : 'À placer', done: v.attack },
+    { is: 'defence', icon: Shield, label: 'Défenseurs', about: "Clique là où ils commencent, près de l'argent, et garde le clic pour les tourner.", says: v.defence ? 'Placé' : 'À placer', done: v.defence },
+    { is: 'attack', icon: Swords, label: 'Attaquants', about: "Clique là où ils commencent, loin de l'argent, et garde le clic pour les tourner.", says: v.attack ? 'Placé' : 'À placer', done: v.attack },
     { is: 'loot', icon: Banknote, label: 'Argent', about: `Clique à chaque endroit où il y a de l'argent à voler, ${MOST_LOOT} au plus.`, says: v.loot ? `${v.loot} sur ${MOST_LOOT}` : 'À placer', done: v.loot > 0 },
     { is: 'outs', icon: DoorOpen, label: 'Sorties', about: `Clique à chaque endroit par où s'enfuir, ${MOST_OUTS} au plus : à chaque partie, une seule est tirée au hasard.`, says: v.outs ? `${v.outs} sur ${MOST_OUTS}` : 'À placer', done: v.outs > 0 },
     { is: 'settings', icon: Settings2, label: 'Réglages', about: "Donne un nom à la map, puis choisis l'argent et la durée.", says: form.name.trim() || 'À remplir', done: !missing.value },

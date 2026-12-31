@@ -8,6 +8,9 @@ use larp_bench::ui::{
     ProposalView, RunSummary, SceneSummary, SendState,
 };
 
+use larp_ui::theme::SPRING_PAGE;
+
+use crate::anim::Anim;
 use crate::host::{MAX_BENCH_ROUTES, OverlayHost};
 use crate::line::Line;
 
@@ -128,15 +131,29 @@ pub fn remaining(s: &BenchSnapshot) -> Line<24> {
     Line::format(format_args!("{} restant", mmss(left).as_str()))
 }
 
+/// Whether the loading screen covers the picture: nothing is measured, nothing moves yet.
+pub fn covers(phase: BenchPhase) -> bool {
+    matches!(phase, BenchPhase::Waiting | BenchPhase::Loading)
+}
+
+/// `Scène 3 sur 7`; empty before the run knows its scenes.
+pub fn scene_line(s: &BenchSnapshot) -> Line<128> {
+    if s.scenes == 0 {
+        return Line::new();
+    }
+    Line::format(format_args!("Scène {} sur {}", u16::from(s.scene) + 1, s.scenes))
+}
+
 /// The line under the zone name while a run is on:
 /// `Zone 3/10 · Plage et océan · 0:42 restant` when it flies, else the phase's words.
 pub fn phase_line(s: &BenchSnapshot) -> Line<128> {
     match s.phase {
         BenchPhase::Waiting => Line::format(format_args!("Préparation du parcours…")),
+        BenchPhase::Loading => scene_line(s),
         BenchPhase::Settling if s.seconds_in < 0.0 => {
-            Line::format(format_args!("démarre dans {:.0} s", (-s.seconds_in).ceil()))
+            Line::format(format_args!("la mesure démarre dans {:.0} s", (-s.seconds_in).ceil()))
         }
-        BenchPhase::Settling => Line::format(format_args!("démarre dans un instant")),
+        BenchPhase::Settling => Line::format(format_args!("la mesure démarre dans un instant")),
         BenchPhase::Flying => {
             let mut out: Line<128> = Line::format(format_args!(
                 "Zone {}/{}",
@@ -346,7 +363,7 @@ const MAX_ZONES: usize = 32;
 /// them, else by count. Allocation-free, for `tick()`.
 pub fn run_progress(route_text: Option<&str>, s: &BenchSnapshot) -> f32 {
     let scenes = usize::from(s.scenes);
-    if scenes == 0 || !matches!(s.phase, BenchPhase::Settling | BenchPhase::Flying | BenchPhase::Saving) {
+    if scenes == 0 || !matches!(s.phase, BenchPhase::Loading | BenchPhase::Settling | BenchPhase::Flying | BenchPhase::Saving) {
         return match s.phase {
             BenchPhase::Saving | BenchPhase::Done => 1.0,
             _ => 0.0,
@@ -505,6 +522,10 @@ pub struct BenchState {
     pub adopted: bool,
     /// How far the whole run is, 0..1, for the strip's progress bar.
     pub progress: f32,
+    /// The loading screen, 0..1: up at once, off in a short fade.
+    pub cover: Anim,
+    /// Its bar, eased between the engine's readings.
+    pub load: Anim,
 }
 
 impl Default for BenchState {
@@ -531,11 +552,27 @@ impl Default for BenchState {
             sent_polled_at: 0.0,
             adopted: false,
             progress: 0.0,
+            cover: Anim::unit(0.0, SPRING_PAGE, 0.0),
+            load: Anim::unit(0.0, SPRING_PAGE, 0.0),
         }
     }
 }
 
 impl BenchState {
+    /// Moves the loading screen with the run. It goes up in one frame, since the camera jumps
+    /// right after; the scene's bar starts from nothing.
+    pub fn follow_load(&mut self, now: Option<&BenchSnapshot>, t: f64, reduce_motion: bool) {
+        let up = now.is_some_and(|s| covers(s.phase));
+        if up {
+            let fresh = self.cover.target() < 1.0;
+            let load = now.map_or(0.0, |s| s.load.clamp(0.0, 1.0));
+            self.cover.set(1.0, t, true);
+            self.load.set(load, t, reduce_motion || fresh || load < self.load.target());
+        } else {
+            self.cover.set(0.0, t, reduce_motion);
+        }
+    }
+
     /// Reads the routes, their lengths and the last run from the host (on open, not in `build()`).
     pub fn refresh(&mut self, host: &dyn OverlayHost) {
         self.route_len = host.bench_routes(&mut self.routes).min(MAX_BENCH_ROUTES);
@@ -737,7 +774,11 @@ mod tests {
         assert_eq!(phase_line(&s).as_str(), "Zone 3/10 · Plage et océan · 0:42 restant");
         s.seconds_in = -2.4;
         s.phase = BenchPhase::Settling;
-        assert_eq!(phase_line(&s).as_str(), "démarre dans 3 s");
+        assert_eq!(phase_line(&s).as_str(), "la mesure démarre dans 3 s");
+        s.phase = BenchPhase::Loading;
+        assert_eq!(phase_line(&s).as_str(), "Scène 3 sur 10");
+        assert!(covers(s.phase) && covers(BenchPhase::Waiting) && !covers(BenchPhase::Settling));
+        assert_eq!(scene_line(&BenchSnapshot::default()).as_str(), "");
         s.phase = BenchPhase::Flying;
         assert_eq!(remaining(&s).as_str(), "1:00 restant", "settling counts as nothing flown");
         s.seconds_in = 75.0;

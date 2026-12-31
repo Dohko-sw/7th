@@ -337,6 +337,17 @@ fn may_phone() -> bool {
     })
 }
 
+/// F7, an administrator's.
+fn film_key(down: &[u8], may: bool) {
+    static HELD: AtomicBool = AtomicBool::new(false);
+    let held = down.contains(&crate::film::KEY);
+    if held && !HELD.swap(held, Ordering::Relaxed) && may && crate::homes::is_admin() {
+        crate::film::order(crate::film::Cut::Hide);
+    } else if !held {
+        HELD.store(false, Ordering::Relaxed);
+    }
+}
+
 /// Our own shops' turn with the keys, when nothing else has them.
 fn shop_keys(d: &Down, free: bool, now: u64) -> crate::shops::Taken {
     let may = free && may_phone() && !crate::phone::is_open() && !hub_open() && !crate::admin::is_open();
@@ -350,8 +361,8 @@ pub fn on_keys(d: Down) -> Keys {
     if !active() {
         return Keys::default();
     }
-    // The photos of the vehicles are being taken: one can only stop them.
-    if crate::homes::cars_keys(d.keys) {
+    // The photos of what is sold are being taken: one can only stop them.
+    if crate::homes::cars_keys(d.keys) || crate::homes::goods_keys(d.keys) {
         latched(&mut LATCH.lock().unwrap_or_else(|e| e.into_inner()), d.keys, true);
         return Keys { all: true, menu: true, admin: true, pad: u32::MAX, ..Keys::default() };
     }
@@ -366,6 +377,7 @@ pub fn on_keys(d: Down) -> Keys {
     let d = Down { keys: &held, act: &act, ..d };
     let (down, map_keys) = (d.keys, d.map);
     let typing = typing();
+    film_key(d.keys, !typing && !chat().open);
     // A name being typed has the letters; the chat line then sees none of them.
     let was_open = chat().open;
     let (act, open) = if typing { (Act::None, false) } else { chat().keys(down, now) };
@@ -427,7 +439,7 @@ pub fn on_keys(d: Down) -> Keys {
     let door = money | crate::homes::page::act(held_act, act.first().copied().unwrap_or(b'E'), free && nothing_open);
     crate::homes::page::at_bell(down, free && nothing_open);
     let shop = shop_keys(&d, free && !door, now);
-    let closed = crate::phone::just_closed() | crate::homes::page::just_closed();
+    let closed = crate::phone::just_closed() | crate::homes::page::just_closed() | crate::showcase::just_closed();
     let mut latch = LATCH.lock().unwrap_or_else(|e| e.into_inner());
     let held = latched(&mut latch, down, all || was_open || panel.panel || shop.panel || closed);
     if closed {
@@ -620,7 +632,8 @@ pub fn paint(p: &mut Painter, behind: bool) {
         return;
     }
     if crate::homes::is_shooting() {
-        return crate::homes::paint_cars(p);
+        crate::homes::paint_cars(p);
+        return crate::homes::paint_goods(p);
     }
     let now = crate::now_ms();
     let ((text, color), chat_rows, tags, who, news, notices, heist) = {
@@ -656,10 +669,11 @@ pub fn paint(p: &mut Painter, behind: bool) {
 
     // Name tags.
     let cam = CAMERA.get().and_then(|f| f());
-    if !behind && !map_shows() {
+    let bare = crate::film::hides();
+    if !behind && !map_shows() && !bare {
         crate::homes::paint(p, cam.as_ref());
     }
-    if let Some(cam) = cam.as_ref() {
+    if let Some(cam) = cam.as_ref().filter(|_| !bare) {
         if !behind && !map_shows() {
             crate::rings::paint(p, cam, w, h);
         }
@@ -686,7 +700,8 @@ pub fn paint(p: &mut Painter, behind: bool) {
         let c = chat();
         (c.open, c.input.clone())
     };
-    if let Some(told) = &heist {
+    if bare {
+    } else if let Some(told) = &heist {
         if !behind && !map_shows() {
             let dead = crate::heist::hand().dead;
             crate::heist_paint::paint(p, cam.as_ref(), my_pos, dead, told, now);
@@ -697,17 +712,21 @@ pub fn paint(p: &mut Painter, behind: bool) {
     }
     let panel = !behind && (hub_open() || crate::admin::is_open());
     let x = if panel { look::BESIDE } else { look::LEFT };
-    talk(p, x, &chat_rows, chat_open.then_some(input.as_str()));
-    corner(p, &text, color);
+    if !bare || chat_open {
+        talk(p, x, &chat_rows, chat_open.then_some(input.as_str()));
+    }
+    if !bare {
+        corner(p, &text, color);
+    }
 
     if behind {
         return;
     }
-    if let Some(d) = crate::shops::desk().as_mut().filter(|_| !map_shows()) {
+    if let Some(d) = crate::shops::desk().as_mut().filter(|d| !map_shows() && (!bare || d.open)) {
         crate::shops_paint::paint(p, d, now);
     }
     if let Some(a) = crate::admin::panel().as_mut() {
-        if !map_shows() {
+        if !map_shows() && !bare {
             crate::admin_paint::flight(p, &crate::powers::shown(), a.key);
         }
         if a.open {
@@ -716,7 +735,9 @@ pub fn paint(p: &mut Painter, behind: bool) {
     }
     let mut hub = crate::hub::hub();
     let Some(h) = hub.as_mut() else { return };
-    crate::hub_paint::notices(p, &notices, panel, h.key, now);
+    if !bare {
+        crate::hub_paint::notices(p, &notices, panel, h.key, now);
+    }
     if h.open {
         crate::hub_paint::paint(p, h, now);
     }

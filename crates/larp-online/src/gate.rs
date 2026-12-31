@@ -63,20 +63,36 @@ pub fn hold_pause(on: bool) {
     HOLD_PAUSE.store(on, Ordering::Release);
 }
 
-/// Whether the script `hash` must not start now.
-pub fn refuses(hash: u32) -> bool {
-    if !CLOSED.load(Ordering::Acquire) || RULE.get().is_none_or(|r| r.allows(hash)) {
-        return false;
-    }
-    let n = REFUSED.fetch_add(1, Ordering::Relaxed);
-    // Each script once (a shop or an activity that does not work shows here what it lacks).
-    let first = NAMED.try_lock().is_ok_and(|mut named| {
+/// The shops' starts said so far.
+static SHOPS_SAID: AtomicU32 = AtomicU32::new(0);
+const SHOPS_SAID_MOST: u32 = 40;
+
+/// Whether `hash` was never named before.
+fn first_named(hash: u32) -> bool {
+    NAMED.try_lock().is_ok_and(|mut named| {
         let new = named.len() < 400 && !named.contains(&hash);
         if new {
             named.push(hash);
         }
         new
-    });
+    })
+}
+
+/// Whether the script `hash` must not start now.
+pub fn refuses(hash: u32) -> bool {
+    if !CLOSED.load(Ordering::Acquire) {
+        return false;
+    }
+    if RULE.get().is_none_or(|r| r.allows(hash)) {
+        let shop = hash == crate::shops::WORLD_SHOPS && SHOPS_SAID.fetch_add(1, Ordering::Relaxed) < SHOPS_SAID_MOST;
+        if first_named(hash) || shop {
+            tracing::info!("online: script {hash:08x} started by the game");
+        }
+        return false;
+    }
+    let n = REFUSED.fetch_add(1, Ordering::Relaxed);
+    // Each script once (a shop or an activity that does not work shows here what it lacks).
+    let first = first_named(hash);
     if first || n % 500 == 0 {
         tracing::info!("online: script {hash:08x} not started: no story online ({} so far)", n + 1);
     }
@@ -130,7 +146,17 @@ mod tests {
         assert!(refuses(STORY_SCRIPTS[0]) && refuses(0x1234) && !refuses(MAIN_SCRIPT));
         assert_eq!(refused(), 2);
         assert!([Story::Switch, Story::Profile, Story::Relationship].into_iter().all(crate::solo::refuses));
+        // The game's scripts ask who the player is: one of its own two while the character's body
+        // has no name, whoever the game names else.
+        use crate::solo::{person_off, take_for, taken_for};
+        take_for(7);
+        assert_eq!((taken_for(0), taken_for(9)), (7, 9));
+        person_off(true);
+        assert_eq!(taken_for(0), 0, "switched off");
+        person_off(false);
         close(false);
+        assert_eq!(taken_for(0), 0, "the story asks for itself");
+        take_for(0);
         assert!(!refuses(STORY_SCRIPTS[0]), "open again for the next loading");
         assert!(!crate::solo::refuses(Story::Profile));
     }

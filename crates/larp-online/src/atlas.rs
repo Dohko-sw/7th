@@ -60,18 +60,24 @@ const SYSTEMS_EVERY_MS: u64 = 1_000;
 /// Our icons come once the game had time to make its own.
 const ICONS_AFTER_MS: u64 = 12_000;
 const ICONS_PER_FRAME: usize = 2;
+/// How many places are asked what shop they are, a frame: a look in a table each.
+const SURVEY_PER_FRAME: usize = 40;
+/// The attribute of a place that says which shop it is: the shop script picks its counter by it.
+const SHOP_TYPE: u32 = 0x0F22_D5C9;
+/// The shops the scripts know by [`SHOP_TYPE`] and that are not all filed under their own name:
+/// one gun shop only is under "ammunation".
+const TYPES: [u32; 28] = [
+    joaat("ammunation"), joaat("pawnweapon"), joaat("pawn"), joaat("jewelry"), joaat("jewelrypawn"), joaat("electronics"),
+    joaat("electronicspawn"), joaat("loan"), joaat("bank"), joaat("clothing"), joaat("clothesformal"), joaat("clothessports"),
+    joaat("clothesthrift"), joaat("standaloneclothing"), joaat("shoe"), joaat("barber"), joaat("tattoo"), joaat("convenience"),
+    joaat("liquor"), joaat("deli"), joaat("kiosk"), joaat("bargainstore"), joaat("souvenir"), joaat("gasstation"),
+    joaat("carwash"), joaat("payandspray"), joaat("modshop"), joaat("shootingrange"),
+];
 /// The game shows an icon there already.
 const NEAR: f32 = 25.0;
 
 /// `blip_style_store_priority`, the game's own style for its clothes shops and barbers.
 const STYLE_SHOP: u32 = 0xB10E_6543;
-/// `blip_style_mission`: its icon stays on the big map at every zoom. For the gun shops, which did
-/// not show with the other one; the second keeps them off the small map's edge, the third paints
-/// their pin. The icon itself is never painted: on a pin it takes the pin's colour, and is not seen
-/// (FasterMP, `mods/sixm/src/race.rs` and `docs/modding/reference.md`).
-const STYLE_FAR: u32 = 0x63B8_3205;
-const NOT_ON_THE_EDGE: u32 = 0xF629_9840;
-const PIN_RED: u32 = 0x93EF_B87C;
 
 /// The game's hash of a name.
 pub(crate) const fn joaat(name: &str) -> u32 {
@@ -212,7 +218,8 @@ impl Kind {
             Kind::Loan => &["blip_store_loan", "blip_cash"],
             Kind::Jeweller => &["blip_store_jewelry", "blip_store_jewellery", "blip_store_jeweler", "blip_store_pawn"],
             Kind::Pawn => &["blip_store_pawn"],
-            Kind::Guns => &["blip_store_gun"],
+            // The game has "blip_store_gun" in its table and it was never seen on the map.
+            Kind::Guns => &["blip_activity_shooting_range", "blip_store_gun"],
             Kind::Range => &["blip_activity_shooting_range", "blip_shooting_range", "blip_store_gun"],
             Kind::Fuel => &["blip_store_gas_station"],
             Kind::Grocery | Kind::Liquor => &["blip_store_convenience"],
@@ -302,13 +309,30 @@ pub(crate) fn named(command: Command, icon: u32, text: &str) {
     let _ = command(id::SET_BLIP_LABEL.hash, &[icon as u64, object.as_ptr() as u64]);
 }
 
+/// A place that was opened, and where it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Known {
+    pub name: u32,
+    pub category: u32,
+    pub at: [f32; 3],
+}
+
+/// Whether the shops' own programs are switched on (`LARP_ONLINE_SHOP_PROGRAMS=0`: left as they are).
+fn programs_wanted() -> bool {
+    std::env::var("LARP_ONLINE_SHOP_PROGRAMS").map_or(true, |v| v.trim() != "0")
+}
+
 impl Place {
+    fn storys(&self) -> bool {
+        self.story != 0 || STORY.contains(&self.category)
+    }
+
     /// Whether the map is to show it; `None`: as the game has it.
     fn wanted(&self) -> Option<bool> {
-        if self.story != 0 || STORY.contains(&self.category) {
+        if self.storys() {
             Some(false)
         } else {
-            OPEN.contains(&self.category).then_some(true)
+            (OPEN.contains(&self.category) || TYPES.contains(&self.category)).then_some(true)
         }
     }
 }
@@ -394,6 +418,15 @@ pub(crate) struct Atlas {
     /// The places with something to do, whose closing is still to be looked at, and what of.
     checks: VecDeque<(u32, u32)>,
     closed: u32,
+    /// The places not asked yet which shop they are, and what each answered.
+    survey: VecDeque<(u32, u32)>,
+    types: HashMap<u32, u32>,
+    /// Those filed under something else than what they are.
+    misfiled: HashSet<u32>,
+    known: Vec<Known>,
+    /// Of the shops' programs: how many there are, were off, and stayed off.
+    programs: [u32; 3],
+    programs_said: [u32; 3],
     spots: Vec<Spot>,
     placeless: u32,
     places_said: usize,
@@ -415,6 +448,12 @@ impl Atlas {
             locked: HashSet::new(),
             checks: VecDeque::new(),
             closed: 0,
+            survey: VecDeque::new(),
+            types: HashMap::new(),
+            misfiled: HashSet::new(),
+            known: Vec::new(),
+            programs: [0; 3],
+            programs_said: [0; 3],
             spots: Vec::new(),
             placeless: 0,
             places_said: 0,
@@ -436,6 +475,8 @@ impl Atlas {
         self.asked.clear();
         self.locked.clear();
         self.checks.clear();
+        self.survey.clear();
+        self.programs = [0; 3];
         self.systems_at = 0;
         self.icons = None;
         HOMES.lock().unwrap_or_else(|e| e.into_inner()).0 = true;
@@ -450,6 +491,7 @@ impl Atlas {
             self.systems_at = now + SYSTEMS_EVERY_MS;
             self.systems(command);
         }
+        self.survey(now, command);
         if now >= self.places_at && self.queue.is_empty() {
             self.places_at = now + PLACES_EVERY_MS;
             self.look();
@@ -470,7 +512,7 @@ impl Atlas {
         if self.queue.is_empty() {
             self.open_places(command);
         }
-        if up >= ICONS_AFTER_MS && self.queue.is_empty() {
+        if up >= ICONS_AFTER_MS && self.queue.is_empty() && self.survey.is_empty() && now < self.places_at {
             self.own_icons(command);
             self.home_icons(command);
         }
@@ -491,6 +533,50 @@ impl Atlas {
         }
     }
 
+    /// Asks each place which shop it is. Once all are known, the map is looked at again.
+    fn survey(&mut self, now: u64, command: Command) {
+        if self.survey.is_empty() {
+            return;
+        }
+        for _ in 0..SURVEY_PER_FRAME {
+            let Some((name, category)) = self.survey.pop_front() else { break };
+            let is = command(id::GET_PLACE_ATTRIBUTE.hash, &[name as u64, SHOP_TYPE as u64]).map_or(0, |r| r[0] as u32);
+            self.types.insert(name, is);
+            if TYPES.contains(&is) && !OPEN.contains(&category) && !STORY.contains(&category) {
+                self.misfiled.insert(name);
+            }
+        }
+        if self.survey.is_empty() {
+            self.places_at = now;
+            let mut by: BTreeMap<u32, u32> = BTreeMap::new();
+            self.types.values().filter(|t| TYPES.contains(t)).for_each(|t| *by.entry(*t).or_default() += 1);
+            let list: Vec<String> = by.iter().map(|(t, n)| format!("{t:08x} {n}")).collect();
+            tracing::info!(
+                "online: {} places asked which shop they are: {} filed elsewhere; [{}]",
+                self.types.len(),
+                self.misfiled.len(),
+                list.join(", ")
+            );
+        }
+    }
+
+    /// A shop's own program has a switch the story turns on as it goes; off, the game starts no
+    /// shop there, whatever else is open.
+    fn program(&mut self, command: Command, name: u32) {
+        let Some([a, b, ..]) = command(id::PLACE_PROGRAM.hash, &[name as u64]).filter(|r| r[0] != 0 || r[1] != 0) else { return };
+        self.programs[0] += 1;
+        let mut on = || command(id::IS_PROGRAM_ON.hash, &[a, b]).is_none_or(|r| r[0] & 0xFF != 0);
+        if on() {
+            return;
+        }
+        self.programs[1] += 1;
+        if programs_wanted() {
+            let _ = command(id::SET_PROGRAM_ON.hash, &[a, b, 1]);
+        }
+        let off = command(id::IS_PROGRAM_ON.hash, &[a, b]).is_some_and(|r| r[0] & 0xFF == 0);
+        self.programs[2] += u32::from(off);
+    }
+
     /// The shops the story left closed are opened, and where each place is gets known.
     fn open_places(&mut self, command: Command) {
         for _ in 0..PLACES_PER_FRAME {
@@ -502,12 +588,18 @@ impl Atlas {
                     let _ = command(id::CLEAR_PLACE_FLAG.hash, &[name as u64, bit as u64]);
                 }
             }
-            if let Some(&(_, kind)) = KINDS.iter().find(|k| k.0 == category)
-                && !self.spots.iter().any(|s| s.name == name)
-            {
+            self.program(command, name);
+            let kind = KINDS.iter().find(|k| k.0 == category).map(|k| k.1);
+            if (kind.is_some() || TYPES.contains(&category)) && !self.known.iter().any(|s| s.name == name) {
                 let at = command(id::GET_PLACE_COORDS.hash, &[name as u64]).map(|r| vector_from(&r));
                 match at.filter(|at| at.iter().all(|c| c.is_finite() && c.abs() < 20_000.0) && (at[0] != 0.0 || at[1] != 0.0)) {
-                    Some(at) => self.spots.push(Spot { name, kind, at }),
+                    Some(at) => {
+                        self.known.push(Known { name, category, at });
+                        // Where the misfiled ones are is not where their seller stands: ours are.
+                        if let Some(kind) = kind.filter(|_| !self.misfiled.contains(&name)) {
+                            self.spots.push(Spot { name, kind, at });
+                        }
+                    }
                     None => self.placeless += 1,
                 }
             }
@@ -521,12 +613,24 @@ impl Atlas {
                 );
                 (self.closed, self.placeless) = (0, 0);
             }
+            if self.checks.is_empty() {
+                let is = std::mem::take(&mut self.programs);
+                if is != std::mem::replace(&mut self.programs_said, is) {
+                    tracing::info!("online: the shops' own programs: {} of them, {} were off, {} still are", is[0], is[1], is[2]);
+                }
+            }
         }
     }
 
     /// The game's own places with a service, as far as they are known.
     pub(crate) fn spots(&self) -> &[Spot] {
         &self.spots
+    }
+
+    /// The opened place nearest to `at`, within 60 m.
+    pub(crate) fn place_near(&self, at: [f32; 3]) -> Option<(Known, f32)> {
+        let far = |k: &Known| (k.at[0] - at[0]).hypot(k.at[1] - at[1]);
+        self.known.iter().map(|k| (*k, far(k))).filter(|k| k.1 < 60.0).min_by(|a, b| a.1.total_cmp(&b.1))
     }
 
     fn look(&mut self) {
@@ -540,6 +644,10 @@ impl Atlas {
             return;
         }
         places.truncate(n as usize);
+        self.survey = places.iter().filter(|p| !self.types.contains_key(&p.name)).map(|p| (p.name, p.category)).collect();
+        for p in places.iter_mut().filter(|p| !p.storys() && self.misfiled.contains(&p.name)) {
+            p.category = self.types[&p.name];
+        }
         self.queue = to_change(&places, &self.asked);
         let open = || places.iter().filter(|p| p.wanted() == Some(true));
         self.locked = open().filter(|p| p.flags & LOCKED != 0).map(|p| p.name).collect();
@@ -620,9 +728,7 @@ impl Atlas {
 
     fn icon(&mut self, command: Command, kind: Kind, at: [f32; 3]) -> Option<u32> {
         let v = vector_cells(at);
-        let far = kind == Kind::Guns;
-        let style = if far { STYLE_FAR } else { STYLE_SHOP };
-        let icon = command(id::BLIP_ADD_FOR_COORDS.hash, &[style as u64, v[0], v[1]])?[0] as u32;
+        let icon = command(id::BLIP_ADD_FOR_COORDS.hash, &[STYLE_SHOP as u64, v[0], v[1]])?[0] as u32;
         if icon == 0 || !command(id::DOES_BLIP_EXIST.hash, &[icon as u64]).is_some_and(|r| r[0] & 0xFF != 0) {
             return None;
         }
@@ -630,11 +736,6 @@ impl Atlas {
         let sprite = *self.sprites.entry(kind).or_insert_with(|| tables.sprite(kind));
         if let Some(sprite) = sprite {
             let _ = command(id::SET_BLIP_SPRITE.hash, &[icon as u64, sprite as u64, 1]);
-        }
-        if far {
-            for style in [NOT_ON_THE_EDGE, PIN_RED] {
-                let _ = command(id::BLIP_ADD_MODIFIER.hash, &[icon as u64, style as u64]);
-            }
         }
         named(command, icon, kind.label());
         Some(icon)
@@ -813,10 +914,63 @@ mod tests {
             (id::SET_PLACE_FLAG.hash, flags(8)),
             (id::GET_PLACE_FLAGS.hash, vec![5]),
             (id::CLEAR_PLACE_FLAG.hash, flags(13)),
+            (id::PLACE_PROGRAM.hash, vec![5]),
             (id::GET_PLACE_COORDS.hash, vec![5]),
         ]);
         assert_eq!(a.spots(), [Spot { name: 5, kind: Kind::Guns, at: [10.0, -20.0, 3.0] }], "6 has no position, 7 no service");
         assert!(KINDS.iter().all(|(c, _)| OPEN.contains(c)));
+    }
+
+    #[test]
+    fn a_shops_program_is_switched_on_once() {
+        let mut a = Atlas::new(Tables { base: 0, places: None, icons: None });
+        let mut on = false;
+        let mut set = Vec::new();
+        for _ in 0..2 {
+            a.program(
+                &mut |hash, args| {
+                    Some(match hash {
+                        h if h == id::PLACE_PROGRAM.hash => [0x11, 0x22, 0, 0],
+                        h if h == id::IS_PROGRAM_ON.hash => {
+                            assert_eq!(args, [0x11, 0x22]);
+                            [on as u64, 0, 0, 0]
+                        }
+                        h if h == id::SET_PROGRAM_ON.hash => {
+                            set.push(args.to_vec());
+                            on = true;
+                            [0; 4]
+                        }
+                        _ => unreachable!(),
+                    })
+                },
+                5,
+            );
+        }
+        assert_eq!(set, [[0x11, 0x22, 1]]);
+        assert_eq!(a.programs, [2, 1, 0]);
+        a.program(&mut |_, _| Some([0; 4]), 6);
+        assert_eq!(a.programs, [2, 1, 0], "a place with none");
+    }
+
+    #[test]
+    fn a_gun_shop_filed_elsewhere_is_found_by_what_it_is() {
+        let mut a = Atlas::new(Tables { base: 0, places: None, icons: None });
+        a.places_at = u64::MAX;
+        let (guns, contact) = (joaat("ammunation"), joaat("fencecontact"));
+        a.survey = [(5, 9), (6, guns), (7, contact), (8, 9)].into();
+        let mut command = |hash, args: &[u64]| {
+            assert_eq!((hash, args[1]), (id::GET_PLACE_ATTRIBUTE.hash, SHOP_TYPE as u64));
+            Some([if args[0] == 8 { 0 } else { guns as u64 }, 0, 0, 0])
+        };
+        a.survey(4_000, &mut command);
+        assert!(a.misfiled.contains(&5) && a.misfiled.len() == 1, "under its name, the story's, no shop: {:?}", a.misfiled);
+        assert_eq!(a.places_at, 4_000, "looked at again at once");
+        a.checks = [(5, guns)].into();
+        let at = vector_cells([100.0, 50.0, 3.0]);
+        a.open_places(&mut |hash, _| Some(if hash == id::GET_PLACE_COORDS.hash { [at[0], at[1], 0, 0] } else { [0; 4] }));
+        assert!(a.spots().is_empty(), "no circle of ours at its door");
+        assert_eq!(a.place_near([103.0, 54.0, 9.0]).map(|(k, m)| (k.name, m)), Some((5, 5.0)));
+        assert_eq!(a.place_near([200.0, 54.0, 9.0]), None);
     }
 
     #[test]
