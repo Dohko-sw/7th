@@ -139,7 +139,8 @@ impl Maker {
                 }
                 Some(&good @ Good::Weapon(w)) => match self.hand {
                     Hand::Is(hand) => {
-                        g.give_weapon(hand, w, 1);
+                        // Without a round: the game refuses one to what takes none, a knife or a lamp.
+                        g.give_weapon(hand, w, 0);
                         self.making = Some((good, Step::Given { since: now, again: now, held: None }));
                     }
                     _ => self.call_hand(g, now, look, above),
@@ -205,7 +206,8 @@ impl Maker {
                         Step::Loading { model, since: now }
                     }
                 } else if now >= since + HELD_MS {
-                    return give_up(self, "the mannequin does not get it");
+                    let why = if g.has_weapon(hand, weapon) { "the mannequin has it and does not hold it" } else { "the mannequin does not get it" };
+                    return give_up(self, why);
                 } else {
                     if !has && now >= again {
                         again = now + AGAIN_MS;

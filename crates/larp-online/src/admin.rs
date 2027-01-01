@@ -8,12 +8,13 @@
 //! lists come by the phone's lane, under `admin.` routes; a server that does not know them leaves
 //! the players close by.
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard};
 
 use serde::Deserialize;
 use seventh_house::loot::{Bag, Loot, Tool};
 use seventh_house::sack::{self, Give};
-use seventh_house::rob::{self, Scene, What};
+use seventh_house::skies::{self, Skies, Turn};
+use seventh_house::yas;
 use seventh_proto::phone::{Call, Says};
 use seventh_proto::roster::Entry;
 
@@ -87,8 +88,13 @@ pub enum Page {
     Bans,
     Homes,
     Film,
+    /// The fence and his people.
     Crimes,
-    /// What is chosen for it.
+    /// The hour and the weather of everyone, and what is chosen for them.
+    Sky,
+    DayHours,
+    DaySkies,
+    /// What is chosen for the film.
     Lasts,
     Hours,
     Skies,
@@ -127,9 +133,13 @@ pub enum Row {
     Bank,
     Gift(i64),
     Kit(Give),
-    /// The fence, then a spot of the place to rob near by: put where one stands.
+    /// The fence, or someone of his, put where one stands.
     Fence,
-    Spot(u8, What),
+    Help,
+    /// The nearest of his people, sent away.
+    Unhelp,
+    /// The hour or the weather, for everyone.
+    Sky(Turn),
     Item(&'static Found),
     Vehicle(&'static Found),
     Nothing(&'static str),
@@ -172,8 +182,6 @@ pub struct Known {
     pub cars: Option<(usize, usize)>,
     /// The same of what the shops sell: the articles, then the clothes.
     pub goods: [Option<(usize, usize)>; 2],
-    /// The place to rob they are at.
-    pub rob: Option<Arc<Scene>>,
 }
 
 impl Known {
@@ -188,7 +196,6 @@ impl Known {
             said: sh.admin.iter().filter(|s| s.0 > heard).cloned().collect(),
             cars: crate::homes::cars_left(),
             goods: [Sort::Things, Sort::Clothes].map(crate::homes::goods_left),
-            rob: sh.rob.clone(),
         }
     }
 }
@@ -205,6 +212,7 @@ fn weather(w: Option<u8>) -> String {
 enum List {
     Players,
     Bans,
+    Sky,
 }
 
 #[derive(Debug, Default)]
@@ -221,8 +229,11 @@ pub struct Panel {
     bank: bool,
     /// Asked for: the number of the question, how much (0: no money), and until when it is waited for.
     gift: Option<(u32, i64, u64)>,
-    /// The same of something put where one stands.
-    put: Option<u32>,
+    /// The same of something put where one stands, and what to say of it.
+    put: Option<(u32, &'static str)>,
+    /// As the server said last; whether it knows nothing of it.
+    sky: Option<Skies>,
+    no_sky: bool,
     pub known: Known,
     players: Option<Vec<Who>>,
     pub bans: Option<Vec<Banned>>,
@@ -324,7 +335,10 @@ impl Panel {
             Page::Bans => "Joueurs bannis".into(),
             Page::Homes => "Logements".into(),
             Page::Film => "Tournage".into(),
-            Page::Crimes => "Braquages".into(),
+            Page::Crimes => "Yasmani".into(),
+            Page::Sky => "Heure et météo".into(),
+            Page::DayHours => "Heure".into(),
+            Page::DaySkies => "Météo".into(),
             Page::Lasts => "Durée du trajet".into(),
             Page::Hours => "Heure".into(),
             Page::Skies => "Météo".into(),
@@ -355,7 +369,7 @@ impl Panel {
     pub fn rows(&self) -> Vec<Row> {
         match self.page {
             Page::Root => {
-                let mut rows = [Page::Go, Page::Players, Page::Me, Page::Car, Page::Server, Page::Homes, Page::Crimes, Page::Film].map(Row::Open).to_vec();
+                let mut rows = [Page::Go, Page::Players, Page::Me, Page::Car, Page::Server, Page::Sky, Page::Homes, Page::Crimes, Page::Film].map(Row::Open).to_vec();
                 rows.push(Row::Homes(Wish::Arenas));
                 rows.extend(self.known.cars.map(|_| Row::Homes(Wish::Cars)));
                 rows.extend(self.known.goods[0].map(|_| Row::Homes(Wish::Goods)));
@@ -384,7 +398,7 @@ impl Panel {
             Page::Kit => {
                 let bags = Bag::ALL.map(|b| Give { bag: Some(b), ..Give::default() });
                 let loot = Loot::ALL.map(|l| Give { loot: Some((l, LOOT)), ..Give::default() });
-                let tools = Tool::ALL.map(|t| Give { tool: Some(t), ..Give::default() });
+                let tools = Tool::SERVES.map(|t| Give { tool: Some(t), ..Give::default() });
                 bags.into_iter().chain(loot).chain(tools).map(Row::Kit).collect()
             }
             Page::Items | Page::Cars => self.found.clone(),
@@ -406,14 +420,22 @@ impl Panel {
                 rows.extend([Row::Open(Page::Lasts), Row::Film(Cut::Play), Row::Open(Page::Hours), Row::Open(Page::Skies)]);
                 rows
             }
-            Page::Crimes => {
-                let spots = self.known.rob.iter().flat_map(|s| s.spots.iter().enumerate().map(|(i, spot)| Row::Spot(i as u8, spot.what)));
-                let mut rows: Vec<Row> = std::iter::once(Row::Fence).chain(spots).collect();
-                if rows.len() == 1 {
-                    rows.push(Row::Nothing("Aucune banque ni bijouterie ici"));
+            Page::Crimes => vec![Row::Fence, Row::Help, Row::Unhelp],
+            Page::Sky => match &self.sky {
+                Some(s) => {
+                    let turn = |t| Row::Sky(t);
+                    vec![
+                        Row::Open(Page::DayHours),
+                        turn(Turn { hold_hour: Some(!s.hour_held), ..Turn::default() }),
+                        Row::Open(Page::DaySkies),
+                        turn(Turn { hold_weather: Some(!s.weather_held), ..Turn::default() }),
+                    ]
                 }
-                rows
-            }
+                None if self.no_sky => vec![Row::Nothing("Ce serveur ne le permet pas encore")],
+                None => vec![Row::Nothing("Un instant…")],
+            },
+            Page::DayHours => film::HOURS.map(|h| Row::Sky(Turn { hour: Some(h), ..Turn::default() })).to_vec(),
+            Page::DaySkies => (0..film::SKIES.len() as u8).map(|w| Row::Sky(Turn { weather: Some(w), ..Turn::default() })).collect(),
             Page::Lasts => film::SECONDS.map(|s| Row::Film(Cut::Seconds(s))).to_vec(),
             Page::Hours => std::iter::once(None).chain(film::HOURS.map(Some)).map(|h| Row::Film(Cut::Hour(h))).collect(),
             Page::Skies => std::iter::once(None).chain((0..film::SKIES.len() as u8).map(Some)).map(|w| Row::Film(Cut::Weather(w))).collect(),
@@ -450,6 +472,17 @@ impl Panel {
                 };
                 return (name, if chosen { "Choisi".into() } else { String::new() });
             }
+            Row::Open(Page::DayHours) => {
+                let m = self.sky.map_or(0, |s| s.minute);
+                return ("Heure".into(), format!("{} h {:02}", m / 60, m % 60));
+            }
+            Row::Open(Page::DaySkies) => return ("Météo".into(), weather(self.sky.map(|s| s.weather))),
+            Row::Sky(Turn { hour: Some(h), .. }) => return (hour(Some(h)), String::new()),
+            Row::Sky(Turn { weather: Some(w), .. }) => {
+                return (weather(Some(w)), if self.sky.is_some_and(|s| s.weather == w) { "En ce moment".into() } else { String::new() });
+            }
+            Row::Sky(Turn { hold_hour: Some(_), .. }) => "Figer l'heure",
+            Row::Sky(_) => "Figer la météo",
             Row::Open(page) => return (Panel { page, ..Panel::default() }.title(), String::new()),
             Row::Power(o) => match o {
                 Order::Fly => "Vol libre",
@@ -503,15 +536,8 @@ impl Panel {
                 };
             }
             Row::Fence => "Placer Yasmani ici",
-            Row::Spot(i, what) => {
-                let what = match what {
-                    What::Case => "la vitrine",
-                    What::Till => "la caisse",
-                    What::Safe => "le coffre",
-                    What::Vault => "le coffre-fort",
-                };
-                return (format!("Placer {what} ici"), format!("n° {}", i + 1));
-            }
+            Row::Help => "Ajouter un de ses hommes ici",
+            Row::Unhelp => "Retirer le plus proche",
             Row::Item(f) | Row::Vehicle(f) => return (f.name.into(), f.kind.into()),
             Row::Nothing(text) => text,
         };
@@ -564,9 +590,17 @@ impl Panel {
             Row::Kit(Give { bag: Some(_), .. }) => "Il remplace celui que tu as.",
             Row::Kit(Give { loot: Some(_), .. }) => "Dans ton sac, tant qu'il y a de la place.",
             Row::Kit(_) => "Neuf.",
-            Row::Open(Page::Crimes) => "Où sont Yasmani et le butin des banques et des bijouteries.",
-            Row::Fence => "Il prend ta place et regarde où tu regardes, pour tout le monde.",
-            Row::Spot(..) => "On s'en servira debout là où tu es, tourné comme toi.",
+            Row::Open(Page::Crimes) => "Où il se tient, et où sont ceux qui travaillent pour lui.",
+            Row::Fence => "Le vrai, il n'y en a qu'un. Il prend ta place et regarde où tu regardes.",
+            Row::Help => "Quelqu'un d'autre, qui vend et achète comme lui. Places-en autant que tu veux.",
+            Row::Unhelp => "L'homme de Yasmani à côté de toi s'en va.",
+            Row::Open(Page::Sky) => "Pour tous les joueurs en même temps.",
+            Row::Open(Page::DayHours) => "Choisis le moment de la journée, pour tous.",
+            Row::Open(Page::DaySkies) => "Choisis le temps qu'il fait, pour tous.",
+            Row::Sky(Turn { hour: Some(_), .. }) => "Tout de suite, pour tous les joueurs.",
+            Row::Sky(Turn { weather: Some(_), .. }) => "Le ciel change en quelques secondes, pour tous les joueurs.",
+            Row::Sky(Turn { hold_hour: Some(_), .. }) => "Le temps s'arrête à cette heure, jusqu'à ce que tu le relances.",
+            Row::Sky(_) => "Ce temps reste, jusqu'à ce que tu le laisses changer.",
             Row::Item(f) if f.kind == "Arme" => "Avec toutes ses munitions.",
             Row::Item(_) => "Un de plus à chaque fois, dans ton inventaire.",
             Row::Vehicle(_) => "Pour le garder, enregistre-le ensuite à ton nom dans un atelier de peinture.",
@@ -603,6 +637,8 @@ impl Panel {
             Row::Power(Order::God) => Some(s.god),
             Row::Power(Order::Ghost) => Some(s.ghost),
             Row::Bank => Some(self.bank),
+            // What it would do is the other way round.
+            Row::Sky(Turn { hold_hour: Some(to), .. } | Turn { hold_weather: Some(to), .. }) => Some(!to),
             Row::Film(Cut::Hide) => Some(self.known.film.hidden),
             _ => None,
         }
@@ -625,6 +661,9 @@ impl Panel {
         (self.page, self.focus, self.scroll, self.note) = (page, 0, 0.0, None);
         if page == Page::Bans {
             (self.bans, self.next) = (None, 0);
+        }
+        if page == Page::Sky {
+            (self.sky, self.no_sky, self.next) = (None, false, 0);
         }
         self.typing = page.finds().then(String::new);
         self.find();
@@ -746,15 +785,29 @@ impl Panel {
                 let body = format!("{{\"amount\":{n},\"bank\":{}}}", self.bank);
                 out.push(Want::Send(Outgoing::Call(Call { number, route: "admin.money".into(), body })));
             }
-            Row::Fence | Row::Spot(..) if self.known.shown.flying => self.say("Pose-toi d'abord.", false, now),
-            Row::Fence | Row::Spot(..) => {
-                let number = self.number();
-                self.put = Some(number);
-                let (route, body) = match (row, &self.known.rob) {
-                    (Row::Spot(spot, _), Some(s)) => (rob::PUT, serde_json::json!(rob::Put { place: s.place, spot })),
-                    _ => (seventh_house::yas::PUT, serde_json::json!({})),
+            Row::Fence | Row::Help | Row::Unhelp if self.known.shown.flying => self.say("Pose-toi d'abord.", false, now),
+            Row::Fence | Row::Help | Row::Unhelp => {
+                let (route, done) = match row {
+                    Row::Fence => (yas::PUT, "Yasmani est ici, pour tout le monde."),
+                    Row::Help => (yas::HELP, "C'est placé, pour tout le monde."),
+                    _ => (yas::UNHELP, "Il est parti."),
                 };
-                out.push(Want::Send(Outgoing::Call(Call { number, route: route.into(), body: body.to_string() })));
+                let number = self.number();
+                self.put = Some((number, done));
+                out.push(Want::Send(Outgoing::Call(Call { number, route: route.into(), body: "{}".into() })));
+            }
+            Row::Sky(turn) => {
+                let number = self.number();
+                self.waiting = Some((number, List::Sky, now + ANSWER_MS));
+                let body = serde_json::to_string(&turn).unwrap_or_default();
+                out.push(Want::Send(Outgoing::Call(Call { number, route: skies::TURN.into(), body })));
+                if let Some(s) = &mut self.sky {
+                    (s.minute, s.weather) = (turn.hour.map_or(s.minute, |h| u16::from(h) * 60), turn.weather.unwrap_or(s.weather));
+                    (s.hour_held, s.weather_held) = (turn.hold_hour.unwrap_or(s.hour_held), turn.hold_weather.unwrap_or(s.weather_held));
+                }
+                if matches!(self.page, Page::DayHours | Page::DaySkies) {
+                    self.back();
+                }
             }
             Row::Item(f) => out.push(Want::Power(Order::Give(f.id as u32))),
             Row::Vehicle(f) => {
@@ -894,16 +947,23 @@ impl Panel {
                 }
                 continue;
             }
-            if self.put == Some(says.number) {
+            if let Some((_, done)) = self.put.filter(|p| p.0 == says.number) {
                 self.put = None;
-                let why = says.body.strip_prefix(rob::WHY).unwrap_or("Le serveur a refusé, réessaie");
-                self.say(if says.ok { "C'est placé, pour tout le monde." } else { why }, says.ok, now);
+                let why = match &*says.body {
+                    "unknown route" => "Ce serveur ne le permet pas encore.",
+                    body => body.strip_prefix(yas::WHY).unwrap_or("Le serveur a refusé, réessaie"),
+                };
+                self.say(if says.ok { done } else { why }, says.ok, now);
                 continue;
             }
             let Some((_, list, _)) = self.waiting.filter(|w| w.0 == says.number) else { continue };
             self.waiting = None;
             if !says.ok {
-                self.old |= says.body == "unknown route";
+                if list == List::Sky {
+                    (self.sky, self.no_sky) = (None, says.body == "unknown route");
+                } else {
+                    self.old |= says.body == "unknown route";
+                }
                 continue;
             }
             match list {
@@ -915,6 +975,7 @@ impl Panel {
                         self.focus = at;
                     }
                 }
+                List::Sky => self.sky = serde_json::from_str(&says.body).inspect_err(|e| tracing::warn!("online: admin: sky: {e}")).ok(),
                 List::Bans => self.bans = serde_json::from_str(&says.body).inspect_err(|e| tracing::warn!("online: admin: bans: {e}")).ok(),
             }
         }
@@ -928,11 +989,13 @@ impl Panel {
     }
 
     fn ask(&mut self, now: u64, out: &mut Vec<Want>) {
-        if !self.open || self.old || now < self.next {
+        let sky = matches!(self.page, Page::Sky | Page::DayHours | Page::DaySkies);
+        if !self.open || (if sky { self.no_sky } else { self.old }) || now < self.next {
             return;
         }
         let (list, route) = match self.page {
             Page::Bans => (List::Bans, "admin.bans"),
+            _ if sky => (List::Sky, skies::TURN),
             _ => (List::Players, "admin.players"),
         };
         // The other list is not waited for.
@@ -970,7 +1033,6 @@ pub(crate) mod tests {
             said: Vec::new(),
             cars: None,
             goods: [None; 2],
-            rob: None,
         }
     }
 
@@ -1130,29 +1192,53 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_fence_and_what_is_robbed_are_put_where_one_stands() {
+    fn the_fence_is_put_where_one_stands() {
         let mut r = Rig::with_players();
         r.choose(Row::Open(Page::Crimes));
-        assert_eq!(r.p.rows(), [Row::Fence, Row::Nothing("Aucune banque ni bijouterie ici")]);
-        r.tap(vk::ENTER);
-        assert_eq!(r.answer(true, "{}"), seventh_house::yas::PUT);
-        assert!(r.p.note(r.now).is_some_and(|n| n.good));
-        let bank = rob::places().find(|p| p.large).unwrap();
-        let spots = bank.spots().iter().zip(bank.points()).map(|(&what, at)| rob::Spot { what, at }).collect();
-        let scene = Scene { place: bank.id, spots, left: vec![], had: vec![], closed: false, doors: vec![], measure: true };
-        r.k.as_mut().unwrap().rob = Some(Arc::new(scene));
-        r.poll(&[]);
-        assert_eq!(r.p.text(Row::Spot(4, What::Vault)), ("Placer le coffre-fort ici".into(), "n° 5".into()));
-        r.choose(Row::Spot(4, What::Vault));
-        let Some(Want::Send(Outgoing::Call(c))) = r.out.last() else { panic!("nothing asked") };
-        assert_eq!(serde_json::from_str::<rob::Put>(&c.body).unwrap(), rob::Put { place: bank.id, spot: 4 });
-        assert_eq!(r.answer(false, "rob: Approche-toi du lieu à braquer"), rob::PUT);
-        assert!(r.p.note(r.now).is_some_and(|n| !n.good && n.text == "Approche-toi du lieu à braquer"));
+        assert_eq!(r.p.rows(), [Row::Fence, Row::Help, Row::Unhelp]);
+        for (row, route) in [(Row::Fence, yas::PUT), (Row::Help, yas::HELP), (Row::Unhelp, yas::UNHELP)] {
+            r.choose(row);
+            assert_eq!(r.answer(true, "{}"), route);
+            assert!(r.p.note(r.now).is_some_and(|n| n.good));
+        }
+        r.choose(Row::Help);
+        r.answer(false, "yas: Il y a déjà quelqu'un juste à côté");
+        assert!(r.p.note(r.now).is_some_and(|n| !n.good && n.text.contains("déjà quelqu'un")));
         r.k.as_mut().unwrap().shown.flying = true;
         r.poll(&[]);
         r.out.clear();
         r.choose(Row::Fence);
         assert!(!r.out.iter().any(|w| matches!(w, Want::Send(Outgoing::Call(c)) if c.route == seventh_house::yas::PUT)), "not from the air");
+    }
+
+    #[test]
+    fn the_hour_and_the_weather_are_everyones_and_can_stand_still() {
+        let mut r = Rig::with_players();
+        let sent = |r: &Rig| match r.out.last() {
+            Some(Want::Send(Outgoing::Call(c))) if c.route == skies::TURN => serde_json::from_str::<Turn>(&c.body).unwrap(),
+            other => panic!("{other:?}"),
+        };
+        r.choose(Row::Open(Page::Sky));
+        r.poll(&[]);
+        assert_eq!((r.p.rows().len(), sent(&r)), (1, Turn::default()), "asked, and nothing changed by it");
+        r.answer(true, r#"{"minute":1234,"hour_held":false,"weather":1,"weather_held":false}"#);
+        let rows = r.p.rows();
+        assert_eq!([0, 2].map(|i| r.p.text(rows[i])), [("Heure".into(), "20 h 34".into()), ("Météo".into(), "Dégagé".into())]);
+        assert_eq!([1, 3].map(|i| r.p.switch(rows[i])), [Some(false); 2]);
+        r.choose(rows[1]);
+        assert_eq!(sent(&r), Turn { hold_hour: Some(true), ..Turn::default() });
+        assert_eq!(r.p.switch(r.p.rows()[1]), Some(true), "at once");
+        r.choose(Row::Open(Page::DaySkies));
+        r.choose(Row::Sky(Turn { weather: Some(6), ..Turn::default() }));
+        assert_eq!(sent(&r), Turn { weather: Some(6), ..Turn::default() });
+        assert_eq!((r.p.page, r.p.text(r.p.rows()[2]).1), (Page::Sky, "Pluie".into()));
+        r.choose(Row::Open(Page::DayHours));
+        r.choose(Row::Sky(Turn { hour: Some(7), ..Turn::default() }));
+        assert_eq!(r.p.text(r.p.rows()[0]).1, "7 h 00");
+        assert!((0..film::SKIES.len()).all(|i| i < seventh_proto::world::WEATHERS.len()));
+        r.answer(false, "unknown route");
+        assert_eq!(r.p.rows(), [Row::Nothing("Ce serveur ne le permet pas encore")]);
+        assert!(!r.p.old, "the players are still asked for");
     }
 
     #[test]

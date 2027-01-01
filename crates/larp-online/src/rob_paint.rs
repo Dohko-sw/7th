@@ -1,15 +1,14 @@
-//! What is drawn of a robbery with a bag ([`crate::rob`]): what the key does, the ring that closes
-//! while one works, the heat of the drill around it, and what the bag holds.
+//! What is drawn of what is taken and forced ([`crate::rob`]): what the key does, the ring that
+//! closes while one works, and what just went in the bag.
 
 use larp_ui::theme::Rgba;
 use larp_ui::views::Painter;
 
-use crate::look::{self, BLUE, INK, PALE, PAPER, SOFT};
+use crate::look::{self, BLUE, INK, PALE, PAPER};
 use crate::rob::hand;
 use crate::showcase_paint::kilos;
 
 const RING_M: f32 = 30.0;
-const HEAT_M: f32 = 41.0;
 const PIECES: usize = 48;
 
 /// A part of a circle, from its top and clockwise.
@@ -28,25 +27,19 @@ fn arc(p: &mut Painter, c: [f32; 2], r: f32, part: f32, wide: f32, color: Rgba) 
 pub(crate) fn paint(p: &mut Painter, now: u64) {
     let h = hand();
     let (cx, y) = (p.full_w() * 0.5, p.full_h());
-    let hot = look::told(false);
     if let Some(text) = h.text {
-        let text = if h.stuck { "Trop chaud : laisse refroidir" } else { text };
         crate::shops_paint::prompt(p, h.key, text);
         if h.part > 0.0 {
             let c = [cx, y * 0.84 - 74.0];
             arc(p, c, RING_M, 1.0, 9.0, INK.with_alpha(150));
-            arc(p, c, RING_M, h.part, 6.0, if h.stuck { SOFT } else { BLUE });
+            arc(p, c, RING_M, h.part, 6.0, BLUE);
             p.text_center(&format!("{}", (h.part * 100.0) as u32), cx, c[1] + 7.0, look::ROW_ON, PAPER);
-            if let Some(heat) = h.heat {
-                arc(p, c, HEAT_M, 1.0, 5.0, INK.with_alpha(110));
-                arc(p, c, HEAT_M, heat, 4.0, if heat > 0.7 || h.stuck { hot } else { PAPER });
-            }
         }
     }
     if let Some((text, good)) = h.note(now) {
         look::outlined_center(p, text, cx, y * 0.84 + 44.0, look::ROW_ON, look::told(good));
     }
-    if let Some((has, most)) = h.bag {
+    if let Some((has, most)) = h.bag(now) {
         let text = format!("Sac : {} / {} kg", kilos(has), kilos(most));
         look::outlined_center(p, &text, cx, y * 0.84 + 72.0, look::SMALL, PALE);
     }
@@ -58,11 +51,11 @@ mod tests {
 
     #[test]
     fn the_fence_as_pictures() {
-        for (name, page, focus, tier, level) in [("bags", 0, 2, 1, 50), ("tools", 1, 3, 1, 5), ("drill", 1, 3, 3, 5), ("sells", 2, 0, 1, 5)] {
+        for (name, page, focus, tier, level) in [("bags", 0, 2, 1, 50), ("tools", 1, 1, 1, 5), ("sells", 2, 0, 1, 5)] {
             let d = std::cell::RefCell::new(crate::shops::tests::fenced(page, focus, tier, level));
             crate::ui::tests::shots(&format!("yas-{name}"), |p| crate::shops_paint::paint(p, &mut d.borrow_mut(), 10_000));
         }
-        let mut d = crate::shops::tests::fenced(1, 3, 3, 5);
+        let mut d = crate::shops::tests::fenced(1, 0, 3, 5);
         d.press_first(crate::menu::vk::ENTER, 9_100);
         assert!(d.paying.is_some());
         let d = std::cell::RefCell::new(d);
@@ -71,9 +64,11 @@ mod tests {
 
     #[test]
     fn the_work_as_pictures() {
-        crate::rob::tests::pose_hand("Maintenir pour percer, relâcher quand ça chauffe", 0.42, Some(0.8), false);
-        crate::ui::tests::shots("rob-drill", |p| paint(p, 100));
-        crate::rob::tests::pose_hand("Maintenir pour briser la vitrine", 0.7, None, false);
-        crate::ui::tests::shots("rob-case", |p| paint(p, 100));
+        crate::rob::tests::pose_hand(Some("Maintenir pour forcer le coffre"), 0.7, true);
+        crate::ui::tests::shots("rob-boot", |p| paint(p, 100));
+        crate::rob::tests::pose_hand(None, 0.0, true);
+        crate::ui::tests::shots("rob-loot", |p| paint(p, 100));
+        crate::rob::tests::pose_hand(None, 0.0, false);
+        crate::ui::tests::shots("rob-none", |p| paint(p, 100));
     }
 }

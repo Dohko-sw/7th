@@ -17,6 +17,7 @@ use larp_weather::game::read;
 
 use crate::atlas_places::PLACES;
 use crate::engine::Command;
+use crate::letter::{self, Letter};
 use crate::natives::{id, vector_cells, vector_from};
 
 unsafe extern "C" {
@@ -42,9 +43,6 @@ const SHOWN: u32 = 1;
 const LOCKED: u32 = 2;
 const MAX_PLACES: usize = 16_384;
 const MAX_ICONS: usize = 3_300;
-
-/// The table of the map's icons: a pointer, then a 16-bit count; 16-byte entries sorted by hash.
-const SPRITES: usize = 0x999_A9C8;
 
 const PLACES_AFTER_MS: u64 = 3_000;
 /// The places are looked at again (the game may add some, or take one back).
@@ -78,6 +76,15 @@ const NEAR: f32 = 25.0;
 
 /// `blip_style_store_priority`, the game's own style for its clothes shops and barbers.
 const STYLE_SHOP: u32 = 0xB10E_6543;
+/// Styles of the game's that change only an icon's colour, put on it after its sprite: of the pin
+/// behind it, or of the icon itself where there is no pin, which is black without one. Found by
+/// FasterMP (GPL-3.0). The colour of an icon on a pin hides it.
+const GREEN: [u32; 2] = [0x7CB7_69AB, 0x8ED5_9B22];
+const BLUE: [u32; 2] = [0xC277_C3A0, 0x7674_3D16];
+const PINK: [u32; 2] = [0x589C_BAB2, 0x20D2_D6CA];
+const WHITE: u32 = 0x2F8D_C236;
+/// All its colours white, which leaves a picture of ours its own.
+const OWN: u32 = 0x3D9C_88B0;
 
 /// The game's hash of a name.
 pub(crate) const fn joaat(name: &str) -> u32 {
@@ -133,6 +140,16 @@ const SYSTEMS: [(u32, &str); 14] = [
     (0x676E_B230, "one of free play"),
 ];
 
+/// Whose a home is, for its colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Whose {
+    /// Nobody's: to buy or to rent.
+    Sale,
+    /// The player's, their group's, or one they have the keys of.
+    Ours,
+    Other,
+}
+
 /// What a place is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -165,9 +182,9 @@ pub enum Kind {
     Hospital,
     Police,
     /// A home of ours ([`crate::homes`]).
-    Home,
+    Home(Whose),
     /// Where the player's vehicles are put away.
-    Parking,
+    Parking(Whose),
     /// The way out of a heist ([`crate::heist`]).
     Exit,
     /// A delivery on its way, and what fell of one ([`crate::haul`]).
@@ -208,12 +225,23 @@ impl Kind {
             Kind::Races => "Circuit",
             Kind::Hospital => "Hôpital",
             Kind::Police => "Police",
-            Kind::Home => "Logement",
+            Kind::Home(_) => "Logement",
             Kind::Exit => "Sortie",
             Kind::Convoy => "Livraison",
             Kind::Heap => "Butin au sol",
-            Kind::Parking => "Garage",
+            Kind::Parking(_) => "Garage",
             Kind::Fence => "Yasmani",
+        }
+    }
+
+    /// Its colour, with a pin and without; `None`: the game's own.
+    fn colour(self) -> Option<[u32; 2]> {
+        match self {
+            // What one robs, and what one can buy.
+            Kind::Bank | Kind::Jeweller | Kind::Pawn | Kind::Home(Whose::Sale) | Kind::Parking(Whose::Sale) => Some(GREEN),
+            Kind::Home(Whose::Ours) | Kind::Parking(Whose::Ours) => Some(BLUE),
+            Kind::Fence => Some(PINK),
+            _ => None,
         }
     }
 
@@ -248,12 +276,12 @@ impl Kind {
             Kind::Races => &["blip_race"],
             Kind::Hospital => &["blip_hospital", "blip_ambient_hospital", "blip_store_convenience"],
             Kind::Police => &["blip_police_station", "blip_police", "blip_ambient_police", "blip_car"],
-            Kind::Parking => &["blip_garage", "blip_store_garage", "blip_car"],
+            Kind::Parking(_) => &["blip_garage", "blip_store_garage", "blip_car"],
             Kind::Convoy => &["blip_truck", "blip_delivery", "blip_ambient_delivery", "blip_store_vehicle", "blip_car"],
             Kind::Heap => &["blip_loot", "blip_bag", "blip_ambient_loot", "blip_cash"],
             Kind::Fence => &["blip_store_pawn"],
             Kind::Exit => &["blip_race", "blip_activity_race", "blip_waypoint", "blip_store_bank"],
-            Kind::Home => &["blip_safehouse", "blip_ambient_safehouse", "blip_home", "blip_house", "blip_property", "blip_real_estate", "blip_motel", "blip_garage"],
+            Kind::Home(_) => &["blip_safehouse", "blip_ambient_safehouse", "blip_home", "blip_house", "blip_property", "blip_real_estate", "blip_motel", "blip_garage"],
         }
     }
 }
@@ -364,19 +392,19 @@ fn wanted(shown: &[[f32; 2]]) -> VecDeque<(Kind, [f32; 3])> {
     PLACES.iter().flat_map(|(kind, at)| at.iter().filter(|p| *kind == Kind::Guns || free(p)).map(move |&p| (*kind, p))).collect()
 }
 
-/// Whether the sorted table holds `hash`: `entry(i)` is the i-th entry (hash, record).
-fn has_sprite(count: usize, hash: u32, entry: impl Fn(usize) -> Option<[u64; 2]>) -> bool {
+/// The record the sorted table has for `hash`: `entry(i)` is the i-th entry (hash, record).
+fn sprite_record(count: usize, hash: u32, entry: impl Fn(usize) -> Option<[u64; 2]>) -> Option<u64> {
     let (mut lo, mut hi) = (0, count);
     while lo < hi {
         let mid = (lo + hi) / 2;
-        let Some([key, record]) = entry(mid) else { return false };
+        let [key, record] = entry(mid)?;
         match (key as u32).cmp(&hash) {
-            std::cmp::Ordering::Equal => return record != 0,
+            std::cmp::Ordering::Equal => return (record != 0).then_some(record),
             std::cmp::Ordering::Less => lo = mid + 1,
             std::cmp::Ordering::Greater => hi = mid,
         }
     }
-    false
+    None
 }
 
 /// Where the game keeps what this reads; `None`: not the build known.
@@ -392,8 +420,8 @@ pub(crate) type Sign = (Kind, [f32; 3], String);
 
 /// The signs of the homes, and whether they changed since they were looked at.
 static HOMES: Mutex<(bool, Vec<Sign>)> = Mutex::new((false, Vec::new()));
-/// The fence's, in the city with them.
-static FENCE: Mutex<Option<Sign>> = Mutex::new(None);
+/// The fence's and his people's, in the city with them.
+static FENCE: Mutex<Vec<Sign>> = Mutex::new(Vec::new());
 /// What a raid shows ([`crate::raid`]): they blink, and everything else stays.
 static RAID: Mutex<Vec<Sign>> = Mutex::new(Vec::new());
 /// Shown and hidden for so long each.
@@ -437,10 +465,11 @@ pub(crate) fn set_hauls(all: Vec<Mark>) {
     *HAULS.lock().unwrap_or_else(|e| e.into_inner()) = (true, all);
 }
 
-pub(crate) fn set_fence(at: Option<[f32; 3]>) {
-    let sign = at.map(|at| (Kind::Fence, at, Kind::Fence.label().to_string()));
-    let was = std::mem::replace(&mut *FENCE.lock().unwrap_or_else(|e| e.into_inner()), sign.clone());
-    if was != sign {
+pub(crate) fn set_fence(him: Option<[f32; 3]>, people: impl Iterator<Item = [f32; 3]>) {
+    let him = him.map(|at| (Kind::Fence, at, Kind::Fence.label().to_string()));
+    let all: Vec<Sign> = him.into_iter().chain(people.map(|at| (Kind::Fence, at, "Contact de Yasmani".to_string()))).collect();
+    let was = std::mem::replace(&mut *FENCE.lock().unwrap_or_else(|e| e.into_inner()), all.clone());
+    if was != all {
         HOMES.lock().unwrap_or_else(|e| e.into_inner()).0 = true;
     }
 }
@@ -479,7 +508,15 @@ pub(crate) struct Atlas {
     /// Ours still to make; `None`: not looked yet.
     icons: Option<VecDeque<(Kind, [f32; 3])>>,
     made: Vec<u32>,
-    sprites: HashMap<Kind, Option<u32>>,
+    sprites: HashMap<Kind, Option<Sprite>>,
+    letter: Letter,
+}
+
+/// An icon the game has, and whether there is a pin behind it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Sprite {
+    hash: u32,
+    pin: bool,
 }
 
 impl Atlas {
@@ -511,6 +548,7 @@ impl Atlas {
             raid_made: Vec::new(),
             said_of: HashSet::new(),
             sprites: HashMap::new(),
+            letter: Letter::default(),
         }
     }
 
@@ -771,6 +809,10 @@ impl Atlas {
         }
         for _ in 0..ICONS_PER_FRAME {
             let Some((kind, at, name)) = self.homes.pop_front() else { return };
+            if kind == Kind::Fence && self.letter.waits(self.tables.base) {
+                self.homes.push_back((kind, at, name));
+                return;
+            }
             if let Some(icon) = self.icon(command, kind, at) {
                 named(command, icon, &name);
                 self.homes_made.push(icon);
@@ -831,27 +873,40 @@ impl Atlas {
             return None;
         }
         let tables = self.tables;
-        let sprite = *self.sprites.entry(kind).or_insert_with(|| tables.sprite(kind));
+        let letter = if kind == Kind::Fence { self.letter.sprite(tables.base) } else { None };
+        let sprite = letter.map(|hash| Sprite { hash, pin: false }).or_else(|| *self.sprites.entry(kind).or_insert_with(|| tables.sprite(kind)));
         if let Some(sprite) = sprite {
-            let _ = command(id::SET_BLIP_SPRITE.hash, &[icon as u64, sprite as u64, 1]);
+            let _ = command(id::SET_BLIP_SPRITE.hash, &[icon as u64, sprite.hash as u64, 1]);
+            if let Some(style) = if letter.is_some() { Some(OWN) } else { style(kind, sprite.pin) } {
+                let _ = command(id::BLIP_ADD_MODIFIER.hash, &[icon as u64, style as u64]);
+            }
         }
         named(command, icon, kind.label());
         Some(icon)
     }
 }
 
+/// The style that gives an icon its colour: without a pin it is never left black.
+fn style(kind: Kind, pin: bool) -> Option<u32> {
+    match kind.colour() {
+        Some([on_a_pin, alone]) => Some(if pin { on_a_pin } else { alone }),
+        None => (!pin).then_some(WHITE),
+    }
+}
+
 impl Tables {
     /// The first icon that suits `kind` and that the game has.
-    fn sprite(&self, kind: Kind) -> Option<u32> {
-        let at = self.base + SPRITES;
+    fn sprite(&self, kind: Kind) -> Option<Sprite> {
+        let at = self.base + letter::LIST;
         let list = read::<usize>(at)?;
         let count = read::<u16>(at + 8)? as usize;
         let found = kind
             .sprites()
             .iter()
-            .find(|name| has_sprite(count, joaat(name), |i| read::<[u64; 2]>(list + i * 16)));
-        tracing::info!("online: icon for {}: {}", kind.label(), found.unwrap_or(&"none known"));
-        found.map(|name| joaat(name))
+            .find_map(|name| sprite_record(count, joaat(name), |i| read::<[u64; 2]>(list + i * 16)).map(|r| (*name, r)));
+        let sprite = found.map(|(name, record)| Sprite { hash: joaat(name), pin: read::<u32>(record as usize + letter::PLATE) != Some(0) });
+        tracing::info!("online: icon for {}: {}, {}", kind.label(), found.map_or("none known", |f| f.0), if sprite.is_some_and(|s| s.pin) { "on a pin" } else { "alone" });
+        sprite
     }
 }
 
@@ -944,10 +999,10 @@ mod tests {
     #[test]
     fn a_sprite_is_found_in_the_sorted_table_only() {
         let table = [[3u64, 1], [7, 1], [9, 0], [0xFFFF_FFF0, 1]];
-        let has = |h| has_sprite(table.len(), h, |i| table.get(i).copied());
+        let has = |h| sprite_record(table.len(), h, |i| table.get(i).copied()).is_some();
         assert!(has(3) && has(7) && has(0xFFFF_FFF0));
         assert!(!has(9) && !has(4) && !has(0));
-        assert!(!has_sprite(4, 3, |_| None), "unreadable");
+        assert!(sprite_record(4, 3, |_| None).is_none(), "unreadable");
     }
 
     /// What the game would hold: the commands asked, and the systems that are off.
@@ -1069,6 +1124,20 @@ mod tests {
         assert!(a.spots().is_empty(), "no circle of ours at its door");
         assert_eq!(a.place_near([103.0, 54.0, 9.0]).map(|(k, m)| (k.name, m)), Some((5, 5.0)));
         assert_eq!(a.place_near([200.0, 54.0, 9.0]), None);
+    }
+
+    #[test]
+    fn what_is_robbed_or_for_sale_is_green_ours_blue_and_nothing_is_left_black() {
+        for k in [Kind::Bank, Kind::Jeweller, Kind::Pawn, Kind::Home(Whose::Sale), Kind::Parking(Whose::Sale)] {
+            assert_eq!([style(k, true), style(k, false)], GREEN.map(Some), "{k:?}");
+        }
+        for k in [Kind::Home(Whose::Ours), Kind::Parking(Whose::Ours)] {
+            assert_eq!([style(k, true), style(k, false)], BLUE.map(Some));
+        }
+        assert_eq!([style(Kind::Fence, true), style(Kind::Fence, false)], PINK.map(Some));
+        for k in [Kind::Guns, Kind::Cars, Kind::Police, Kind::Clothes, Kind::Home(Whose::Other)] {
+            assert_eq!([style(k, true), style(k, false)], [None, Some(WHITE)], "a shop keeps the game's colour");
+        }
     }
 
     #[test]

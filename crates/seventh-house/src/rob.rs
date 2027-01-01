@@ -1,11 +1,11 @@
-//! What can be robbed with a bag: the jewellers, the banks and the pawnbrokers of the map, what
-//! opens each of their spots, and what lies there. The server alone keeps what is left
-//! (`online/server/src/core/rob.rs`), the same for all who stand there. The games show it and ask
-//! for a handful (`crates/larp-online/src/rob.rs`). See `docs/online-loot.md`.
+//! What can be robbed: the jewellers, the banks and the pawnbrokers of the map. How that is done is
+//! the game's own: its glass, its tills and its safes. What it gives there goes in the bag the
+//! character bought, which the server alone keeps and counts (`online/server/src/core/rob.rs`);
+//! without one nothing is taken. See `docs/online-loot.md`.
 
 use serde::{Deserialize, Serialize};
 
-use crate::loot::{fits, Load, Loot, Tool, KG, ROB};
+use crate::loot::{Load, Loot, Tool, ROB};
 
 /// Where they are. The game's map has them from here (`crates/larp-online/src/atlas_places.rs`, which
 /// says where they come from), so that both have the same ones.
@@ -27,108 +27,40 @@ pub const PAWNS: [[f32; 3]; 12] = [
     [-1661.8, -2082.9, 5.2], [-2549.7, -3622.1, 9.3], [-629.3, 1657.0, 5.6], [-1452.0, -599.2, 3.4],
     [-673.7, 1166.4, 4.4], [-1160.8, 1109.4, 5.5], [-1125.1, 1315.3, 5.7], [-6421.3, 3061.4, 5.8],
 ];
-/// The banks with a vault, by their place in [`BANKS`]: those a survey of the map found a way into.
-pub const LARGE: [usize; 4] = [8, 9, 13, 14];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Shop {
     Bank,
     Jeweller,
     Pawn,
 }
 
-/// What one takes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum What {
-    /// A display case: one blow and its glass is gone.
-    Case,
-    Till,
-    /// The small safe of a pawnbroker's.
-    Safe,
-    /// The large one of a large bank.
-    Vault,
+impl Shop {
+    /// All that can be taken there, in dollars at the fence's, by everyone together until the place
+    /// is whole again: each game has its own glass and its own money there, and the same jewel
+    /// taken in two games is not to be paid without end.
+    pub const fn most(self) -> i64 {
+        match self {
+            Shop::Bank => 60_000,
+            Shop::Jeweller => 30_000,
+            Shop::Pawn => 25_000,
+        }
+    }
 }
 
-impl What {
-    pub const fn needs(self) -> Option<Tool> {
-        match self {
-            What::Case => None,
-            What::Till | What::Safe => Some(Tool::Crowbar),
-            What::Vault => Some(Tool::Drill),
-        }
-    }
-
-    pub const fn open_ms(self) -> u64 {
-        match self {
-            What::Case => 900,
-            What::Till => Tool::Crowbar.work_ms(),
-            What::Safe => 2 * Tool::Crowbar.work_ms(),
-            What::Vault => Tool::Drill.work_ms(),
-        }
-    }
-
-    /// What holding the key does while it is shut.
-    pub const fn opens(self) -> &'static str {
-        match self {
-            What::Case => "Briser la vitrine",
-            What::Till => "Forcer la caisse",
-            What::Safe => "Forcer le coffre",
-            What::Vault => "Percer le coffre-fort",
-        }
-    }
-
-    /// What lies there when the place opens; `roll(low, high)` is one number of those, both included.
-    pub fn stock(self, roll: &mut impl FnMut(u32, u32) -> u32) -> Load {
-        let mut load = Load::default();
-        match self {
-            What::Case => {
-                load.add(Loot::Watch, roll(1, 2));
-                load.add(Loot::Jewel, roll(2, 3));
-                load.add(Loot::Gem, 1);
-            }
-            What::Till => load.add(Loot::Bills, roll(3, 5)),
-            What::Safe => {
-                load.add(Loot::Bills, roll(3, 6));
-                load.add(Loot::Watch, roll(1, 3));
-                match roll(0, 5) {
-                    0 => load.add(Loot::Coke, roll(1, 3)),
-                    1 => load.add(Loot::Weed, roll(3, 6)),
-                    2 => load.add(Loot::Pills, roll(4, 10)),
-                    _ => {}
-                }
-            }
-            What::Vault => {
-                load.add(Loot::Bills, roll(110, 150));
-                load.add(Loot::Gold, roll(4, 6));
-                if roll(0, 2) == 0 {
-                    load.add(Loot::Coke, roll(5, 12));
-                }
-            }
-        }
-        load
-    }
-}
+/// The same for one character, anywhere else: a grocer's till, a gang's stock.
+pub const MOST_ELSEWHERE: i64 = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Place {
     pub id: u16,
     pub shop: Shop,
     pub at: [f32; 3],
-    /// A bank with a vault.
-    pub large: bool,
 }
 
 pub fn places() -> impl Iterator<Item = Place> {
-    let of = |shop: Shop, first: u16, at: &'static [[f32; 3]]| {
-        at.iter().enumerate().map(move |(i, &at)| Place { id: first + i as u16, shop, at, large: shop == Shop::Bank && LARGE.contains(&i) })
-    };
+    let of = |shop: Shop, first: u16, at: &'static [[f32; 3]]| at.iter().enumerate().map(move |(i, &at)| Place { id: first + i as u16, shop, at });
     of(Shop::Bank, 0, &BANKS).chain(of(Shop::Jeweller, 18, &JEWELLERS)).chain(of(Shop::Pawn, 33, &PAWNS))
-}
-
-pub fn place(id: u16) -> Option<Place> {
-    places().nth(id.into())
 }
 
 /// The nearest of them within so many metres.
@@ -142,94 +74,62 @@ pub fn flat(a: [f32; 3], b: [f32; 3]) -> f32 {
 
 /// Higher or lower than this, one is somewhere else.
 pub const HIGH_M: f32 = 12.0;
+/// What is told from this near to a place comes from there: one may be running out already.
+pub const AROUND_M: f32 = 60.0;
+/// What the game counts at once of a thing is never more pieces than this: it weighs some of them
+/// where we count bundles.
+const AT_ONCE: i64 = 10;
 
-impl Place {
-    pub fn spots(&self) -> &'static [What] {
-        use What::*;
-        match (self.shop, self.large) {
-            (Shop::Jeweller, _) => &[Case; 6],
-            (Shop::Bank, false) => &[Till; 4],
-            (Shop::Bank, true) => &[Till, Till, Till, Till, Vault],
-            (Shop::Pawn, _) => &[Till, Safe],
-        }
-    }
-
-    /// Where its spots are while no game has measured the place and nobody has put them: around its
-    /// middle. x, y, z of the ground and the heading, in radians.
-    pub fn points(&self) -> Vec<[f32; 4]> {
-        let all = self.spots();
-        let around = |(i, what): (usize, &What)| {
-            let (turn, far) = (i as f32 * std::f32::consts::TAU / all.len() as f32, if *what == What::Vault { 5.0 } else { 2.6 });
-            let (sin, cos) = turn.sin_cos();
-            [self.at[0] - sin * far, self.at[1] + cos * far, self.at[2], turn]
-        };
-        all.iter().enumerate().map(around).collect()
-    }
+/// What a thing the game gave is to us. Those we do not know are what the place has.
+pub fn known(item: u32) -> Option<Loot> {
+    Loot::ALL.into_iter().find(|l| l.info().item != 0 && l.info().item == item)
 }
 
-/// A spot is at most this far from the middle of its place, whoever puts it there.
-pub const AROUND_M: f32 = 30.0;
-/// One works at a spot from this near. The server allows a little more: it has one a moment late.
-pub const REACH_M: f32 = 1.5;
-pub const SLACK_M: f32 = 1.5;
-
-/// One handful: about so much of it, or one piece of what is heavier.
-pub const HANDFUL: i64 = 5 * KG;
-pub const HANDFUL_MS: u64 = 1_500;
-
-/// What one takes at once of what is left, with so many grams of room.
-pub fn handful(left: &Load, room: i64) -> Load {
-    let worth = |l: Loot| l.info().price * KG / l.info().grams;
-    let Some(best) = left.0.keys().copied().filter(|l| fits(*l, room) > 0).max_by_key(|l| worth(*l)) else { return Load::default() };
-    if best.info().grams > HANDFUL {
-        return Load([(best, 1)].into());
+pub fn load_of(items: &[(u32, i64)], shop: Option<Shop>) -> Load {
+    let mut load = Load::default();
+    for &(item, n) in items.iter().filter(|i| i.1 > 0) {
+        let other = if shop == Some(Shop::Bank) { Loot::Bills } else { Loot::Jewel };
+        load.add(known(item).unwrap_or(other), n.min(AT_ONCE) as u32);
     }
-    left.best(room.min(HANDFUL))
+    load
 }
 
-/// From the first thing opened, a place can be emptied for so long. It is whole again for everyone
-/// `seventh_proto::level::PLACE_AGAIN_MS` after that first one.
-pub const OPEN_MS: u64 = 900_000;
+/// As much of it as is worth no more than `dollars`, the dearest first.
+pub fn worth(load: &Load, mut dollars: i64) -> Load {
+    let mut kinds: Vec<(Loot, u32)> = load.0.iter().map(|(l, n)| (*l, *n)).collect();
+    kinds.sort_by_key(|k| std::cmp::Reverse(k.0.info().price));
+    let mut out = Load::default();
+    for (what, n) in kinds {
+        let price = what.info().price;
+        let n = i64::from(n).min(dollars.max(0) / price);
+        dollars -= n * price;
+        out.add(what, n as u32);
+    }
+    out
+}
 
 // ---- between the games and the server ----------------------------------------------------------
 
-/// The place the player is at, or `null`: said by the server when they come near, and each time
-/// something of it changes.
-pub const SCENE: u32 = ROB;
-/// The numbers of what the game asks: so many after [`ROB`].
+/// The numbers of what the game asks: so many after this one.
+pub const SAYS: u32 = ROB;
 pub const ASKS: u32 = 0xFFFF;
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct Spot {
-    pub what: What,
-    /// As [`Place::points`].
-    pub at: [f32; 4],
-}
+/// [`Take`]: what the game just gave; answers [`Did`] with what went in the bag.
+pub const TAKE: &str = "rob.take";
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Scene {
-    pub place: u16,
-    pub spots: Vec<Spot>,
-    /// What is left of those open, in the same order; `None`: still shut.
-    pub left: Vec<Option<Load>>,
-    /// What each open one had.
-    pub had: Vec<u32>,
-    /// It was robbed, and nothing is taken there any more until it is whole again.
-    pub closed: bool,
-    /// The doors of the map that were picked, by the game's own name for them.
-    pub doors: Vec<u64>,
-    /// Nobody has put its spots: a game that stands there may say where there is room ([`POINTS`]).
-    pub measure: bool,
+/// Kinds of things told at once.
+pub const MOST_KINDS: usize = 16;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Take {
+    /// The game's own name for a thing, and how many more of it there are.
+    pub items: Vec<(u32, i64)>,
 }
 
 /// Work with one's hands: it begins, lasts, and is done. Interrupted, nothing is said.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "on")]
 pub enum Work {
-    /// Shut, it is opened; open, a handful is taken.
-    Spot { place: u16, spot: u8 },
-    /// A locked door of a place.
-    Door { place: u16, id: u64, at: [f32; 3] },
     /// The locked boot of a vehicle, and a vehicle to be taken without its alarm; `net` is 0 for one
     /// only this game has.
     Boot { net: u16 },
@@ -250,34 +150,16 @@ pub struct Did {
     pub opened: bool,
 }
 
-/// [`Points`]: where a game standing there found room, once; and where an administrator puts one,
-/// at their own feet, [`Put`].
-pub const POINTS: &str = "rob.points";
-pub const PUT: &str = "rob.put";
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Points {
-    pub place: u16,
-    pub at: Vec<[f32; 4]>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct Put {
-    pub place: u16,
-    pub spot: u8,
-}
-
 /// In front of a refusal that is to be shown as it is.
 pub const WHY: &str = "rob: ";
+pub const NO_BAG: &str = "Il te faut un sac pour prendre le butin";
+pub const FULL: &str = "Ton sac est plein : vide-le dans un coffre de véhicule";
 
 impl Work {
-    /// What it takes, when that does not depend on what is there.
-    pub const fn needs(self) -> Option<Tool> {
+    pub const fn needs(self) -> Tool {
         match self {
-            Work::Spot { .. } => None,
-            Work::Door { .. } => Some(Tool::SnapGun),
-            Work::Boot { .. } => Some(Tool::Crowbar),
-            Work::Car { .. } => Some(Tool::KeyCloner),
+            Work::Boot { .. } => Tool::Crowbar,
+            Work::Car { .. } => Tool::KeyCloner,
         }
     }
 }
@@ -285,61 +167,40 @@ impl Work {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::loot::{Bag, TRAILER};
-
-    /// The least and the most of everything.
-    fn bounds(spots: &[What]) -> [i64; 2] {
-        // The last number of a throw is the best but for what is in the safe besides.
-        let of = |w: &What, high: bool| {
-            w.stock(&mut |a, b| match (w, high) {
-                (What::Vault, _) if (a, b) == (0, 2) => if high { 0 } else { 2 },
-                (What::Safe, _) if (a, b) == (0, 5) => if high { 0 } else { 5 },
-                _ => if high { b } else { a },
-            })
-        };
-        [false, true].map(|high| spots.iter().map(|w| of(w, high).price()).sum())
-    }
 
     #[test]
-    fn a_place_is_worth_what_it_should() {
-        let of = |shop, large| places().find(|p| p.shop == shop && p.large == large).unwrap().spots();
-        assert_eq!(bounds(of(Shop::Jeweller, false)), [16_200, 22_500]);
-        assert_eq!(bounds(of(Shop::Bank, false)), [10_800, 18_000]);
-        assert_eq!(bounds(&[What::Vault]), [159_000, 246_600]);
-        let most = What::Vault.stock(&mut |a, b| if (a, b) == (0, 2) { 0 } else { b });
-        assert!(most.grams() > 4 * Bag::Large.room() && most.grams() < TRAILER, "{}", most.grams());
-        assert!(bounds(of(Shop::Pawn, false))[1] < 20_000);
-    }
-
-    #[test]
-    fn every_place_has_its_number_and_four_have_a_vault() {
-        assert!(places().enumerate().all(|(i, p)| p.id as usize == i && place(p.id) == Some(p)));
-        assert_eq!((places().count(), places().filter(|p| p.large).count(), place(45)), (45, 4, None));
-        for p in places() {
-            let points = p.points();
-            assert_eq!(points.len(), p.spots().len());
-            assert!(points.iter().all(|q| flat([q[0], q[1], q[2]], p.at) < AROUND_M));
-            assert_eq!(nearest(p.at, 1.0).map(|n| n.id), Some(p.id));
-        }
+    fn every_place_has_its_number() {
+        assert!(places().enumerate().all(|(i, p)| p.id as usize == i));
+        assert_eq!(places().count(), 45);
+        assert!(places().all(|p| nearest(p.at, 1.0) == Some(p)));
         assert!(nearest([0.0, 0.0, 0.0], 50.0).is_none());
     }
 
     #[test]
-    fn a_handful_is_light_dear_and_never_more_than_the_room() {
-        let mut left = Load([(Loot::Bills, 20), (Loot::Gold, 2), (Loot::Gem, 1)].into());
-        assert_eq!(handful(&left, 50 * KG), Load([(Loot::Bills, 4), (Loot::Gem, 1)].into()));
-        left.take(Loot::Gem, 1);
-        assert_eq!(handful(&left, 50 * KG), Load([(Loot::Gold, 1)].into()), "an ingot by itself");
-        assert_eq!(handful(&left, 11 * KG), Load([(Loot::Bills, 5)].into()));
-        assert_eq!(handful(&left, 2 * KG), Load([(Loot::Bills, 2)].into()));
-        assert!(handful(&left, 900).is_empty() && handful(&Load::default(), 50 * KG).is_empty());
+    fn what_the_game_gives_is_loot_of_ours() {
+        let bills = Loot::Bills.info().item;
+        let of = |shop| load_of(&[(bills, 2), (0xDEAD_BEEF, 1), (7, 0)], shop);
+        assert_eq!(of(Some(Shop::Jeweller)), Load([(Loot::Bills, 2), (Loot::Jewel, 1)].into()));
+        assert_eq!(of(Some(Shop::Bank)), Load([(Loot::Bills, 3)].into()));
+        assert_eq!(load_of(&[(Loot::Coke.info().item, 400)], None).n(Loot::Coke), 10, "counted by weight there");
+        assert!(known(0).is_none(), "a jewel has no name we know");
+    }
+
+    #[test]
+    fn a_place_has_no_more_than_it_is_worth() {
+        let load = Load([(Loot::Bills, 4), (Loot::Gold, 2)].into());
+        assert_eq!(worth(&load, 100_000), load);
+        assert_eq!(worth(&load, 17_000), Load([(Loot::Bills, 2), (Loot::Gold, 1)].into()));
+        assert!(worth(&load, 800).is_empty() && worth(&load, -5).is_empty());
     }
 
     #[test]
     fn what_is_asked_reads_as_it_was_written() {
-        for w in [Work::Spot { place: 20, spot: 3 }, Work::Door { place: 1, id: u64::MAX, at: [1.0, 2.0, 3.0] }, Work::Boot { net: 9 }, Work::Car { net: 0 }] {
+        for w in [Work::Boot { net: 9 }, Work::Car { net: 0 }] {
             assert_eq!(serde_json::from_str::<Work>(&serde_json::to_string(&w).unwrap()).unwrap(), w);
         }
+        let t = Take { items: vec![(u32::MAX, 3)] };
+        assert_eq!(serde_json::from_str::<Take>(&serde_json::to_string(&t).unwrap()).unwrap(), t);
         assert_eq!(serde_json::from_str::<Did>("{}").unwrap(), Did::default());
     }
 }

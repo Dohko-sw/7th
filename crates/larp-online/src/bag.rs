@@ -84,8 +84,10 @@ const CHANGES: usize = 0x16C;
 /// The locker's slot for guns.
 const GUN: u32 = 0x7A78_C04D;
 const WARDROBE: u32 = joaat("", "wardrobe");
+/// The bags for stolen goods; what is in each of them is loot.
+const SACKS: u32 = 0xADD5_3A2D;
 /// The locker, the car's trunk, the bags, a character: not things themselves.
-const BOXES: [u32; 5] = [0x7A2B_BA25, 0x2E49_AB82, 0xADD5_3A2D, WARDROBE, 0x4F31_C2D3];
+const BOXES: [u32; 5] = [0x7A2B_BA25, 0x2E49_AB82, SACKS, WARDROBE, 0x4F31_C2D3];
 const NO_SLOT: u32 = 0xA121_2100;
 const REASON: u64 = 0xBC94_03C8;
 /// The locker, a gun, its base part, the parts on that.
@@ -112,6 +114,9 @@ pub struct Bag {
     pub pieces: Vec<Piece>,
     /// Entries in guns: their parts, which are not kept.
     pub parts: usize,
+    /// What the game itself put in the bag it carries stolen goods in, and how many of those bags.
+    pub loot: Vec<(u32, i64)>,
+    pub sacks: usize,
 }
 
 #[derive(Default)]
@@ -120,6 +125,9 @@ struct Walk {
     seen: usize,
     /// Where each stack is.
     at: Vec<usize>,
+    /// The same of what is stolen: the item, how many, where; and of the bags.
+    loot: Vec<(u32, i64, usize)>,
+    sacks: Vec<(i64, usize)>,
 }
 
 impl Walk {
@@ -143,6 +151,19 @@ impl Walk {
             let item = read::<u32>(read::<usize>(at + INFO)? + INFO_ITEM)?;
             let (slot, n, inside) = (read::<u32>(at + SLOT)?, read::<i64>(at + QUANTITY)?, read::<u16>(at + COUNT)?);
             let gun = slot == GUN;
+            let stolen = holder.0 == SACKS && depth > 1 || depth == 0 && inside == 0 && seventh_house::rob::known(item).is_some();
+            if stolen && n > 0 {
+                match self.bag.loot.iter_mut().find(|l| l.0 == item) {
+                    Some(l) => l.1 += n,
+                    None => self.bag.loot.push((item, n)),
+                }
+                self.loot.push((item, n, at));
+                continue;
+            }
+            if holder.0 == SACKS {
+                self.bag.sacks += 1;
+                self.sacks.push((n, at));
+            }
             if holder.1 {
                 self.bag.parts += 1;
             } else if gun {
@@ -154,7 +175,8 @@ impl Walk {
                 self.at.push(at);
             }
             if depth + 1 < DEPTH && inside != 0 {
-                self.enter(at, (item, gun || holder.1), depth + 1)?;
+                let up = if holder.0 == SACKS { SACKS } else { item };
+                self.enter(at, (up, gun || holder.1), depth + 1)?;
             }
         }
         Some(())
@@ -292,6 +314,46 @@ impl Pockets {
         }
         tracing::info!("online: the inventory: {item:08x} is taken out: {}", if all { "booked" } else { "the game refused" });
         Some(all)
+    }
+
+    /// `n` of what is stolen out of the game's bag.
+    pub fn take_loot(&mut self, item: u32, n: i64) -> bool {
+        self.out(|w| {
+            let mut left = n;
+            let all = w.loot.iter().filter(|l| l.0 == item);
+            all.map_while(|l| {
+                let n = l.1.min(left);
+                left -= n;
+                (n > 0).then_some((n, l.2))
+            })
+            .collect()
+        })
+    }
+
+    /// The game's bags off the player.
+    pub fn drop_sacks(&mut self) -> bool {
+        self.out(|w| w.sacks.iter().map(|s| (s.0.max(1), s.1)).collect())
+    }
+
+    /// So many of some entries out, each through a transaction of the game's own.
+    fn out(&mut self, which: impl FnOnce(&Walk) -> Vec<(i64, usize)>) -> bool {
+        if !self.removes {
+            return false;
+        }
+        let done = self.inventory(|p, inventory| {
+            let query = read::<u64>(inventory + QUERY).filter(|&q| q >= 0x1_0000)?;
+            let none = read::<u32>(p.base + NO_TRANSACTION)?;
+            let which = which(&walk(inventory)?);
+            let mut all = !which.is_empty();
+            for (n, at) in which {
+                let id = read::<[u64; 2]>(at + ITEM_ID)?;
+                let mut booked = none;
+                p.call(REMOVE, &[query, (&raw mut booked) as u64, id.as_ptr() as u64, n as u64, REASON])?;
+                all &= booked != none;
+            }
+            Some(all)
+        });
+        done.unwrap_or(false)
     }
 
     /// A stack that is not there yet, through a transaction of the game's own.

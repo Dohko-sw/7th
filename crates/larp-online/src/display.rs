@@ -454,6 +454,14 @@ mod tests {
     }
 
     #[test]
+    fn a_knife_or_a_lamp_that_takes_no_round_is_shown_too() {
+        let mut r = Run::new(Good::Weapon(PISTOL));
+        r.g.take_no_round.insert(PISTOL);
+        r.run(4_000);
+        assert!(r.shows.thing && !r.shows.never, "{:?}", r.shows);
+    }
+
+    #[test]
     fn a_weapon_is_the_one_the_game_put_together_in_a_hand_and_never_its_bare_model() {
         const OTHER: u32 = 0x362C_337E;
         let mut r = Run::new(Good::Weapon(PISTOL));

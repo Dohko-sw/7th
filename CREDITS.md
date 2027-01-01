@@ -2,7 +2,7 @@
 
 ## 7th: what this build is
 
-7th (0.9.9.8) is a fork of **Larp More Better 0.9.0 "Moonshot"** (upstream commit
+7th (0.9.9.9) is a fork of **Larp More Better 0.9.0 "Moonshot"** (upstream commit
 `033aa7c`, GPL-3.0-or-later), itself the chain of releases below. Every
 upstream credit stands; this section says only what 7th changed on top and
 what was gained, with the measurement behind each figure when there is one.
@@ -92,6 +92,9 @@ methods worked out by others, adapted here under GPL-3.0-or-later:
   player's own actions (`natives.rs`).
 - FasterMP also for the call that raises the player's stars (`natives.rs`), and Kerosene (MIT, ACDevkit)
   for which banks can be walked into (`crates/seventh-house/src/rob.rs`) and the ways of standing (`yas.rs`).
+- FasterMP also for an icon of our own on the map (`crates/larp-online/src/letter.rs`, after
+  `mods/sixm/src/map_numbers.rs` and `game_picture.rs`, GPL-3.0, modified; the list of icons and the
+  record of one are VISE's findings, MIT) and for the styles that give an icon its colour (`atlas.rs`).
 - FasterMP also for shapes of our own in the game: a model under a key of ours filled with our
   corners while the game loads it, its collision and its picture (`crates/larp-online/src/house/shapes`,
   adapted from `mods/sixm/src/own_models`, GPL-3.0), and for how objects are placed and lights

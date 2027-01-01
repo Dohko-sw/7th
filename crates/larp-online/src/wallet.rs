@@ -260,6 +260,9 @@ pub struct Purse {
     /// The latest sum from or to another player that is in it.
     due: i64,
     seen: Option<(i64, u64)>,
+    /// What comes in hand now is given back: out of a till, with no bag to put it in.
+    pub barred: bool,
+    given_back: u8,
 }
 
 impl Purse {
@@ -276,7 +279,7 @@ impl Purse {
         dues: &[(i64, i64)],
     ) -> Option<(i64, i64)> {
         if self.who != Some((id, ped)) {
-            *self = Purse { who: Some((id, ped)), next: now + BODY_MS, has: saved.0, due: saved.1, ..Purse::default() };
+            *self = Purse { who: Some((id, ped)), next: now + BODY_MS, has: saved.0, due: saved.1, barred: self.barred, ..Purse::default() };
         }
         if now < self.next || self.stage == Stage::NotTheirs {
             return None;
@@ -310,6 +313,18 @@ impl Purse {
                 if last != self.due {
                     self.due = last;
                     self.book(g, now, money, by, 1);
+                    return None;
+                }
+                if !self.barred || money <= self.has {
+                    self.given_back = 0;
+                } else if self.given_back < TRIES {
+                    self.given_back += 1;
+                    (self.seen, self.next) = (None, now + BOOKED_MS);
+                    tracing::info!("online: {} dollars out of a till are given back: no bag", money - self.has);
+                    g.change_money(self.has - money);
+                    if self.given_back == 1 {
+                        crate::rob::hand().say(seventh_house::rob::NO_BAG, false, now);
+                    }
                     return None;
                 }
                 match self.seen {
@@ -398,6 +413,23 @@ mod tests {
         r.g.money = Some(0);
         r.pass(8_000, [10, 9]);
         assert_eq!((r.g.money, r.saved.len()), (Some(1_750), 1));
+    }
+
+    #[test]
+    fn what_comes_out_of_a_till_without_a_bag_is_given_back() {
+        let mut r = Run::new(Some(0), 500);
+        r.pass(6_000, PED);
+        r.p.barred = true;
+        r.g.money = Some(740);
+        r.pass(6_000, PED);
+        assert_eq!((r.g.money, r.saved.as_slice()), (Some(500), &[][..]));
+        // What is paid there is paid.
+        r.g.money = Some(450);
+        r.pass(6_000, PED);
+        r.p.barred = false;
+        r.g.money = Some(700);
+        r.pass(6_000, PED);
+        assert_eq!((r.g.money, r.saved.as_slice()), (Some(700), &[450, 700][..]));
     }
 
     #[test]

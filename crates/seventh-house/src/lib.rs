@@ -25,6 +25,7 @@ pub mod rob;
 pub mod rooms;
 pub mod sack;
 pub mod shape;
+pub mod skies;
 pub mod talk;
 pub mod uses;
 pub mod vehicles;

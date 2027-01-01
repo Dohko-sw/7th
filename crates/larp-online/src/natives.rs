@@ -1210,6 +1210,14 @@ pub trait Game {
     fn set_stack(&mut self, _item: u32, _slot: u32, _n: u32) -> bool {
         false
     }
+    /// So many of what the game put in its own bag for stolen goods, out of it some frames later.
+    fn take_loot(&mut self, _item: u32, _n: i64) -> bool {
+        false
+    }
+    /// That bag itself, off the player.
+    fn drop_sacks(&mut self) -> bool {
+        false
+    }
     /// Health up by `part` of the most the ped may have.
     fn heal(&mut self, ped: Entity, part: f32);
     fn repair(&mut self, vehicle: Entity);
@@ -2351,6 +2359,14 @@ impl Game for GameNatives {
 
     fn set_stack(&mut self, item: u32, slot: u32, n: u32) -> bool {
         self.pockets.set(item, slot, n)
+    }
+
+    fn take_loot(&mut self, item: u32, n: i64) -> bool {
+        self.pockets.take_loot(item, n)
+    }
+
+    fn drop_sacks(&mut self) -> bool {
+        self.pockets.drop_sacks()
     }
 
     fn heal(&mut self, ped: Entity, part: f32) {

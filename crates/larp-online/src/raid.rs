@@ -10,7 +10,7 @@ use seventh_house::raid::{ASKS, CREW, Crew, DEFEND, HOLD_MS, NO, PLAY, Phase, Pl
 use seventh_house::talk::VOID;
 use seventh_proto::phone::{Call, Says};
 
-use crate::atlas::{Kind, Sign};
+use crate::atlas::{Kind, Sign, Whose};
 use crate::natives::{Entity, Game};
 use crate::net::{Outgoing, Shared};
 
@@ -159,7 +159,7 @@ fn signs(p: &Play) -> Vec<Sign> {
         return Vec::new();
     }
     let what = if p.raids { "Raid" } else { "Base attaquée" };
-    let mut all = vec![(Kind::Home, [p.door[0], p.door[1], p.door[2]], format!("{what} · {}", p.name))];
+    let mut all = vec![(Kind::Home(Whose::Other), [p.door[0], p.door[1], p.door[2]], format!("{what} · {}", p.name))];
     all.extend(p.seen.iter().filter(|at| at[0] < VOID[0] * 0.5).map(|&at| (Kind::Exit, at, "Pilleur".to_string())));
     all
 }

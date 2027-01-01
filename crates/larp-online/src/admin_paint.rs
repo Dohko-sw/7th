@@ -3,6 +3,7 @@
 
 use larp_ui::primitives::Rect;
 use larp_ui::views::Painter;
+use seventh_house::skies::Turn;
 
 use crate::admin::{Deed, Page, Panel, Row};
 use crate::film::Cut;
@@ -22,16 +23,16 @@ fn mark_of(row: Row) -> Option<Mark> {
         Row::Open(Page::Kick(_)) | Row::Do(_, Deed::Kick) => Mark::Door,
         Row::Open(Page::BanFor(_) | Page::Bans) | Row::Do(_, Deed::Ban(_)) => Mark::Lock,
         Row::Power(Order::Fly) => Mark::Up,
-        Row::Power(Order::Waypoint) | Row::Homes(Wish::Bases) | Row::Fence | Row::Spot(..) => Mark::Pin,
-        Row::Open(Page::Crimes) => Mark::Lock,
+        Row::Power(Order::Waypoint) | Row::Homes(Wish::Bases) | Row::Fence | Row::Help => Mark::Pin,
+        Row::Open(Page::Crimes) => Mark::Bag,
         Row::Power(Order::Ghost) => Mark::Eye,
         Row::Power(Order::Heal) | Row::Do(_, Deed::Heal) => Mark::Cross,
         Row::Power(Order::Repair) => Mark::Tool,
         Row::Power(Order::Upright) => Mark::Turn,
-        Row::Power(Order::Remove) | Row::Back => Mark::No,
+        Row::Power(Order::Remove) | Row::Back | Row::Unhelp => Mark::No,
         Row::Do(_, Deed::GoTo) => Mark::Walk,
         Row::Do(_, Deed::Bring) => Mark::Here,
-        Row::Do(_, Deed::Freeze) => Mark::Hold,
+        Row::Do(_, Deed::Freeze) | Row::Sky(Turn { hold_hour: Some(_), .. } | Turn { hold_weather: Some(_), .. }) => Mark::Hold,
         Row::Homes(Wish::Admins) => Mark::Star,
         Row::Homes(Wish::Arenas) => Mark::Flag,
         Row::Homes(Wish::Cars) => Mark::Car,
@@ -45,7 +46,7 @@ fn mark_of(row: Row) -> Option<Mark> {
         Row::Film(Cut::Undo) => Mark::No,
         Row::Film(Cut::Play) => Mark::Walk,
         Row::Open(Page::Lasts) => Mark::Hold,
-        Row::Open(Page::Hours | Page::Skies) => Mark::Star,
+        Row::Open(Page::Hours | Page::Skies | Page::Sky | Page::DayHours | Page::DaySkies) | Row::Sky(_) => Mark::Star,
         Row::Open(_) | Row::Film(_) | Row::Unban(_) | Row::Bank | Row::Gift(_) | Row::Kit(_) | Row::Item(_) | Row::Vehicle(_) | Row::Power(Order::Give(_) | Order::Spawn(_)) | Row::Nothing(_) => return None,
     })
 }

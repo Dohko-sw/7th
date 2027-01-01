@@ -828,6 +828,7 @@ impl Machine {
                     if let Some((walks, moods)) = self.lister.step(g, now, ped) {
                         crate::hub::set_manners(walks, moods);
                     }
+                    self.purse.barred = net.kit.bag.is_none() && self.deeds.in_a_place() && !self.plays();
                     let has = self.saver.money_of(c.id).unwrap_or((c.money, net.dues_in));
                     if let Some(money) = self.purse.step(g, now, c.id, ped, has, &net.dues) {
                         self.saver.keep_money(c.id, money);
@@ -853,12 +854,11 @@ impl Machine {
                 let ours = net.playing.is_some() && self.body.settled();
                 if !self.plays() {
                     if let (Some(at), false) = (self.my_pos, indoors) {
-                        self.fence.step(g, now, at, net.fence);
-                        let counter = |kind, at| self.shops.counter(kind, at);
-                        let mut around = crate::rob::Around { theft: &mut self.theft, cars: &self.cars, deeds: &mut self.deeds, counter: &counter };
+                        self.fence.step(g, now, at, &net.fence);
+                        let mut around = crate::rob::Around { theft: &mut self.theft, cars: &self.cars, deeds: &mut self.deeds };
                         self.rob.step(g, now, ped, at, dead, net, &mut around, out);
                     }
-                    self.shops.fence(net.fence, &net.kit);
+                    self.shops.fence(&net.fence, &net.kit);
                     out.extend(self.shops.step(g, now, ped, &mut self.body, ours, &net.teller).into_iter().map(Outgoing::Call));
                 }
             }

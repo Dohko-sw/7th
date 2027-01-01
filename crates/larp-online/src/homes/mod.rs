@@ -42,7 +42,7 @@ use seventh_proto::phone::Call;
 
 use crate::house::scene::{self, Scene, State};
 use crate::natives::{Entity, Game, Shot};
-use crate::atlas::Kind;
+use crate::atlas::{Kind, Whose};
 use crate::net::{Outgoing, Shared};
 use crate::rings::{self, By};
 use calls::{Calls, For, Got};
@@ -1238,15 +1238,22 @@ impl Homes {
                 _ if h.key => " (tu as les clés)",
                 _ => "",
             };
+            let side = if h.mine || h.key || h.of != 0 || appart.is_some() || h.owner == Owner::Me {
+                Whose::Ours
+            } else if h.owner == Owner::Free {
+                Whose::Sale
+            } else {
+                Whose::Other
+            };
             let what = if h.block.is_some() { "Immeuble" } else if h.walks_in() { if h.base { "Base" } else { "Maison" } } else { "Entrée" };
-            all.push((Kind::Home, xyz(h.door), format!("{what} · {}{whose}", h.name)));
+            all.push((Kind::Home(side), xyz(h.door), format!("{what} · {}{whose}", h.name)));
             let place = h.site.as_ref().filter(|_| turns(h)).and_then(|s| s.spots.first());
             match garage::site_of(h) {
-                Some(s) => all.push((Kind::Parking, xyz(s.0), format!("Garage · {}", h.name))),
-                None => all.extend(place.map(|at| (Kind::Parking, xyz(*at), format!("Parking · {}", h.name)))),
+                Some(s) => all.push((Kind::Parking(side), xyz(s.0), format!("Garage · {}", h.name))),
+                None => all.extend(place.map(|at| (Kind::Parking(side), xyz(*at), format!("Parking · {}", h.name)))),
             }
         }
-        all.extend(self.way_out.map(|at| (Kind::Home, at, "Sortie".into())));
+        all.extend(self.way_out.map(|at| (Kind::Home(Whose::Other), at, "Sortie".into())));
         crate::atlas::set_homes(all);
     }
 

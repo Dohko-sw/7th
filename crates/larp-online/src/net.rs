@@ -215,11 +215,10 @@ pub struct Shared {
     pub race: Option<crate::race::Told>,
     /// The deliveries of loot ([`crate::haul`]).
     pub haul: crate::haul::Told,
-    /// The place to rob the player is at, as it is now, and the answers about it, oldest first.
-    pub rob: Option<Arc<seventh_house::rob::Scene>>,
+    /// The answers about what is robbed, oldest first.
     pub rob_said: VecDeque<Says>,
-    /// Where the fence stands ([`crate::yas`]).
-    pub fence: Option<[f32; 4]>,
+    /// Where the fence and his people stand ([`crate::yas`]).
+    pub fence: crate::yas::Places,
     /// The raid they are in, or on their base ([`crate::raid`]), and what the server says of their
     /// group; None: an older one, which says nothing.
     pub raid: Option<crate::raid::Told>,
@@ -348,9 +347,8 @@ impl Shared {
             heist: None,
             race: None,
             haul: Default::default(),
-            rob: None,
             rob_said: VecDeque::new(),
-            fence: None,
+            fence: Default::default(),
             raid: None,
             crew: None,
             tablet: VecDeque::new(),
@@ -668,7 +666,7 @@ impl Session {
             shared.haul = Default::default();
             (shared.raid, shared.crew) = (None, None);
             shared.kit = Arc::default();
-            (shared.rob, shared.rob_said, shared.fence) = Default::default();
+            (shared.rob_said, shared.fence) = Default::default();
         }
         if std::mem::take(&mut self.client.places_new) && shared.state.is_welcomed() {
             shared.places = Arc::new(self.client.whereabouts());

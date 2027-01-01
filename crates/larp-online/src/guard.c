@@ -131,6 +131,16 @@ int larp_online_write_u32(uint32_t *at, uint32_t v) {
     return code;
 }
 
+/* The same for eight bytes at once. */
+int larp_online_write_u64(uint64_t *at, uint64_t v) {
+    int code = 0;
+    __try {
+        *(volatile uint64_t *)at = v;
+    } __except (caught(GetExceptionCode(), &code)) {
+    }
+    return code;
+}
+
 /* `n` bytes of the game's own, replaced. 0, or the exception code. */
 int larp_online_solo_write(void *at, const void *from, int n) {
     int code = 0;

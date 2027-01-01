@@ -70,6 +70,8 @@ struct Robbing {
     alarm: bool,
     money: Option<i64>,
     haul: i64,
+    /// Something was taken: the alarm was rung for it.
+    rang: bool,
 }
 
 #[derive(Debug, Default)]
@@ -83,6 +85,7 @@ pub struct Deeds {
     hunted: bool,
     /// The stars that an alarm brings, and when.
     rings: Option<(u8, u64)>,
+    in_place: bool,
 }
 
 fn target(kind: Kind) -> Option<Target> {
@@ -123,13 +126,21 @@ impl Deeds {
         self.hunted
     }
 
-    /// Something was broken open there or taken, worth so much ([`crate::rob`]): as much a robbery
-    /// as a weapon held at someone. `stars`: what its alarm brings.
-    pub(crate) fn loots(&mut self, g: &mut impl Game, now: u64, pos: [f32; 3], worth: i64, stars: Option<u8>) {
-        let robs = |k| matches!(k, Kind::Bank | Kind::Jeweller | Kind::Pawn);
-        let Some((place, kind, at)) = place_near(pos, IN_PLACE_M, robs) else { return };
+    /// The player stands in a shop or a bank of the map: what the game pays them there in cash is
+    /// out of a till.
+    pub(crate) fn in_a_place(&self) -> bool {
+        self.in_place
+    }
+
+    /// Something was taken there, worth so much ([`crate::rob`]): as much a robbery as a weapon held
+    /// at someone. The first of it rings the alarm of the place.
+    pub(crate) fn loots(&mut self, g: &mut impl Game, now: u64, pos: [f32; 3], worth: i64) {
+        let Some((place, kind, at)) = place_near(pos, IN_PLACE_M, |k| target(k).is_some()) else { return };
         let Some(target) = target(kind) else { return };
         let was = self.robbery.filter(|r| r.place as usize == place);
+        if was.is_none_or(|r| !r.rang) {
+            self.rings = Some((if matches!(target, Target::Bank | Target::Jeweller) { 2 } else { 1 }, now + ALARM_MS));
+        }
         let mut r = was.unwrap_or(Robbing {
             place: place as u16,
             target,
@@ -141,13 +152,12 @@ impl Deeds {
             alarm: false,
             money: g.money(),
             haul: 0,
+            rang: true,
         });
+        r.rang = true;
         (r.threat_ms, r.threat_at) = (r.threat_ms.max(THREAT_MS), now);
         r.haul += worth;
         self.robbery = Some(r);
-        if let Some(stars) = stars {
-            self.rings = Some((stars, now + ALARM_MS));
-        }
     }
 
     /// Once a frame in freeroam, in the character's body: what was just done.
@@ -179,6 +189,7 @@ impl Deeds {
             return Vec::new();
         }
         let Some(pos) = g.coords(ped) else { return Vec::new() };
+        self.in_place = f.inside && place_near(pos, IN_PLACE_M, |k| target(k).is_some()).is_some();
         let mut out = Vec::new();
         out.extend(self.robbery(g, now, pos, &f));
         out.extend(self.chase(now, &f));
@@ -273,6 +284,7 @@ impl Deeds {
                     alarm: false,
                     money: g.money(),
                     haul: 0,
+                    rang: false,
                 });
             }
         }
@@ -352,13 +364,13 @@ mod tests {
         r.go(at);
         r.pass(500);
         assert!(!r.d.police());
-        r.d.loots(&mut r.g, r.now, at, 0, Some(2));
+        r.d.loots(&mut r.g, r.now, at, 0);
         r.pass(300);
         assert!(r.d.police() && r.g.facts.stars == 0, "they may come before they are called");
         r.pass(2_000);
         assert_eq!(r.g.facts.stars, 2);
-        r.d.loots(&mut r.g, r.now, at, 3_000, None);
-        r.d.loots(&mut r.g, r.now, at, 1_500, None);
+        r.d.loots(&mut r.g, r.now, at, 3_000);
+        r.d.loots(&mut r.g, r.now, at, 1_500);
         r.go([at[0] + 90.0, at[1], at[2]]);
         r.pass(1_000);
         assert_eq!(r.done, [Deed::Robbed { target: Target::Jeweller, place, haul: 4_500 }]);

@@ -168,18 +168,22 @@ impl Bag {
 #[serde(rename_all = "snake_case")]
 #[repr(u8)]
 pub enum Tool {
-    /// Forces vehicles, boots, tills and small safes.
+    /// Forces the boots of vehicles.
     Crowbar = 1,
-    /// Opens locked doors without a sound.
+    /// Opened locked doors; of no use now.
     SnapGun = 2,
     /// Takes a vehicle without its alarm.
     KeyCloner = 3,
-    /// Opens the vaults of the large banks.
+    /// Opened vaults; of no use now.
     Drill = 4,
 }
 
 impl Tool {
     pub const ALL: [Tool; 4] = [Tool::Crowbar, Tool::SnapGun, Tool::KeyCloner, Tool::Drill];
+
+    /// Those that serve: what is taken in a shop or a bank is opened as the game itself has it, so
+    /// the others are sold no more. Who has one keeps it.
+    pub const SERVES: [Tool; 2] = [Tool::Crowbar, Tool::KeyCloner];
 
     pub fn of(id: u8) -> Option<Tool> {
         Tool::ALL.into_iter().find(|t| *t as u8 == id)

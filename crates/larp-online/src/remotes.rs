@@ -956,6 +956,8 @@ pub(crate) mod fake {
         pub(crate) parts: BTreeMap<Entity, Vec<u32>>,
         pub(crate) skeletons: BTreeMap<Entity, usize>,
         pub(crate) nothing_comes: bool,
+        /// Weapons that take no round: with one they are not given.
+        pub(crate) take_no_round: BTreeSet<u32>,
         /// Of those whose health is known: what they have, and the most.
         pub(crate) health: BTreeMap<Entity, (i32, i32)>,
         /// Copies that can be fought, and what a new one may have (0: it is not known).
@@ -1449,7 +1451,7 @@ pub(crate) mod fake {
             if Some(ped) != self.player {
                 self.log.push(format!("give {ped:?} {weapon:x}"));
             }
-            if !self.nothing_comes {
+            if !self.nothing_comes && !(rounds > 0 && self.take_no_round.contains(&weapon)) {
                 self.weapons.insert(weapon, rounds as i32);
             }
         }
@@ -1473,6 +1475,16 @@ pub(crate) mod fake {
             if n > 0 {
                 bag.stacks.push((item, slot, n as i64));
             }
+            true
+        }
+        fn take_loot(&mut self, item: u32, n: i64) -> bool {
+            let Some(bag) = self.bag.as_mut().filter(|_| !self.nothing_comes) else { return false };
+            bag.loot.iter_mut().filter(|l| l.0 == item).for_each(|l| l.1 -= n);
+            bag.loot.retain(|l| l.1 > 0);
+            true
+        }
+        fn drop_sacks(&mut self) -> bool {
+            self.bag.iter_mut().for_each(|b| b.sacks = 0);
             true
         }
         fn heal(&mut self, _ped: Entity, part: f32) {

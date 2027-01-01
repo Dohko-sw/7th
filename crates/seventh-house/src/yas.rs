@@ -1,4 +1,5 @@
-//! The fence, Yasmani: where he stands is the server's to say, and so is what he sells and buys
+//! The fence, Yasmani: where he stands is the server's to say, and so is what he sells and buys.
+//! He stands in one place; people of his deal for him wherever an administrator puts them
 //! (`online/server/src/yas.rs`). See `docs/online-loot.md`.
 
 use serde::{Deserialize, Serialize};
@@ -8,6 +9,13 @@ use crate::talk::TIERS;
 
 /// His place, x, y, z of the ground and the heading in radians: said by the server to each game.
 pub const PLACE: u32 = ROB + 0x80_0000;
+/// Where his people are, a list of the same.
+pub const PEOPLE: u32 = PLACE + 1;
+pub const MOST_PEOPLE: usize = 32;
+/// Two of them do not stand nearer to each other, nor to him.
+pub const APART_M: f32 = 8.0;
+/// The one to be sent away is this near.
+pub const AWAY_M: f32 = 15.0;
 /// Until an administrator puts him elsewhere: beside a pawnbroker's. Nothing we have says where the
 /// story keeps him.
 pub const FIRST: [f32; 4] = [1773.0, 1022.0, 4.8, 1.57];
@@ -24,6 +32,10 @@ pub const BUY: &str = "yas.buy";
 pub const SELL: &str = "yas.sell";
 /// An administrator's: he stands where they stand, and looks where they look.
 pub const PUT: &str = "admin.yas";
+/// The same for one more of his people.
+pub const HELP: &str = "admin.yas.help";
+/// An administrator's: the nearest of his people goes.
+pub const UNHELP: &str = "admin.yas.unhelp";
 /// In front of a refusal that is to be shown as it is.
 pub const WHY: &str = "yas: ";
 
@@ -73,7 +85,7 @@ pub struct Gave {
 
 impl Ware {
     pub fn all() -> impl Iterator<Item = Ware> {
-        Bag::ALL.into_iter().map(Ware::Bag).chain(Tool::ALL.into_iter().map(Ware::Tool))
+        Bag::ALL.into_iter().map(Ware::Bag).chain(Tool::SERVES.into_iter().map(Ware::Tool))
     }
 
     pub const fn sold(self) -> Sold {
@@ -89,7 +101,7 @@ impl Ware {
             Ware::Bag(Bag::Small) => "15 kg de butin sur le dos",
             Ware::Bag(Bag::Sport) => "30 kg de butin sur le dos",
             Ware::Bag(Bag::Large) => "50 kg de butin sur le dos",
-            Ware::Tool(Tool::Crowbar) => "Force les caisses, les petits coffres et les malles · 25 fois",
+            Ware::Tool(Tool::Crowbar) => "Force le coffre d'un véhicule garé · 25 fois",
             Ware::Tool(Tool::SnapGun) => "Ouvre les portes fermées des banques et des bijouteries · 12 fois",
             Ware::Tool(Tool::KeyCloner) => "Déverrouille un véhicule garé à distance, et il le reste · 10 fois",
             Ware::Tool(Tool::Drill) => "Perce le coffre-fort des grandes banques · 3 fois",

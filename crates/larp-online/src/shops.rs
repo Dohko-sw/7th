@@ -226,9 +226,7 @@ const fn ware(w: Ware) -> Line {
 const BAGS: &[Line] = &[ware(Ware::Bag(Bag::Small)), ware(Ware::Bag(Bag::Sport)), ware(Ware::Bag(Bag::Large))];
 const TOOLS: &[Line] = &[
     ware(Ware::Tool(Tool::Crowbar)),
-    ware(Ware::Tool(Tool::SnapGun)),
     ware(Ware::Tool(Tool::KeyCloner)),
-    ware(Ware::Tool(Tool::Drill)),
 ];
 
 const fn cash(name: &'static str, give: Give) -> Line {
@@ -778,8 +776,8 @@ pub struct Shops {
     /// The last shop near by whose seller is not known, since when; 0: said.
     bare: Option<([f32; 3], u64)>,
     circles: Circles,
-    /// The fence's place, and what the player carries for him.
-    fence: Option<Point>,
+    /// The fence's place and his people's, and what the player carries for them.
+    fence: crate::yas::Places,
     kit: Arc<Kit>,
     teller: Teller,
     /// For the server.
@@ -832,7 +830,7 @@ impl Shops {
             machines: std::mem::take(&mut self.machines),
             sellers: std::mem::take(&mut self.sellers),
             said: self.said,
-            fence: self.fence,
+            fence: std::mem::take(&mut self.fence),
             circles,
             // An answer to an old call is not one to a new one.
             teller: Teller { count: self.teller.count, ..Teller::default() },
@@ -843,20 +841,10 @@ impl Shops {
         }
     }
 
-    /// The counter of a shop of this kind near there, once its seller was seen.
-    pub(crate) fn counter(&self, kind: Kind, at: [f32; 3]) -> Option<[f32; 3]> {
-        let of = |p: &&Point| p.kind == kind && p.stand.is_some() && flat(p.at, at) <= SAME_M;
-        self.points.iter().filter(of).min_by(|a, b| flat(a.at, at).total_cmp(&flat(b.at, at))).and_then(|p| p.stand)
-    }
-
     /// Who stands where for the fence, and what the player has on them.
-    pub(crate) fn fence(&mut self, at: Option<[f32; 4]>, kit: &Arc<Kit>) {
-        let point = at.map(|[x, y, z, h]| {
-            let (sin, cos) = h.sin_cos();
-            Point { kind: Kind::Fence, at: [x, y, z], stand: Some([x - sin * yas::FRONT_M, y + cos * yas::FRONT_M, z]) }
-        });
-        if self.fence != point {
-            self.fence = point;
+    pub(crate) fn fence(&mut self, places: &crate::yas::Places, kit: &Arc<Kit>) {
+        if self.fence != *places {
+            self.fence = places.clone();
             self.set_points();
         }
         if !Arc::ptr_eq(&self.kit, kit) {
@@ -1009,7 +997,10 @@ impl Shops {
     fn set_points(&mut self) {
         self.points = points(&self.spots, &self.machines, |k| !sold(k, true).is_empty());
         self.sellers.place(&mut self.points);
-        self.points.extend(self.fence);
+        self.points.extend(self.fence.all().map(|[x, y, z, h]| {
+            let (sin, cos) = h.sin_cos();
+            Point { kind: Kind::Fence, at: [x, y, z], stand: Some([x - sin * yas::FRONT_M, y + cos * yas::FRONT_M, z]) }
+        }));
     }
 
     /// The points that have their circle: never a shop's door. One whose seller is not known yet has
@@ -1498,7 +1489,8 @@ pub(crate) mod tests {
         r.g.spots.clear();
         r.bank = None;
         let [x, y, z] = SHOP;
-        r.s.fence(Some([x + 1.0, y - yas::FRONT_M, z, 0.0]), &Arc::new(kit));
+        // One of his people: the same as he.
+        r.s.fence(&crate::yas::Places { him: None, people: vec![[x + 1.0, y - yas::FRONT_M, z, 0.0]] }, &Arc::new(kit));
         r.pass(1_000);
         assert_eq!((r.d.kind(), r.route()), (Some(Kind::Fence), yas::SEE));
         r.says(true, json!(seen));
@@ -1531,23 +1523,12 @@ pub(crate) mod tests {
         assert!(r.note().starts_with("Pied-de-biche") && r.d.bank == Some(9_000 - price) && r.g.money == Some(1_000), "{}", r.note());
         // Neither asked for nor paid.
         let asked = r.calls.len();
-        r.pick("Pistolet à crocheter");
-        assert_eq!(r.note(), "Niveau 25 requis.");
-        r.pick("Perceuse à coffre");
-        assert!(r.note().starts_with("Réservé aux groupes") && r.d.paying.is_none());
+        r.pick("Cloneur de clé");
+        assert_eq!(r.note(), "Niveau 35 requis.");
+        assert!(r.d.paying.is_none());
         r.pick("Petit sac");
         r.pass(250);
         assert!(r.note().starts_with("Il te manque") && r.calls.len() == asked, "{}", r.note());
-        // A known group pays by itself: there is nothing to choose.
-        let mut r = at_fence(Kit::default(), &Seen { crew: crew(3, Some(60_000)), ..seen.clone() });
-        r.pick_and("Perceuse à coffre", Pay::Crew);
-        r.pass(250);
-        assert_eq!(r.route(), yas::BUY);
-        r.says(false, json!("yas: Pas assez d'argent sur le compte du groupe"));
-        assert_eq!(r.note(), "Pas assez d'argent sur le compte du groupe.");
-        let mut r = at_fence(Kit::default(), &Seen { crew: crew(3, None), ..seen });
-        r.pick("Perceuse à coffre");
-        assert!(r.note().contains("rôle") && r.d.paying.is_none());
     }
 
     #[test]
@@ -1569,8 +1550,8 @@ pub(crate) mod tests {
         assert!(r.note().contains("2 640 $"), "{}", r.note());
         // The bag follows, with the list open.
         let kit = Kit { bag: Some(Bag::Small), load: Load([(Loot::Bills, 4)].into()), tools: vec![] };
-        let at = r.s.fence.map(|p| [p.at[0], p.at[1], p.at[2], 0.0]);
-        r.s.fence(at, &Arc::new(kit));
+        let at = r.s.fence.clone();
+        r.s.fence(&at, &Arc::new(kit));
         r.pass(250);
         assert_eq!((r.d.lines().len(), r.d.focus), (2, 1));
     }

@@ -51,7 +51,6 @@ const PIECES: usize = 3;
 pub(crate) enum By {
     Shops,
     Homes,
-    Rob,
     /// While there is a game of it, no others are drawn.
     Heist,
     /// The drop point of a delivery.
