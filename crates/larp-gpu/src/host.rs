@@ -26271,8 +26271,7 @@ impl Host {
             let drawn = !whole || !over.is_empty();
             let mut state = D3D12_RESOURCE_STATE_PRESENT;
             let to = |state: &mut D3D12_RESOURCE_STATES, next: D3D12_RESOURCE_STATES| {
-                list.ResourceBarrier(&[transition(&back, *state, next)]);
-                *state = next;
+                turn(list, &back, state, next);
             };
             if whole {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -28089,6 +28088,20 @@ mod in_flight_tests {
         assert!(text.starts_with(", waiting at a barrier for commands 0..80:; command 57 (op 6): m56;"), "{text}");
         assert!(text.ends_with("; command 79 (op 6): m78"), "{text}");
         assert_eq!(text.matches("(op 6)").count(), 12);
+    }
+}
+
+/// `resource` from `state` to `next`, and nothing when it is there already: a transition between two
+/// equal states is invalid, and the list it is in does not close.
+pub(crate) fn turn(
+    list: &ID3D12GraphicsCommandList,
+    resource: &ID3D12Resource,
+    state: &mut D3D12_RESOURCE_STATES,
+    next: D3D12_RESOURCE_STATES,
+) {
+    if *state != next {
+        unsafe { list.ResourceBarrier(&[transition(resource, *state, next)]) };
+        *state = next;
     }
 }
 

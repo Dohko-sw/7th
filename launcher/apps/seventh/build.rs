@@ -46,11 +46,11 @@ BEGIN
     BLOCK "040904B0"
     BEGIN
       VALUE "FileDescription", "7th Launcher\0"
-      VALUE "FileVersion", "0.9.9.7\0"
+      VALUE "FileVersion", "0.9.9.8\0"
       VALUE "InternalName", "7th-launcher\0"
       VALUE "OriginalFilename", "7th-launcher.exe\0"
       VALUE "ProductName", "7th\0"
-      VALUE "ProductVersion", "0.9.9.7\0"
+      VALUE "ProductVersion", "0.9.9.8\0"
     END
   END
   BLOCK "VarFileInfo"

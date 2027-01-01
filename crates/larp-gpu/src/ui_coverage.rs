@@ -315,6 +315,39 @@ mod tests {
         assert_eq!(coverage.texels::<1>(), every_pixel(|_, _| [0]));
     }
 
+    /// The states a present goes through when the title's interface is a plane of its own and a panel of
+    /// ours is over it: the plane leaves the back buffer a render target, and the coverage wants one.
+    #[test]
+    fn a_panel_over_a_drawn_plane_leaves_a_list_that_closes() {
+        let host = crate::host::host().unwrap();
+        let states = [
+            D3D12_RESOURCE_STATE_COPY_DEST,
+            D3D12_RESOURCE_STATE_RENDER_TARGET,
+            D3D12_RESOURCE_STATE_RENDER_TARGET,
+            D3D12_RESOURCE_STATE_COPY_DEST,
+            D3D12_RESOURCE_STATE_COPY_SOURCE,
+            D3D12_RESOURCE_STATE_PRESENT,
+        ];
+        let new = || crate::test_images::texture(FORMAT, SIZE, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
+        let (list, back) = (host.new_list().unwrap(), new());
+        let mut state = D3D12_RESOURCE_STATE_PRESENT;
+        let mut opened = None;
+        for (step, next) in states.into_iter().enumerate() {
+            crate::host::turn(list.list(), &back, &mut state, next);
+            match step {
+                2 => opened = open(host, &list, &back, FORMAT, SIZE, Hud::Absent),
+                4 => drop(opened.take().expect("a coverage pass").finish(host, &list, &back)),
+                _ => {}
+            }
+        }
+        unsafe { list.list().Close() }.expect("a list that closes");
+
+        let (list, back, target) = (host.new_list().unwrap(), new(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+        unsafe { list.list().ResourceBarrier(&[transition(&back, D3D12_RESOURCE_STATE_PRESENT, target)]) };
+        unsafe { list.list().ResourceBarrier(&[transition(&back, target, target)]) };
+        unsafe { list.list().Close() }.expect_err("the same state twice: what stopped the game");
+    }
+
     #[test]
     fn an_unknown_interface_or_another_format_opens_nothing() {
         let host = crate::host::host().unwrap();
