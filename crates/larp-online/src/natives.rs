@@ -157,6 +157,11 @@ pub mod id {
     /// `(e, b, b)`
     pub const SET_ENTITY_AS_MISSION_ENTITY: Id = id(0xF7D1_A791_23E6_3D77, "SET_ENTITY_AS_MISSION_ENTITY", 4);
     /// `()` -> bool: the player put a point on the map; and where, its height not known.
+    /// `(model)`
+    pub const IS_THIS_MODEL_A_HELI: Id = id(0x6241_EB3F_464A_92E9, "IS_THIS_MODEL_A_HELI", 1);
+    /// `(model)`
+    pub const IS_THIS_MODEL_A_PLANE: Id = id(0x5350_7852_9427_C5E3, "IS_THIS_MODEL_A_PLANE", 1);
+    pub const IS_CINEMATIC_CAM_RENDERING: Id = id(0xCE55_2407_4083_87F8, "IS_CINEMATIC_CAM_RENDERING", 0);
     pub const IS_WAYPOINT_ACTIVE: Id = id(0x3954_A11B_DFD4_E440, "IS_WAYPOINT_ACTIVE", 0);
     pub const SET_NEW_WAYPOINT_AT_COORD: Id = id(0x43D5_F41A_ED04_7FF0, "_SET_NEW_WAYPOINT_AT_COORD", 4);
     pub const SET_WAYPOINT_OFF: Id = id(0xFDF2_CBC6_0573_BE17, "SET_WAYPOINT_OFF", 0);
@@ -662,7 +667,7 @@ impl Marker {
 }
 
 /// Every command, for the check at install.
-pub const ALL: [Id; 276] = [
+pub const ALL: [Id; 279] = [
     id::CREATE_MARKER,
     id::REMOVE_MARKER,
     id::SET_WAYPOINT_OFF,
@@ -685,6 +690,9 @@ pub const ALL: [Id; 276] = [
     id::SET_VEHICLE_NEEDS_KEYS,
     id::SET_VEHICLE_NEVER_UNLOCKS,
     id::IS_WAYPOINT_ACTIVE,
+    id::IS_THIS_MODEL_A_HELI,
+    id::IS_THIS_MODEL_A_PLANE,
+    id::IS_CINEMATIC_CAM_RENDERING,
     id::GET_WAYPOINT_COORDS,
     id::REQUEST_COLLISION_AT_COORD,
     id::SET_VEHICLE_ON_GROUND_PROPERLY,
@@ -1058,6 +1066,14 @@ pub trait Game {
     fn hide_vehicle(&mut self, vehicle: Entity, hide: bool);
     /// The game's own people and vehicles around a place; `None`: it cannot be told now.
     fn streets(&mut self, around: [f32; 3], radius: f32) -> Option<Vec<Near>>;
+    /// Whether that model is a plane's or a helicopter's; false while it cannot be told.
+    fn is_aircraft(&mut self, _model: u64) -> bool {
+        false
+    }
+    /// Whether the game shows one of its own cinematic views, as it does of a player who does nothing.
+    fn cinema(&mut self) -> bool {
+        false
+    }
     /// Takes some of them away, but none of `keep`.
     fn empty_streets(&mut self, around: [f32; 3], radius: f32, keep: &[Entity]);
     /// How many the game makes, from 0 (none) to 1 (its own number): each frame while not 1.
@@ -1797,6 +1813,14 @@ impl Game for GameNatives {
 
     fn streets(&mut self, around: [f32; 3], radius: f32) -> Option<Vec<Near>> {
         self.crowd.near(around, radius)
+    }
+
+    fn is_aircraft(&mut self, model: u64) -> bool {
+        [id::IS_THIS_MODEL_A_HELI, id::IS_THIS_MODEL_A_PLANE].iter().any(|i| self.bool(i, &[model]) == Some(true))
+    }
+
+    fn cinema(&mut self) -> bool {
+        self.bool(&id::IS_CINEMATIC_CAM_RENDERING, &[]) == Some(true)
     }
 
     fn empty_streets(&mut self, around: [f32; 3], radius: f32, keep: &[Entity]) {
@@ -3251,7 +3275,7 @@ mod tests {
         assert_eq!(id::GET_IS_LOADING_SCREEN_ACTIVE.hash, larp_weather::game::id::GET_IS_LOADING_SCREEN_ACTIVE);
         assert_eq!(id::IS_SCREEN_FADED_OUT.hash, larp_weather::game::id::IS_SCREEN_FADED_OUT);
         assert_eq!(id::GET_GAME_TIMER.hash, larp_weather::game::id::GET_GAME_TIMER);
-        assert_eq!(ALL.len(), 276);
+        assert_eq!(ALL.len(), 279);
         assert_eq!(PHONE_ACTION, crate::clothes::joaat("input_", "phone"));
         // As FasterMP has seen them work: jump, enter, attack, aim, strike, grapple.
         assert_eq!(STILL[4..10], [0xD9D0_E1C0, 0xCEFD_9220, 0x07CE_1E61, 0xF84F_A74F, 0xB2F3_77E8, 0x2277_FAE9]);

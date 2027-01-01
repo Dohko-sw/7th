@@ -420,7 +420,7 @@ fn keys(d: &larp_hle::modules::gameinput::OnlineDown) -> larp_hle::modules::game
         pad: d.pad,
         device,
     });
-    larp_hle::modules::gameinput::OnlineKeys { all: k.all, map: k.map, back: k.back, menu: k.menu, panel: k.panel, act: k.act, admin: k.admin, fly: k.fly, pad: k.pad }
+    larp_hle::modules::gameinput::OnlineKeys { all: k.all, map: k.map, back: k.back, menu: k.menu, panel: k.panel, act: k.act, admin: k.admin, fly: k.fly, stir: k.stir, pad: k.pad }
 }
 
 /// The client's script camera, for the character menu.

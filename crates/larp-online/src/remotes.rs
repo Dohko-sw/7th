@@ -793,6 +793,8 @@ pub(crate) mod fake {
     #[derive(Debug, Default)]
     pub(crate) struct FakeGame {
         pub presets: BTreeMap<Entity, u32>,
+        pub aircraft: std::collections::BTreeSet<u64>,
+        pub cinema: bool,
         pub paints: BTreeMap<Entity, [u32; 2]>,
         /// Another variant is not put on.
         pub keeps_colours: bool,
@@ -1244,6 +1246,12 @@ pub(crate) mod fake {
         }
         fn streets(&mut self, _around: [f32; 3], _radius: f32) -> Option<Vec<crate::crowd::Near>> {
             Some(self.street.clone())
+        }
+        fn is_aircraft(&mut self, model: u64) -> bool {
+            self.aircraft.contains(&model)
+        }
+        fn cinema(&mut self) -> bool {
+            self.cinema
         }
         fn empty_streets(&mut self, around: [f32; 3], radius: f32, keep: &[Entity]) {
             self.emptied.push((around, radius, keep.to_vec()));

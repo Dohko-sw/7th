@@ -795,6 +795,9 @@ pub struct OnlineKeys {
     pub admin: bool,
     /// The client flies the player's body: the title only looks round, and pauses.
     pub fly: bool,
+    /// While it flies: which way the left stick is pushed (-1, 0, 1), and whether the right one
+    /// is too. The title takes who gives it nothing for someone who went away.
+    pub stir: (i8, bool),
     /// The buttons of a pad that are the client's.
     pub pad: u32,
 }
@@ -875,6 +878,17 @@ fn only_looks(pad: &mut PadState) {
     *pad = PadState { buttons: pad.buttons & MENU, right_x: pad.right_x, right_y: pad.right_y, ..PadState::default() };
 }
 
+/// How far the right stick is pushed for [`OnlineKeys::stir`]: past its dead zone, no more.
+const STIR_LOOK: f32 = 0.35;
+
+/// [`OnlineKeys::stir`], on what [`only_looks`] left.
+fn stirred(pad: &mut PadState, (way, looks): (i8, bool)) {
+    pad.left_x = f32::from(way);
+    if looks && way != 0 && pad.right_x == 0.0 && pad.right_y == 0.0 {
+        pad.right_x = f32::from(way) * STIR_LOOK;
+    }
+}
+
 /// Hands the keys held to the online client and leaves the title what it answers.
 fn online_keys(pads: &mut [Option<PadState>; PADS], keys: &mut Vec<KeyState>) {
     let Some(h) = ONLINE.get() else { return };
@@ -898,7 +912,10 @@ fn online_keys(pads: &mut [Option<PadState>; PADS], keys: &mut Vec<KeyState>) {
     pads.iter_mut().flatten().for_each(|p| p.buttons &= !answer.pad);
     mouse::set_online_flies(answer.fly);
     if answer.fly {
-        pads.iter_mut().flatten().for_each(only_looks);
+        pads.iter_mut().flatten().for_each(|p| {
+            only_looks(p);
+            stirred(p, answer.stir);
+        });
     }
 }
 
@@ -2775,6 +2792,16 @@ mod online_keys_tests {
         assert_eq!(pushed(&pads, &[], *b"WSAD"), [1.0, 0.0, -1.0]);
         only_looks(pads[0].as_mut().unwrap());
         assert_eq!(pads[0], Some(PadState { buttons: MENU, right_x: 0.5, ..PadState::default() }));
+        // Pushed so as to be there, the look only when nobody looks round.
+        stirred(pads[0].as_mut().unwrap(), (1, true));
+        assert_eq!(pads[0], Some(PadState { buttons: MENU, left_x: 1.0, right_x: 0.5, ..PadState::default() }));
+        let mut still = PadState::default();
+        stirred(&mut still, (-1, false));
+        assert_eq!(still, PadState { left_x: -1.0, ..PadState::default() });
+        stirred(&mut still, (-1, true));
+        assert_eq!(still, PadState { left_x: -1.0, right_x: -STIR_LOOK, ..PadState::default() });
+        stirred(&mut still, (0, true));
+        assert_eq!(still.left_x, 0.0);
     }
 }
 

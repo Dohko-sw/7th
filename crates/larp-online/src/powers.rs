@@ -32,12 +32,13 @@ const GUARD_EVERY_MS: u64 = 250;
 /// The keys said nothing for this long: none is held.
 const HANDS_LAST_MS: u64 = 250;
 /// Metres a second, the wheel goes from one to the next; and what Shift and Alt make of it.
-const SPEEDS: [f32; 8] = [1.0, 3.0, 6.0, 12.0, 20.0, 35.0, 60.0, 100.0];
-const FIRST_SPEED: usize = 3;
+const SPEEDS: [f32; 9] = [2.0, 5.0, 12.0, 30.0, 60.0, 120.0, 220.0, 350.0, 500.0];
+const FIRST_SPEED: usize = 4;
 const FAST: f32 = 3.0;
 const SLOW: f32 = 0.25;
-/// The longest step of one frame: the ground has to be loaded where the body goes.
-const STEP_M: f32 = 2.0;
+/// The longest step of one frame: a frame that took long is no leap. The ground is waited for at
+/// the end of the flight ([`How::Land`]), not on the way.
+const STEP_M: f32 = 40.0;
 /// No further down nor up.
 const HEIGHTS: (f32, f32) = (-60.0, 2_000.0);
 /// From this high at least where the point of the map is, while flying.
@@ -55,8 +56,9 @@ const STEADY_MS: u64 = 400;
 const CLOSE_M: f32 = 3.0;
 /// Nothing under the body: it was under the ground. Looked for from this much higher.
 const ABOVE: [f32; 6] = [5.0, 20.0, 60.0, 200.0, 600.0, 1_500.0];
-/// No ground anywhere for this long: back where the flight began.
-const NO_GROUND_MS: u64 = 6_000;
+/// No ground anywhere for this long, as long as it takes to load where a fast flight ends: back
+/// where it began.
+const NO_GROUND_MS: u64 = 10_000;
 /// Down, and still for this long; or falling for longer than any fall.
 const CALM_MS: u64 = 400;
 const FALL_MS: u64 = 60_000;
@@ -97,6 +99,8 @@ pub struct Shown {
     pub going: bool,
     /// Metres a second.
     pub speed: f32,
+    /// The game shows its cinematic view.
+    pub cinema: bool,
 }
 
 /// What the player's hands ask of the flight.
@@ -107,6 +111,41 @@ pub struct Hands {
     pub fast: bool,
     pub slow: bool,
     pub wheel: i32,
+}
+
+/// The keys of a flight are not the game's, which takes who flies for someone who went away and
+/// shows them from its cinematic cameras. A push of the stick now and then says they are there: of
+/// the left one, which moves a held body nowhere; of the right one too once that view came anyway.
+#[derive(Debug, Default)]
+pub struct Stir {
+    since: u64,
+    right_way: bool,
+    both: bool,
+}
+
+const STIR_EVERY_MS: u64 = 3_000;
+/// Pushed this long one way, then as long the other: what looks round is back where it was.
+const STIR_MS: u64 = 60;
+
+impl Stir {
+    pub const fn new() -> Self {
+        Stir { since: 0, right_way: false, both: false }
+    }
+
+    /// -1, 0 or 1: which way; and whether the right stick is pushed too.
+    pub fn push(&mut self, flies: bool, cinema: bool, now: u64) -> (i8, bool) {
+        if !flies {
+            *self = Stir { both: self.both, ..Stir::default() };
+            return (0, false);
+        }
+        self.both |= cinema && self.right_way;
+        let past = now.saturating_sub(self.since);
+        if self.since == 0 || past >= if cinema { 4 * STIR_MS } else { STIR_EVERY_MS } {
+            (self.since, self.right_way) = (now.max(1), true);
+            return (1, self.both);
+        }
+        (if past < STIR_MS { 1 } else if past < 2 * STIR_MS { -1 } else { 0 }, self.both)
+    }
 }
 
 /// Between the panel's thread and the game's.
@@ -232,6 +271,7 @@ pub struct Powers {
     guard_at: u64,
     last: u64,
     speed: Option<usize>,
+    cinema: bool,
     /// Held in place by an administrator: what of theirs is.
     frozen: bool,
     stuck: Option<Entity>,
@@ -297,6 +337,7 @@ impl Powers {
             ghost: self.ghost,
             going: matches!(self.how, How::Seek { .. }),
             speed: SPEEDS[self.speed.unwrap_or(FIRST_SPEED)],
+            cinema: self.cinema,
         };
         // Nobody ever asked for anything: nothing to say.
         let mut b = board();
@@ -351,6 +392,7 @@ impl Powers {
         if std::mem::take(&mut self.heal) && !dead {
             g.heal(ped, 1.0);
         }
+        self.cinema = self.flies() && g.cinema();
         // First: a body still solid is not put into a wall.
         self.wear(g, now, Some(ped));
         match self.how {
@@ -875,11 +917,15 @@ mod tests {
         r.hands.go = [0.0, 1.0, 0.0];
         r.run(1_000);
         let [x, y, z] = r.at();
-        assert!(x.abs() < 0.01 && (11.0..13.0).contains(&y) && z == 10.0, "a second north: {:?}", r.at());
-        // Up, faster by the wheel and by Shift, never further than the ground follows.
+        assert!(x.abs() < 0.01 && (56.0..62.0).contains(&y) && z == 10.0, "a second north: {:?}", r.at());
+        // Up, faster by the wheel and by Shift; a frame that took long is no leap.
         r.hands = Hands { go: [0.0, 0.0, 1.0], fast: true, slow: false, wheel: 20 };
         r.run(160);
-        assert_eq!(r.at()[2], 10.0 + 10.0 * STEP_M);
+        let fastest = 10.0 + 0.16 * SPEEDS[SPEEDS.len() - 1] * FAST;
+        assert!((r.at()[2] - fastest).abs() < 0.1, "{:?}", r.at());
+        r.now += 500;
+        r.run(16);
+        assert!((r.at()[2] - fastest - STEP_M).abs() < 0.1, "{:?}", r.at());
         r.hands = Hands { go: [0.0, 0.0, 1.0], ..Hands::default() };
         r.run(320);
         let high = r.at()[2];
@@ -900,6 +946,30 @@ mod tests {
         r.g.velocities.insert(ME, [0.0; 3]);
         r.run(1_000);
         assert!(r.is_theirs() && !r.p.spares());
+    }
+
+    #[test]
+    fn who_flies_is_not_taken_for_someone_who_went_away() {
+        let pushes = |s: &mut Stir, cinema: bool, from: u64, ms: u64| (from..from + ms).step_by(10).map(|t| s.push(true, cinema, t)).collect::<Vec<_>>();
+        let mut s = Stir::default();
+        assert_eq!(s.push(false, true, 5), (0, false), "nobody flies");
+        let quiet = pushes(&mut s, false, 10, 30_000);
+        assert!(quiet.iter().all(|p| !p.1), "the view does not move");
+        let (one, other) = (quiet.iter().filter(|p| p.0 == 1).count(), quiet.iter().filter(|p| p.0 == -1).count());
+        assert_eq!((one, other), (60, 60), "ten times in thirty seconds, as long each way");
+        // It came all the same: the view is pushed at once, and from now on.
+        let seen = pushes(&mut s, true, 30_010, 500);
+        assert!(seen.iter().filter(|p| p.0 != 0).all(|p| p.1) && seen.iter().any(|p| p.0 == 1));
+        assert!(pushes(&mut s, false, 31_000, 6_000).iter().any(|p| *p == (1, true)));
+        // And only a flight asks the game.
+        let mut r = Rig::new();
+        r.g.cinema = true;
+        r.run(100);
+        r.p.show();
+        assert!(!shown().cinema);
+        r.ask(&[Order::Fly]);
+        r.p.show();
+        assert!(r.p.cinema);
     }
 
     #[test]

@@ -86,7 +86,8 @@ un véhicule. Les joueurs proches partagent les mêmes passants ; `/pnj` dans le
 chat coupe ce partage s'il pose problème.
 
 **Nouveau dans la 0.9.9.8 :** avec la génération d'images NVIDIA, la 0.9.9.7 pouvait s'arrêter dès qu'un de
-nos écrans s'affichait, souvent au chargement. C'est corrigé.
+nos écrans s'affichait, souvent au chargement. C'est corrigé. En ligne, les avions et les hélicoptères de
+la ville ne volent plus.
 
 **Depuis la 0.9.9.7 :**
 

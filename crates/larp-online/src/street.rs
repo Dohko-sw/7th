@@ -14,6 +14,8 @@
 //! - **Nobody drives about.** Vehicles stand where they are parked and the players drive; those the
 //!   game's own people drive are not made, and one that comes anyway goes. What scripts make, an
 //!   event of the street or the police after someone, is not touched.
+//! - **Nor flies about.** The planes and helicopters of the game's people go as far as they can be
+//!   seen, a script's too, unless the police is after the player. One that stands stays.
 //!
 //! Alone, the rest of a player's street is the game's own and nothing is sent.
 
@@ -54,6 +56,11 @@ const CHOOSE_EVERY_MS: u64 = 200;
 /// Alone, only for those that drive about.
 const LOOK_EVERY_MS: u64 = 1_000;
 const EMPTY_EVERY_MS: u64 = 250;
+/// Aircraft are seen from farther than anything of the street is made.
+const SKY_M: f32 = 6_000.0;
+const SKY_EVERY_MS: u64 = 1_500;
+/// One nobody is seen to fly is in flight from this speed on, metres a second.
+const FLIES_MPS: f32 = 12.0;
 /// New ones in one choice: the server takes so many claims a second.
 pub const NEW_AT_ONCE: usize = 8;
 const WALKS_EVERY_MS: u64 = 120;
@@ -119,6 +126,9 @@ pub struct Street {
     full: bool,
     last_car: Option<Entity>,
     said: Option<bool>,
+    sky_at: u64,
+    /// Models of aircraft the log knows.
+    flown: BTreeSet<u64>,
 }
 
 impl Default for Street {
@@ -140,6 +150,8 @@ impl Default for Street {
             full: false,
             last_car: None,
             said: None,
+            sky_at: 0,
+            flown: BTreeSet::new(),
         }
     }
 }
@@ -226,6 +238,7 @@ impl Street {
             self.choose(g, now, me, &rest, view, cars, out);
         }
         self.make_room(g, now, ped, me, &rest, view, cars);
+        self.clear_sky(g, now, ped, me.1, cars);
         self.send(g, now, out);
     }
 
@@ -269,6 +282,36 @@ impl Street {
         keep.extend(near.iter().map(|n| n.handle).filter(|h| !go.contains(h)));
         if far > 0.0 {
             g.empty_streets(me.1, far.sqrt() + 1.0, &keep);
+        }
+    }
+
+    /// The aircraft of the game's own people go, with who is aboard.
+    fn clear_sky(&mut self, g: &mut impl Game, now: u64, ped: Entity, me: [f32; 3], cars: &Cars) {
+        if self.sky_at > now {
+            return;
+        }
+        self.sky_at = now + SKY_EVERY_MS;
+        // The helicopters of the police come after who robbed.
+        if g.facts(ped).stars > 0 {
+            return;
+        }
+        let Some(near) = g.streets(me, SKY_M) else { return };
+        let aboard = |v: Entity| near.iter().filter(move |n| n.ride.is_some_and(|r| r.vehicle == v));
+        for n in near.iter().filter(|n| n.kind == Kind::Vehicle && !n.train && !cars.has(n.handle) && self.last_car != Some(n.handle)) {
+            if aboard(n.handle).any(|p| p.player || self.posts.contains(&p.handle)) || !g.is_aircraft(n.model) {
+                continue;
+            }
+            let flown = aboard(n.handle).any(|p| !p.dead && p.ride.is_some_and(|r| r.seat == i32::from(DRIVER)));
+            let mut moves = || g.velocity(n.handle).is_some_and(|v| d2(v, [0.0; 3]) > FLIES_MPS * FLIES_MPS);
+            if !flown && !moves() {
+                continue;
+            }
+            if self.flown.insert(n.model) {
+                let of = if n.mission { "a script's" } else { "the game's own" };
+                tracing::info!("online: an aircraft, {of}, is taken out of the sky: {}", seventh_house::vehicles::name(n.model));
+            }
+            aboard(n.handle).for_each(|p| g.delete_ped(p.handle));
+            g.delete_vehicle(n.handle);
         }
     }
 
@@ -642,6 +685,31 @@ pub(crate) mod tests {
         let given: std::collections::BTreeSet<u16> = out.iter().filter_map(|o| if let Outgoing::Release { net } = o { Some(*net) } else { None }).collect();
         assert_eq!(given.len(), 3);
         assert!(r.g.deleted.is_empty() && r.g.let_go.is_empty());
+    }
+
+    #[test]
+    fn nobody_flies_about_but_players_and_the_police() {
+        let mut r = Run::new();
+        const HELI: u64 = 0xF1;
+        r.g.aircraft.insert(HELI);
+        let sits = |id: u32, car: u64, seat: i32| Near { ride: Some(Ride { vehicle: [car, 0], seat }), ..someone(id, Kind::Person, 900.0) };
+        let air = |id: u32, x: f32| Near { model: HELI, ..someone(id, Kind::Vehicle, x) };
+        // 1: the game's own, far off. 2: a script's. 3: it stands. 4: a player is aboard. 5: nobody
+        // is seen in it, and it moves. 6: a car.
+        for n in [air(1, 2_000.0), Near { mission: true, ..air(2, 900.0) }, air(3, 40.0), air(4, 50.0), air(5, 1_500.0), someone(6, Kind::Vehicle, 900.0)] {
+            r.add(n);
+        }
+        for p in [sits(11, 1, -1), sits(12, 1, 0), Near { mission: true, ..sits(13, 2, -1) }, sits(14, 4, -1), Near { player: true, ..sits(15, 4, 0) }, sits(16, 6, -1)] {
+            r.add(p);
+        }
+        r.g.velocities.insert([5, 0], [60.0, 0.0, 0.0]);
+        let there = |r: &mut Run| (1..=6).filter(|i| r.g.entity_exists([*i, 0])).collect::<Vec<u64>>();
+        r.g.facts.stars = 1;
+        (0..20).for_each(|_| drop(r.step(4, &[])));
+        assert_eq!(there(&mut r), [1, 2, 3, 4, 5, 6], "not while the police is after them");
+        r.g.facts.stars = 0;
+        (0..20).for_each(|_| drop(r.step(4, &[])));
+        assert_eq!(there(&mut r), [3, 4, 6]);
     }
 
     fn goes(r: &Run, id: u64) -> bool {

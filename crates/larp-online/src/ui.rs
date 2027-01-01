@@ -148,6 +148,8 @@ pub struct Keys {
     pub admin: bool,
     /// The player flies: the game gets nothing but where they look.
     pub fly: bool,
+    /// What it is given meanwhile so as not to think them gone ([`crate::powers::Stir`]).
+    pub stir: (i8, bool),
     /// The keys that move through the panel ([`crate::hub::KEYS`]) are ours.
     pub panel: bool,
     /// The one that uses things is ours: a shop of ours is offered ([`crate::shops`]).
@@ -299,9 +301,13 @@ fn one_at_a_time(was: (bool, bool)) {
 }
 
 /// What the hands ask of the flight, when nothing else has them; whether the player flies.
-fn flying(d: &Down, free: bool, now: u64) -> bool {
-    if !crate::powers::shown().flying {
-        return false;
+fn flying(d: &Down, free: bool, now: u64) -> (bool, (i8, bool)) {
+    static STIR: Mutex<crate::powers::Stir> = Mutex::new(crate::powers::Stir::new());
+    let shown = crate::powers::shown();
+    let fly = shown.flying && !map_shows();
+    let stir = STIR.lock().unwrap_or_else(|e| e.into_inner()).push(fly, shown.cinema, now);
+    if !shown.flying {
+        return (false, stir);
     }
     let any = |keys: [u8; 3]| d.keys.iter().any(|k| keys.contains(k));
     if free {
@@ -309,7 +315,7 @@ fn flying(d: &Down, free: bool, now: u64) -> bool {
         let go = [d.go[0], d.go[1], (d.go[2] + up as f32).clamp(-1.0, 1.0)];
         crate::powers::hands(crate::powers::Hands { go, fast: any([0x10, 0xA0, 0xA1]), slow: any([0x12, 0xA4, 0xA5]), wheel: d.wheel as i32 }, now);
     }
-    !map_shows()
+    (fly, stir)
 }
 
 /// The panel's turn with the keys.
@@ -429,7 +435,7 @@ pub fn on_keys(d: Down) -> Keys {
         crate::admin::close();
     }
     let free = !all && !was_open;
-    let fly = flying(&d, free && may_phone() && !crate::phone::is_open(), now);
+    let (fly, stir) = flying(&d, free && may_phone() && !crate::phone::is_open(), now);
     let act: Vec<u8> = d.act.iter().copied().filter(|k| !crate::hub::KEYS.contains(k)).collect();
     let held_act = down.iter().any(|k| act.contains(k));
     // Nor through a door in full flight.
@@ -456,7 +462,7 @@ pub fn on_keys(d: Down) -> Keys {
     let uses = if (shop.act || door) && may { crate::pad::LEFT } else { 0 };
     let offered = uses | if may { crate::homes::page::pad_offers() | if crate::raid::hand().defends { crate::pad::UP } else { 0 } } else { 0 };
     let pad = hands.ours(panel.panel || shop.panel, offered);
-    Keys { all, map, back, menu: true, admin: crate::homes::is_admin(), fly, panel: panel.panel || held, act: shop.act || door && held_act, pad }
+    Keys { all, map, back, menu: true, admin: crate::homes::is_admin(), fly, stir, panel: panel.panel || held, act: shop.act || door && held_act, pad }
 }
 
 /// A typed character (`WM_CHAR`'s `wParam`). `true`: taken by the chat line.
