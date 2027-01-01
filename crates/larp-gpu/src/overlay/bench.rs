@@ -967,6 +967,11 @@ fn begin(route: u8, compare: u8, live_graph: bool, preset: Preset, tuning: Optio
     Ok(())
 }
 
+/// A run is on, its loading screens included.
+pub(crate) fn recording() -> bool {
+    RECORDING.load(Ordering::Relaxed)
+}
+
 /// Stops the run: the flight fails with `Benchmark arrêté` on its next tick,
 /// nothing is kept.
 pub fn stop() {

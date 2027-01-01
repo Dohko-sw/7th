@@ -232,6 +232,11 @@ pub struct EngineStamp {
 
 const PREPARED_FILE: &str = "logs/cache-prepare.json";
 
+/// The shaders are gone: they are no longer ready.
+pub fn forget_prepared(root: &Path) {
+    let _ = fs::remove_file(root.join(PREPARED_FILE));
+}
+
 /// The installed engine's stamp, `None` when it is not there: `bin\7th.exe`, or
 /// the native one beside it when that is what starts (its cache is another).
 pub fn engine_stamp(root: &Path) -> Option<EngineStamp> {

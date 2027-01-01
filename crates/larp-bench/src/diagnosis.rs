@@ -13,12 +13,13 @@ use crate::run::{Detail, Run, SceneRun, fr};
 pub use crate::ui::{Bound, Cause, Health};
 
 impl Cause {
-    /// A wrong cause is worse than none, so one part has to fill most of the frame.
+    /// A wrong cause is worse than none, so one part has to fill most of the frame. The card is
+    /// busy for most of a frame the processor was slow to send, too: the longer of the two is it.
     pub fn of(d: &Detail) -> Self {
         let most = |part: Option<f32>| part.is_some_and(|p| p > d.ms * 0.6);
         if d.shader_misses.is_some_and(|n| n > 0) || most(d.pso_blocked_ms) {
             Self::Shaders
-        } else if most(d.gpu_ms) {
+        } else if most(d.gpu_ms) && d.gpu_ms >= d.cpu_ms {
             Self::Gpu
         } else if most(d.cpu_ms) {
             Self::Cpu
@@ -583,6 +584,11 @@ mod tests {
             }),
             Cause::Shaders
         );
+        // Frames of run 20261231-112505: the first waited for its commands, the second for the card.
+        for (ms, cpu, gpu, cause) in [(45.8, 42.9, 34.5, Cause::Cpu), (40.0, 37.7, 38.8, Cause::Gpu)] {
+            let d = Detail { ms, cpu_ms: Some(cpu), gpu_ms: Some(gpu), ..Default::default() };
+            assert_eq!(Cause::of(&d), cause, "{ms}");
+        }
         assert_eq!(Cause::Shaders.words(), "Shaders en cours de chargement");
     }
 }

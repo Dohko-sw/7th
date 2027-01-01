@@ -96,6 +96,8 @@ pub struct App {
     pub launch: Option<play::Launch>,
     presence: crate::presence::Presence,
     pub outcome: Option<play::Outcome>,
+    /// What to change on this PC (`advice.rs`), once the hardware is known.
+    pub pc_notes: Option<Vec<crate::advice::Note>>,
     /// The last cache preparation run (`logs/cache-prepare.json`).
     pub prepared: Option<play::Prepared>,
     pub assets: Assets,
@@ -175,6 +177,7 @@ impl App {
             launch: None,
             presence: crate::presence::Presence::start(),
             outcome: None,
+            pc_notes: None,
             prepared,
             assets,
             search: String::new(),

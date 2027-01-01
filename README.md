@@ -1,4 +1,4 @@
-# 7th 0.9.9.5
+# 7th 0.9.9.6
 
 7th permet de faire tourner sur PC (Windows 11, 64 bits) un titre Xbox Series
 que vous possédez déjà. Il apporte son propre launcher, un panneau de réglages
@@ -85,7 +85,19 @@ voit marcher et conduire les autres joueurs, et on peut monter à plusieurs dans
 un véhicule. Les joueurs proches partagent les mêmes passants ; `/pnj` dans le
 chat coupe ce partage s'il pose problème.
 
-**Nouveau dans la 0.9.9.5 :**
+**Nouveau dans la 0.9.9.6 :**
+
+- **Stabilité :** des plantages connus du jeu sont évités, comme certains arrêts à l'écran titre ou après une
+  longue session. Les sauvegardes ne devraient plus échouer quand la mémoire vidéo est pleine.
+- **Fluidité :** le moteur gère mieux la mémoire de la carte graphique et attend moins souvent, et une explosion ou
+  un incendie ne le ralentit plus pour le reste de la partie.
+- **Petites configurations :** réglages et mémoire mieux adaptés aux cartes de 8 Go et aux Radeon RX 6000. Ces
+  deux points n'ont pas encore été essayés sur de vraies cartes de ce type.
+- **Launcher :** il signale le préréglage adapté à votre carte, dit ce qui peut faire planter le jeu sur
+  votre PC et propose des réparations après un plantage.
+- **Armureries en ligne :** les armes s'affichent complètes, avec toutes leurs pièces.
+
+**Depuis la 0.9.9.5 :**
 
 - **Boutiques :** l'article choisi s'affiche en 3D dans le vrai magasin, vu à travers un fond flou. Clic
   maintenu pour le tourner, molette pour zoomer. Armes, nourriture, boissons, vêtements, coiffures et
@@ -208,7 +220,7 @@ administrateurs du serveur. Un joueur les visite, les achète et les utilise.
 ## Installation
 
 1. Sur la page [Releases](https://github.com/Dohko-sw/7th/releases),
-   téléchargez `7th-0.9.9.5-windows-x64.zip`.
+   téléchargez `7th-0.9.9.6-windows-x64.zip`.
 2. Dézippez-le dans un dossier à lui, par exemple `C:\Jeux\7th`. Évitez
    `Program Files` : le launcher écrit à côté de lui.
 3. Ouvrez `7th-launcher.exe`. Au premier lancement, il vous demande :
@@ -225,7 +237,7 @@ Vos fichiers du jeu ne sont ni copiés ni modifiés, et la sauvegarde d'origine
 reste à sa place.
 
 Vous avez la 0.9.6 ou une version plus récente ? Le launcher vous propose la mise à jour. Depuis
-la 0.9.5, dézippez la 0.9.9.5 par-dessus : vos réglages et vos sauvegardes restent en place.
+la 0.9.5, dézippez la 0.9.9.6 par-dessus : vos réglages et vos sauvegardes restent en place.
 
 Windows peut afficher « Windows a protégé votre ordinateur », car les
 exécutables ne sont pas signés. Vérifiez d'abord que votre téléchargement est
@@ -233,7 +245,7 @@ intact : dans PowerShell, cette commande doit donner la même valeur que
 `SHA256SUMS.txt`, publié avec la release.
 
 ```powershell
-Get-FileHash .\7th-0.9.9.5-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\7th-0.9.9.6-windows-x64.zip -Algorithm SHA256
 ```
 
 **Prérequis :** Windows 11 64 bits et une carte compatible DirectX 12 Ultimate.

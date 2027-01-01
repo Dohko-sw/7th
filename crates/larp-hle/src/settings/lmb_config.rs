@@ -2343,7 +2343,8 @@ pub fn build_startup_plan(doc: &LmbDocument, bench: bool) -> LmbStartupPlan {
     if let Some(movies) = doc.get_str("graphics", "movies") {
         match movies.trim().to_ascii_lowercase().as_str() {
             "intro" => push("LARP_SKIP_INTRO", "1".to_owned()),
-            "off" => push("LARP_SKIP_BINK", "all".to_owned()),
+            // The setting is about the startup movies: "all" would also blank the televisions of the world.
+            "off" => push("LARP_SKIP_BINK", "1".to_owned()),
             "once" => push("LARP_SKIP_BINK", "1".to_owned()),
             _ => {}
         }

@@ -1308,3 +1308,73 @@ Ce que montraient les anciens passages : dans les 7 scènes, l'attente des textu
 Les nouveaux passages ne se comparent pas aux anciens : le parcours a changé (`leonida-7th-v3`).
 
 Pas encore vu en jeu : la durée réelle des chargements et le seuil des textures. La ligne « loaded in » du journal donne les deux.
+
+### Premier passage en jeu (20261231-112505, 0.9.9.5)
+
+37,1 i/s, 1 % low 22,3, 16 accrocs, pire image 51 ms, caméra jamais retenue, 0 image sur pipeline manquant.
+
+L'attente était mal réglée. Quatre scènes sur sept sont allées à la limite de 25 s, les autres à 10 et 22 s. Une rue chargée continue de créer 40 à 150 textures par seconde, caméra immobile, alors que le seuil était à 40. Maintenant : moins de 5 % du débit le plus fort du chargement et un débit qui ne baisse plus. Le journal note les textures de chaque seconde, pour vérifier au prochain passage. Le parcours est inchangé, ce passage reste comparable.
+
+Le rapport accusait la carte graphique pour les 16 accrocs. Sur les images lentes, le processeur met presque toujours plus de temps que la carte (par exemple 42,9 ms contre 34,5) : la cause est maintenant la plus longue des deux.
+
+Comparé à la version native du 30/12 (20261230-161820), médianes par image sur les six scènes communes :
+
+| | 30/12 | 31/12 |
+|---|---|---|
+| Image | 21,6 à 26,8 ms | 24,1 à 29,2 ms |
+| Carte graphique | 15,1 à 20,2 ms | 20,3 à 24,6 ms |
+| Envoi (processeur) | 19,4 à 23,6 ms | 19,5 à 25,6 ms |
+
+La carte travaille 4 à 5 ms de plus par image. Suspect principal : le lot image du 31/12 (reflets, vitres, brouillard, ombres), dont le coût n'avait pas été mesuré. Pas prouvé : un seul passage de chaque, parcours légèrement différent, et Medal était ouvert juste après celui du 31/12.
+
+## 31/12, soir : lot stabilité et petites cartes (correctifs publics)
+
+19 correctifs proposés sur larp-more-better, relus un par un puis repris. Auteurs et numéros dans les commits. Aucun fichier de shader touché : rien à refaire chez les joueurs. Pas encore vu en jeu, aucun gain mesuré chez nous.
+
+**Pris**
+
+| Sujet | Numéros |
+|---|---|
+| Plantages et blocages | 1184, 1371, 1412, 1413, 1414, 1274, 1346, 1186 |
+| Images par seconde qui restent basses | 1142 (après un feu ou une explosion), 998, 1339 |
+| Cartes de 8 Go | 854 (3 à 5 i/s après un changement de réglage), 879, 885, 884 (« sauvegarde impossible ») |
+| Attentes en moins | 868, 890, 878 |
+| Journal plus clair | 876 |
+
+Le 998 touche aussi ce PC : le passage du 31/12 a compté 225 371 refus de place dans la mémoire des matériaux, avec 43 Mo utilisés sur 128. La mémoire était en miettes. À relire au prochain passage : `pc_records_refused` doit tomber à 0 ou presque.
+
+**Laissés**
+
+- 877 : déjà chez nous (18a623c). 1334 : déjà chez nous. 1339 remplace 875.
+- 887 : fait double emploi avec `LARP_STREAM_OUTPUT_MIPS`, et prend de la mémoire vidéo.
+- 1348 : n'apporte plus rien, le même code est déjà là.
+- 1185, 1390, 1391 : gros et éteints par défaut, personne n'en profiterait.
+- 1345 : nos limites de mémoire vidéo couvrent déjà le cas.
+- 1358 : touche le cache des pipelines pour corriger un compteur.
+- 883 : une seule carte mesurée (+5 %, 3060 Ti), à essayer avec `LARP_ONE_QUEUE=1`.
+- 1246 : path tracing, pas utilisé.
+- 842 : la mesure de l'auteur ne montre pas l'effet.
+
+**À part, sur `engine-shaders`** : 934 (carrés d'ombre sur Radeon) et 1224 (ombres des feuillages). Ils obligent tout le monde à refaire ses shaders : pas d'installation sans prévenir.
+
+**Radeon RX 6000** (874, plantage à l'entrée dans le monde) : pas de moteur à changer. `LARP_NO_LIVE_QUADS=all`, posé par le launcher pour ces cartes seulement, à la préparation des shaders comme au lancement.
+
+## 31/12, 20 h 30 : lecture du passage du lot réuni (20261231-184348)
+
+**La fenêtre a perdu le focus pendant la mesure**, et le jeu s'est bridé tout seul à 30 images par seconde (`cap=unfocused:30` au journal) : 103 images à la fin du club, 88 au début de l'orage. La pire image du passage, 68 ms, est la première de ces images. Sur les images avec focus, comparées aux mêmes images du matin :
+
+| | Matin | Lot réuni |
+|---|---|---|
+| Moyenne | 37,6 i/s | 41,4 i/s |
+| 1 % bas | 22,7 | 25,3 |
+| Pire image | 51 ms | 55 ms |
+
+Un seul passage de chaque côté, et 11,6 Go de mémoire vidéo disponibles le matin contre 15,2 le soir. Le plafond ne s'applique plus pendant un benchmark.
+
+**Les refus de place.** Le compteur ajoutait un refus par taille essayée (1 Mio, puis 512 Kio, etc.). En vrai, 10 demandes ont échoué pendant le benchmark, toutes derrière l'écran de chargement du club, et 3 410 dans les 4 dernières secondes, avant la fermeture. Un dessin refusé prend l'ancien chemin, plus lent : il n'est pas perdu.
+
+La place n'était pas trop petite, elle était prise par du vide. Chaque liste de commandes réserve une page de 64 Kio à 1 Mio et la gardait entière jusqu'à la fin de son passage sur la carte. À environ 270 listes par image, les 120 Mio partaient, pour 1 à 4 Mio écrits par image (compte minimal, à 256 octets par bloc). Une liste qui se ferme rend maintenant la fin de sa page. Pas de mémoire vidéo en plus, donc rien à régler sur les cartes de 8 Go. Le compteur ne compte plus que les demandes sans aucune taille possible : ne pas le comparer à 17 460.
+
+**Le lot de dessins perdu** (18:44:32) tombe 44 s après la fin du benchmark. Il ne vient pas des refus : aucun entre 18:43:11 et 18:44:38, et ce chemin sort avant toute demande de place. Le lot n'a pas touché ces fichiers. Cause probable : un pipeline pas encore prêt à son premier dessin, une fois.
+
+**Les autres accrocs du club** (39 et 55 ms) ne tombent pas pendant un refus. Deux images lentes sont aussi présentes le matin près des mêmes endroits (47 et 41 ms). Cause non trouvée.

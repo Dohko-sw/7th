@@ -1118,6 +1118,34 @@ fn pc_native_packets_are_read_again_until_what_they_read_changes() {
 }
 
 #[test]
+fn pc_native_a_closing_list_gives_back_the_end_of_its_page_before_it_runs() {
+    let test = "draw::pc_pass::tests::native::pc_native_a_closing_list_gives_back_the_end_of_its_page_before_it_runs";
+    if relayed(test, &[&STAGED]) {
+        return;
+    }
+    let Some(mut rig) = Rig::new() else { return };
+    let records = std::sync::Arc::clone(rig.identity().records());
+    let before = records.live_dwords();
+    let (list, mut state) = rig.list();
+    let mut drawn = vec![(rig.draw(&list, &mut state, &rig.views(0, 0)), [TYPED_WORDS[0], STRIDED_WORD, BLOCKS[0]])];
+    let open = records.live_dwords() - before;
+    state.settle_before_close(&list);
+    let kept = records.live_dwords() - before;
+    assert!(kept > 0 && kept * 4 < open, "{kept} of {open} DWORDs kept");
+
+    let (room, mut page) = records.reserve_list(open).expect("the end is there for another list");
+    let over = vec![u32::MAX; open as usize];
+    let (start, _) = page.take_cbv(open).unwrap();
+    unsafe { page.fill_cbv(start, over.as_ptr().cast(), over.len() * 4, open) };
+    drawn.push((rig.draw(&list, &mut state, &rig.views(2, 2)), [TYPED_WORDS[2], STRIDED_WORD, BLOCKS[0]]));
+    assert_eq!(counted(&state, &[Count::RasterAdmitted, Count::ColdList, Count::LegacyPacks]), [1, 1, 0], "a late draw starts over in another page");
+    rig.run(list, state);
+    rig.expect(&drawn);
+    drop(room);
+    println!("PASS SM 6.6 native page ends");
+}
+
+#[test]
 fn pc_native_table_epochs_follow_rows_and_keep_new_backing() {
     let test = "draw::pc_pass::tests::native::pc_native_table_epochs_follow_rows_and_keep_new_backing";
     if relayed(test, &[&VERIFIED, &STAGED]) {

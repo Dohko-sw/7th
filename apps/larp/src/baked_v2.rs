@@ -1385,6 +1385,7 @@ fn engine(
                 categories: base + p.categories,
                 pause: base + p.pause,
                 pressure: base + p.pressure,
+                save_buffers: p.save_buffers.map(|at| base + at),
             },
             larp_hle::modules::dstorage::destination_in_flight,
             budget,

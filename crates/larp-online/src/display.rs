@@ -18,7 +18,7 @@ use maker::Maker;
 
 /// Another shop.
 const ELSEWHERE_M: f32 = 30.0;
-/// The mannequin that is only given the weapons, over every roof there is.
+/// The mannequin that only holds the weapons, over every roof there is.
 const HIGH_M: f32 = 250.0;
 /// The middle of a thing over the middle of the player's body: before their chest.
 const CHEST_M: f32 = 0.42;
@@ -274,7 +274,7 @@ impl Display {
 
     fn hide(&mut self, g: &mut impl Game) {
         if let Some(old) = self.seen.take().and_then(|s| self.maker.things.get(&s.0)) {
-            g.show_object(old.is, false);
+            self.maker.put_away(g, old.is);
         }
     }
 
@@ -454,21 +454,34 @@ mod tests {
     }
 
     #[test]
-    fn a_weapons_model_is_read_in_a_hand_and_never_taken_out_of_it() {
+    fn a_weapon_is_the_one_the_game_put_together_in_a_hand_and_never_its_bare_model() {
+        const OTHER: u32 = 0x362C_337E;
         let mut r = Run::new(Good::Weapon(PISTOL));
-        // Were it asked out of the hand it would be found.
-        r.g.hands_open = true;
+        r.g.sizes.insert(OTHER as u64, ([-0.05, -0.02, -0.1], [0.2, 0.02, 0.05]));
         r.run(4_000);
         let t = r.d.maker.things[&Good::Weapon(PISTOL)];
-        assert_eq!(r.g.models[&t.is], PISTOL as u64);
-        assert!((r.g.coords[&t.is][2] - r.at[2]).abs() < 2.0, "a new one, not the mannequin's");
-        // The next time its model is known: nobody has to hold it.
-        r.want.as_mut().unwrap().open = false;
+        assert!(r.g.from_hand.contains(&t.is), "what the hand held");
+        assert!(r.shows.thing && !r.g.unseen.contains(&t.is) && (r.g.coords[&t.is][2] - r.at[2]).abs() < 2.0);
+        // Another is shown: the first is neither seen nor in its way.
+        r.want.as_mut().unwrap().good = Some(Good::Weapon(OTHER));
+        r.run(4_000);
+        assert!(r.shows.thing && r.g.coords[&t.is][2] < r.at[2] - 3.0);
+        assert!(r.g.from_hand.contains(&r.d.maker.things[&Good::Weapon(OTHER)].is));
+        // A hand that keeps it: made from its model with all its parts on.
+        let mut r = Run::new(Good::Weapon(PISTOL));
+        r.g.hands_shut = true;
+        r.g.parts_go_on = true;
+        r.run(4_000);
+        let t = r.d.maker.things[&Good::Weapon(PISTOL)];
+        assert!(r.shows.thing && r.g.parts[&t.is] == [PISTOL, 7], "{:?}", r.g.parts);
+        // They do not go on: a drawing, never the frame.
+        let mut r = Run::new(Good::Weapon(PISTOL));
+        r.g.hands_shut = true;
+        r.run(4_000);
+        assert!(r.shows.never && !r.shows.thing && r.d.maker.things.is_empty());
+        r.want = None;
         r.run(500);
         assert!(r.is_clean());
-        r.want.as_mut().unwrap().open = true;
-        r.run(200);
-        assert!(r.shows.thing);
     }
 
     #[test]

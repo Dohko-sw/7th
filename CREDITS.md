@@ -2,7 +2,7 @@
 
 ## 7th: what this build is
 
-7th (0.9.9.5) is a fork of **Larp More Better 0.9.0 "Moonshot"** (upstream commit
+7th (0.9.9.6) is a fork of **Larp More Better 0.9.0 "Moonshot"** (upstream commit
 `033aa7c`, GPL-3.0-or-later), itself the chain of releases below. Every
 upstream credit stands; this section says only what 7th changed on top and
 what was gained, with the measurement behind each figure when there is one.
@@ -138,6 +138,20 @@ Not changed on purpose: shader translation, pipeline blob scoping, the
 texture compaction and trimmer tiers, upstream's platform gates (`is_amd()`,
 `on_wine()`). The 7th changes are gated per feature and each has its off
 switch in `docs/environment-variables.md`.
+
+### Fixes taken from open larp-more-better pull requests (GPL-3.0-or-later)
+
+- BUZZARDGTA: the null kind on the title screen (PR 1402), the frame pool asked before its set-up and
+  the frame-stall break (1370), scripts that ask an object that is gone (1389), more room for the
+  world's objects (1388), the locks of the motion tasks (1401).
+- Misteriouce: the weather watchdog (1182). 3xbz: recording threads on processors of 8 cores (1107,
+  1045). sikrohytv125: the colours of the in-game videos (1335). davemathews12: damaged game files
+  named after a crash (880). The Radeon RX 6000 setting is after PR 874.
+- The graphics and streaming fixes of 31 December: BUZZARDGTA (1371, 1412, 1413, 1414, the last after work
+  of Sinkleberg and Rssln-0o0), davemathews12 (876, 878, 879, 884, 885, 890), Misteriouce (1184, 1186),
+  sikrohytv125 (1339, after VIctory Suspect 2.2.1 by DKSus17), LaciaMemeFrame (854), Anon0ne (868), Vemast
+  (998), binu3b3 (1142), ItsJustAGameG (1274), MoncefAfif (1346). Parts of 854 and 884 are after
+  relaymlg's work in GTA Hub (pull requests 146 and 152).
 
 ## Upstream foundation
 

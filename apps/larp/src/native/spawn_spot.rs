@@ -802,26 +802,28 @@ mod tests {
         let _hook = PED_HOOK.lock().unwrap_or_else(|e| e.into_inner());
         let _route = crate::bench_route::ROUTE_GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
         extern "win64" fn original(ctx: *mut c_void) {
-            unsafe { *ctx.cast::<u32>() += 1 };
+            unsafe { (*ctx.cast::<NativeContext>()).retc += 1 };
         }
         extern "win64" fn external(ctx: *mut c_void) {
-            unsafe { *ctx.cast::<u32>() += 10 };
+            unsafe { (*ctx.cast::<NativeContext>()).retc += 10 };
         }
-        let mut count = 0u32;
-        let ctx = std::ptr::addr_of_mut!(count).cast();
+        // A whole context: the detour reads its argument count before it forwards.
+        let mut called = NativeContext { args: std::ptr::null_mut(), ret: std::ptr::null_mut(), argc: -1, retc: 0 };
+        let ctx = std::ptr::addr_of_mut!(called).cast::<c_void>();
+        let count = || unsafe { (*ctx.cast::<NativeContext>()).retc };
         assert_eq!(nvi_register_ped_hook_v1(None), 0);
         let orig = original as *const () as usize;
         ORIG_PLAYER_PED_ID.store(orig, Ordering::Release);
         let trampoline = nvi_register_ped_hook_v1(Some(external));
         assert_eq!(trampoline, orig);
         unsafe { player_ped_id_detour(ctx) };
-        assert_eq!(count, 10);
+        assert_eq!(count(), 10);
         let forward: extern "win64" fn(*mut c_void) = unsafe { std::mem::transmute(trampoline) };
         forward(ctx);
-        assert_eq!(count, 11);
+        assert_eq!(count(), 11);
         assert_eq!(nvi_register_ped_hook_v1(None), orig);
         unsafe { player_ped_id_detour(ctx) };
-        assert_eq!(count, 12);
+        assert_eq!(count(), 12);
         ORIG_PLAYER_PED_ID.store(0, Ordering::Release);
     }
 

@@ -67,6 +67,26 @@ impl View {
         self.snapshots_loaded = true;
     }
 
+    pub fn has_snapshots(&mut self, root: &Path) -> bool {
+        if !self.snapshots_loaded {
+            self.reload_snapshots(root);
+        }
+        !self.snapshots.is_empty()
+    }
+
+    pub fn start_zip(&mut self, root: &Path) {
+        if self.zip_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let root = root.to_path_buf();
+        std::thread::spawn(move || {
+            let _ = tx.send(zip_logs(root));
+        });
+        self.zip_rx = Some(rx);
+        self.zip_result = None;
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, root: &Path, game_dir: Option<&Path>, update: &mut crate::update::View) -> Event {
         let mut event = Event::None;
         if !self.snapshots_loaded {
@@ -135,13 +155,7 @@ impl View {
                 ui.horizontal(|ui| {
                     let busy = self.zip_rx.is_some();
                     if ui.add_enabled(!busy, egui::Button::new("Créer le zip")).clicked() {
-                        let (tx, rx) = mpsc::channel();
-                        let root = root.to_path_buf();
-                        std::thread::spawn(move || {
-                            let _ = tx.send(zip_logs(root));
-                        });
-                        self.zip_rx = Some(rx);
-                        self.zip_result = None;
+                        self.start_zip(root);
                     }
                     if busy {
                         ui.spinner();

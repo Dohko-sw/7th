@@ -446,6 +446,8 @@ pub fn run(
     }
     drop(original);
     larp_loader::report_crashes();
+    let guards = larp_loader::enable_title_guards(&hash, image.base());
+    tracing::info!(?guards, "title guards");
     larp_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     larp_hle::modules::kernel::report_host_aborts();
     larp_hle::runtime::use_console_timers();
@@ -476,6 +478,9 @@ pub fn run(
     crate::jobpool::install(&hash, image.base());
     crate::poolfix::install(&hash, image.base());
     crate::poolfull::install(&hash, image.base());
+    // SAFETY: mapped image is live and no title thread has started yet.
+    unsafe { crate::object_room::install(&hash, image.base()) };
+    crate::freeze::install(&hash, image.base());
     crate::vehfree::install(&hash, image.base(), image.info().size_of_image as usize);
     crate::pieces::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::stream_pager(&hash, image.base(), stream_budget.map(|mb| mb << 20)).map_err(anyhow::Error::msg)?;

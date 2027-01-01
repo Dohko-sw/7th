@@ -423,7 +423,7 @@ covers them.
 - **Where it starts.** Both entry points call
   `larp_gpu::vitals::init("7th", seventh_version())` before the title loads:
   the hosted `run.rs` and the native `native/run.rs`. The version label is
-  `0.9.9.5-7th+<commit>`, so VItals' "compare with another runtime" tells
+  `0.9.9.6-7th+<commit>`, so VItals' "compare with another runtime" tells
   builds apart. Log line at startup: `vitals: frame facts published ...`.
 - **Install side.** VItals is a ViceHook `.asi`; it goes in `mods\` with VISE
   active (VISE carries the ViceHook compatibility). The launcher library got a
@@ -742,3 +742,30 @@ What the batch changes, as a 7th-only feature set on top of 0.9.0.
   own, the fog's grid is evened out; on cards of 12 GB and more the shadows, the reflections and
   the streamed textures are held higher. The switches are in `docs/environment-variables.md`. No
   figure is claimed for any of it.
+
+## Stability, small PCs (next version, from 2026-12-31)
+
+Not seen in game yet. No figure is claimed.
+
+- **Stops the game can go on from**, in both engines (`larp_loader::enable_title_guards`): the null kind
+  on the title screen, a script asking an object that is gone, the frame pool asked before its set-up,
+  the frame-stall break. Each resumes at exactly its known places after a check of the bytes; anything
+  else still goes to the crash report. The log says `title guards` with what is on.
+- **A frozen game**: the lock of a motion task that nobody gave back (`freeze.rs`), after which the
+  title's own watchdog ended the session. Threads that sleep too long on one are named in the log.
+- **Long sessions**: 3000 world objects in place of 1500, 60000 named ones in place of 40000
+  (`object_room.rs`).
+- **In-game videos** had no colour table and stayed black (`bink_native.rs`). Startup movies "off" no
+  longer blanks the televisions of the world.
+- **Processors**: 8 recording threads on those of 8 performance cores, and of 12 to 15 threads.
+- **Launcher** (`advice.rs`): the preset for the card's memory is marked, and chosen on a new install; a
+  heavier one says so; a page file too small, an old driver, the power saver are said. After a crash, a
+  card at the top of the home screen says what happened and offers repairs: without mods, a lighter
+  preset, the other engine, the shaders again, the settings of before, the logs.
+- **Radeon RX 6000**: the launcher sets `LARP_NO_LIVE_QUADS=all` for these cards alone, under Windows
+  (`launch.rs`, `card_vars`): their driver faults on killed pixels as the world loads. Their shaders
+  are made again once. Not tried on such a card by us.
+- **Graphics side** (R&D journal, 31/12 in `docs/rd-v1.md`): 19 fixes of open pull requests for hangs, 8 GB
+  cards, saves refused for want of memory, and frame rates that stay low after a fire.
+- **The logs' zip** now has `play.log.err`, the crashed session and the online crashes. It left them out,
+  so a player's report did not say why the game stopped.

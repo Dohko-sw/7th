@@ -200,7 +200,7 @@ choose a form, fill it and send it.
   `LARP_DATA_DIR=<root>\data-online`, `LARP_NO_MODS=1`, `LARP_ONLINE_PHOTOS`,
   `LARP_ONLINE_CHARACTER`.
   The token is never written to `launcher.log`, `session.json` or the
-  progress file; `zip-logs` redacts `[online] token` and `login`.
+  progress file; `zip-logs` never takes `lmb.toml`, where it is kept.
 
 Every HTTP and UDP call runs on its own thread and answers through an mpsc
 channel the panel drains each frame: the window never waits on the network.

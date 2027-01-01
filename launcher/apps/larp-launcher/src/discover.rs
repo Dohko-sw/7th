@@ -699,6 +699,9 @@ pub struct Hardware {
     pub ram_mib: u64,
     pub gpu: Option<String>,
     pub vendor: Option<u32>,
+    /// The adapter's PCI device id.
+    #[serde(default)]
+    pub device_id: Option<u32>,
     pub dedicated_mib: Option<usize>,
     #[serde(default)]
     pub vram_budget_mib: Option<usize>,
@@ -732,6 +735,15 @@ pub struct Hardware {
 }
 
 impl Hardware {
+    /// A Radeon RX 6000: the PCI ids that Linux's `amdgpu` lists for Navi 21, 22 and 23
+    /// (`0x73A0` to `0x73FF`, but for the RX 7600M XT's `0x73F0`) and Navi 24 (`0x7420` to `0x743F`).
+    pub fn is_radeon_rx_6000(&self) -> bool {
+        self.vendor == Some(0x1002)
+            && self
+                .device_id
+                .is_some_and(|id| id != 0x73F0 && matches!(id, 0x73A0..=0x73FF | 0x7420..=0x743F))
+    }
+
     /// Resolve the selected monitor from `lmb.toml` `[display] monitor` (`"primary"`, `"1"`..`"9"`,
     /// or `"\\.\DISPLAYx"`), falling back to primary or first available monitor.
     pub fn selected_monitor(&self, selector: &str) -> Option<&MonitorInfo> {
@@ -1226,6 +1238,7 @@ pub fn hardware() -> Hardware {
             {
                 let gpu_name = name(&d.Description);
                 hw.vendor = Some(d.VendorId);
+                hw.device_id = Some(d.DeviceId);
                 hw.dedicated_mib = Some(d.DedicatedVideoMemory >> 20);
                 hw.vram_budget_mib = a.cast::<IDXGIAdapter3>().ok().and_then(|a3| {
                     let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();

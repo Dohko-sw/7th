@@ -8,6 +8,8 @@ use crate::{things, wardrobe};
 pub const PHOTOS: i64 = 601;
 /// The first bytes of a photo's key, then its sort, then what it is of.
 const MARK: u64 = 0x7368;
+/// The sort of the weapons. It was 1 for the photos of their bare frames, which nobody is to see.
+const WHOLE: u64 = 4;
 
 /// The articles, by the names they are sold under, and the game's own model for each.
 pub const ARTICLES: [(&str, &str); 18] = [
@@ -49,7 +51,7 @@ impl Good {
 
     pub fn key(self) -> u64 {
         let (sort, id) = match self {
-            Good::Weapon(w) => (1, w),
+            Good::Weapon(w) => (WHOLE, w),
             Good::Article(i) => (2, i.into()),
             Good::Piece(p) => (3, p),
         };
@@ -60,7 +62,7 @@ impl Good {
     pub fn of(key: u64) -> Option<Good> {
         let id = key as u32;
         let good = match key >> 32 {
-            k if k == MARK << 16 | 1 => Good::Weapon(id),
+            k if k == MARK << 16 | WHOLE => Good::Weapon(id),
             k if k == MARK << 16 | 2 => Good::Article(u8::try_from(id).ok()?),
             k if k == MARK << 16 | 3 => Good::Piece(id),
             _ => return None,
@@ -91,7 +93,7 @@ mod tests {
         let keys: HashSet<u64> = all.iter().map(|g| g.key()).collect();
         assert_eq!(keys.len(), all.len(), "one of each");
         assert!(pieces().count() > 8_000);
-        for key in [0, 5, u64::MAX, Good::Weapon(1).key(), Good::Article(200).key(), Good::Piece(1).key(), Good::Article(0).key() | 1 << 20] {
+        for key in [0, 5, u64::MAX, MARK << 48 | 1 << 32 | 0x5875_B5DC, Good::Weapon(1).key(), Good::Article(200).key(), Good::Piece(1).key(), Good::Article(0).key() | 1 << 20] {
             assert_eq!(Good::of(key), None, "{key:x}");
         }
         assert_eq!(Good::article("Burger").map(Good::key).and_then(Good::of), Some(Good::Article(9)));

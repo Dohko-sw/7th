@@ -34,6 +34,11 @@ impl App {
                 ui.add_space(8.0);
                 self.title_block(ui);
                 ui.add_space(18.0);
+                if let Some(play::Outcome::Crash(d)) = self.outcome.clone() {
+                    self.crash_card(ui, ctx, &d);
+                    ui.add_space(14.0);
+                }
+                self.notes_card(ui);
                 self.preset_card(ui);
                 ui.add_space(14.0);
                 self.quick_card(ui);
@@ -77,6 +82,8 @@ impl App {
     fn preset_card(&mut self, ui: &mut egui::Ui) {
         let active = presets::detect_active_preset(&self.doc, &self.presets).to_string();
         let mut apply = None;
+        let advised = self.advised_preset();
+        let vram = self.hw.as_ref().and_then(|h| h.dedicated_mib);
         theme::card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -96,7 +103,11 @@ impl App {
                 ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
                 for preset in &self.presets {
                     let selected = preset.name == active;
-                    let label = egui::RichText::new(preset_library::display_name(&preset.name))
+                    let label = egui::RichText::new(if advised == Some(preset.name.as_str()) {
+                        format!("{}  {}", ph::STAR, preset_library::display_name(&preset.name))
+                    } else {
+                        preset_library::display_name(&preset.name).to_owned()
+                    })
                         .size(15.0)
                         .family(theme::semibold())
                         .color(if selected {
@@ -122,17 +133,26 @@ impl App {
                     }
                 }
             });
+            if advised.is_some() {
+                ui.add_space(6.0);
+                if crate::advice::too_heavy(&active, vram) {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} Ce preset demande plus de mémoire vidéo que ta carte n'en a : risque de saccades et de plantage.",
+                            ph::WARNING
+                        ))
+                        .color(theme::WARN),
+                    );
+                } else {
+                    theme::muted(ui, &format!("{}  Conseillé pour la mémoire de ta carte graphique.", ph::STAR));
+                }
+            }
         });
         if let Some(name) = apply
-            && let Some(preset) = preset_library::find(&self.presets, &name).cloned()
+            && self.apply_preset(&name)
         {
-            preset_library::apply(&mut self.cfg, &preset);
-            self.touched();
             self.say(
-                format!(
-                    "Preset {} appliqué",
-                    preset_library::display_name(&preset.name)
-                ),
+                format!("Preset {} appliqué", preset_library::display_name(&name)),
                 false,
             );
         }
@@ -340,7 +360,8 @@ impl App {
             self.tab = Tab::Online;
         }
         self.cache_line(ui, ctx);
-        if let Some(o) = &self.outcome {
+        // A crash has its own card, at the top.
+        if let Some(o) = self.outcome.as_ref().filter(|o| !matches!(o, play::Outcome::Crash(_))) {
             ui.add_space(10.0);
             let (icon, text, color) = match o {
                 play::Outcome::Clean => (
@@ -354,23 +375,7 @@ impl App {
                     format!("Le jeu n'a pas démarré · {r}"),
                     theme::BAD,
                 ),
-                play::Outcome::Crash(d) => (
-                    ph::WARNING,
-                    format!(
-                        "Plantage {} · {} · {}{}",
-                        d.code_hex,
-                        d.title,
-                        d.summary,
-                        if larp_launcher::native_beside::refused(&self.root) {
-                            " Le nouveau moteur n'a pas marché ici : l'ancien démarrera la prochaine fois."
-                        } else if larp_launcher::native_beside::expected(&self.root) {
-                            " Si ça recommence, coupe le nouveau moteur dans Réglages, Démarrage et labo."
-                        } else {
-                            ""
-                        }
-                    ),
-                    theme::BAD,
-                ),
+                play::Outcome::Crash(_) => return,
                 play::Outcome::Prepared { listed, seconds } => (
                     ph::CHECK,
                     format!(

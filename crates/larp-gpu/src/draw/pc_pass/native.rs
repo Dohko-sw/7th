@@ -795,6 +795,8 @@ impl Point {
 
 struct Pages {
     page: Option<EmitPage>,
+    /// The room of `page`, which the list owns.
+    held: std::sync::Weak<crate::pc_bindless::RecordRoom>,
     room: u32,
     used: u32,
     small: u32,
@@ -802,7 +804,7 @@ struct Pages {
 
 impl Default for Pages {
     fn default() -> Self {
-        Self { page: None, room: PAGE_DWORDS[0], used: 0, small: 0 }
+        Self { page: None, held: std::sync::Weak::new(), room: PAGE_DWORDS[0], used: 0, small: 0 }
     }
 }
 
@@ -810,16 +812,10 @@ impl Pages {
     fn open(&mut self, list: &HostList, pc: &IdentityHeap, least: u32) -> bool {
         self.turn();
         let least = least.next_power_of_two().max(PAGE_DWORDS[0]);
-        let mut dwords = self.room.max(least);
-        let (room, page) = loop {
-            if let Some(opened) = pc.records().reserve_list(dwords) {
-                break opened;
-            }
-            if dwords == least {
-                return false;
-            }
-            dwords /= 2;
+        let Some((room, page)) = pc.records().reserve_page(self.room.max(least), least) else {
+            return false;
         };
+        self.held = std::sync::Arc::downgrade(&room);
         list.hold(Box::new(room));
         self.page = Some(page);
         true
@@ -836,8 +832,15 @@ impl Pages {
         (held || self.grow(tally, pass, dwords)).then_some(()).ok_or(Fallback::CapPage)
     }
 
+    /// Leaves the open page. Its end goes back at once: the list keeps the page until the card has run it, and
+    /// hundreds of lists wait there, each with a page it wrote little of.
     fn turn(&mut self) {
-        self.used += self.page.take().map_or(0, |page| page.used());
+        let held = std::mem::take(&mut self.held);
+        let Some(page) = self.page.take() else { return };
+        self.used += page.used();
+        if let Some(room) = held.upgrade() {
+            room.keep(page.used());
+        }
     }
 
     fn close(&mut self) {
@@ -1214,6 +1217,11 @@ impl NativeState {
         }
         self.open_stores(list);
         self.stores.as_ref().is_some_and(|stores| stores.declare(from, to)).then_some(()).ok_or(Fallback::P3Store)
+    }
+
+    /// The list closes: nothing more is written in its page. A draw after that opens another ([`Self::enter`]).
+    pub(crate) fn end_page(&mut self) {
+        self.pages.turn();
     }
 
     pub(crate) fn leave_list(&mut self) {

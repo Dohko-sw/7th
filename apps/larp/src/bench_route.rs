@@ -1700,7 +1700,7 @@ unsafe fn load_tick(base: usize, s: &mut State, zone: usize, now: Instant, real_
     }
     let report = l.gate.report();
     eprintln!(
-        "bench_route: zone {} '{}' loaded in {:.1}s ({}): {:.0} new textures/s (at most {:.0}, calm under {:.0}), {} pipelines in the making, ground={}",
+        "bench_route: zone {} '{}' loaded in {:.1}s ({}): {:.0} new textures/s (at most {:.0}, calm under {:.0}), {} pipelines in the making, ground={}, textures in each second: {:?}",
         zone + 1,
         s.route.zones[zone].name,
         report.seconds,
@@ -1710,6 +1710,7 @@ unsafe fn load_tick(base: usize, s: &mut State, zone: usize, now: Instant, real_
         l.gate.calm_rate(),
         report.pipelines,
         report.ground,
+        l.gate.seconds(),
     );
     s.prev_target = Some(pos);
     with_hooks(|h| (h.zone_loaded)(zone, report));

@@ -70,6 +70,11 @@ pub fn check_game(picked: &Path) -> Result<Game, String> {
     })
 }
 
+/// A new install whose settings nobody chose yet: it may get the preset of this PC's card.
+fn fresh(doc: &LmbDoc) -> bool {
+    needed(doc) && doc.get("meta", "launcher_preset").is_none()
+}
+
 fn is_hex(name: &str, len: usize) -> bool {
     name.len() == len && name.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -131,6 +136,8 @@ impl Step {
 }
 
 pub struct View {
+    /// First configuration of a new install (`fresh`).
+    fresh: bool,
     step: Step,
     game: Option<Result<Game, String>>,
     /// The game was found on this PC, not picked.
@@ -195,6 +202,7 @@ impl View {
             .and_then(|exe| check_game(exe).ok());
         Self {
             step: Step::Game,
+            fresh: false,
             found: game.is_some(),
             game: game.map(Ok),
             sources: None,
@@ -409,7 +417,9 @@ impl View {
 
 impl App {
     pub fn open_setup(&mut self) {
-        self.setup = Some(View::new(self.game_exe.as_deref()));
+        let mut view = View::new(self.game_exe.as_deref());
+        view.fresh = fresh(&self.doc);
+        self.setup = Some(view);
     }
 
     /// Writes the game folder, and the flag that says where the configuration stands.
@@ -609,6 +619,12 @@ impl App {
                 return false;
             }
             Action::Finish { prepare } => {
+                // Before the shaders: what is prepared depends on the preset.
+                if view.fresh
+                    && let Some(name) = self.advised_preset()
+                {
+                    self.apply_preset(name);
+                }
                 if let Err(e) = self.write_setup(None, true) {
                     view.error = Some(e);
                     return true;
@@ -636,6 +652,14 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn only_a_new_install_gets_the_preset_of_its_card() {
+        let doc = |text: &str| LmbDoc::parse(text);
+        assert!(fresh(&doc("")));
+        assert!(!fresh(&doc("[meta]\ngame_dir = 'C:/g'\n")), "an install that already plays");
+        assert!(!fresh(&doc("[meta]\nlauncher_preset = 'series_x'\n")), "a preset was chosen");
     }
 
     #[test]

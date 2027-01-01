@@ -2,6 +2,7 @@
 //! `larp-launcher` library. See `docs/7th-launcher.md`.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod advice;
 mod app;
 mod assets;
 mod bench;

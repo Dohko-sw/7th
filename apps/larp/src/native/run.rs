@@ -248,6 +248,13 @@ pub(crate) struct DirectTitle {
 
 fn observe_frames(trace_jobs: bool) {
     fn on_present<const TRACE_JOBS: bool>(interval: u32, draws: u64) {
+        // The guard in the exception handler only counts: said here, on a thread of ours.
+        static PRESENTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if PRESENTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed).is_multiple_of(256)
+            && let Some(notice) = larp_loader::script_null_notice()
+        {
+            tracing::warn!("{notice}");
+        }
         larp_hle::settings::inbox::poll_present();
         larp_gpu::qa_remote::set_inbox_seq(larp_hle::settings::inbox::last_inbox_seq());
         if TRACE_JOBS {
@@ -483,6 +490,8 @@ pub fn run(
     drop(original);
     larp_gpu::pieces::arm_eviction();
     larp_loader::report_crashes();
+    let guards = larp_loader::enable_title_guards(&rva_hash_hex, image.base());
+    tracing::info!(?guards, "title guards");
     larp_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     larp_hle::modules::kernel::report_host_aborts();
     larp_hle::runtime::use_console_timers();
@@ -528,6 +537,9 @@ pub fn run(
     crate::online::install(&rva_hash_hex, image.base());
     crate::doing::install(&rva_hash_hex, image.base());
     crate::phone_exposure::install(&rva_hash_hex, image.base());
+    // SAFETY: mapped image is live and no title thread has started yet.
+    unsafe { crate::object_room::install(&rva_hash_hex, image.base()) };
+    crate::freeze::install(&rva_hash_hex, image.base());
     crate::frustum::install(&rva_hash_hex, image.base());
     crate::aim_vignette::install(&rva_hash_hex, image.base());
     crate::sunshadow::install(image.base(), image.info().size_of_image as usize);

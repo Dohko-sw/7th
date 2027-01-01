@@ -39,6 +39,8 @@ mod mesh_producer;
 #[path = "native/mips.rs"]
 mod mips;
 mod mods;
+mod object_room;
+mod freeze;
 pub mod nvprofile;
 #[cfg(feature = "online")]
 mod online;
@@ -608,6 +610,6 @@ pub(crate) fn seventh_version() -> &'static str {
     static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     VERSION.get_or_init(|| {
         let commit = env!("LARP_SOURCE_COMMIT");
-        format!("0.9.9.5-7th+{}", commit.get(..7).unwrap_or(commit))
+        format!("0.9.9.6-7th+{}", commit.get(..7).unwrap_or(commit))
     })
 }

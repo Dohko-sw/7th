@@ -800,6 +800,38 @@ LARP_CUSTOM_FLAG = "keep"
     Ok(())
 }
 
+/// What the engine is told for this card alone. On a Radeon RX 6000 AMD's Windows driver faults on
+/// killed pixels that stay in their quad, as the world loads (`0x887A0006`): every pixel program
+/// leaves at its kill there. The other cards keep their shaders as they are. After larp-more-better
+/// PR 874 (GPL-3.0-or-later), which does the same in the engine for everyone's cache key.
+fn card_vars(hw: &discover::Hardware, under_wine: bool) -> Vec<(&'static str, &'static str)> {
+    if hw.is_radeon_rx_6000() && !under_wine {
+        vec![("LARP_NO_LIVE_QUADS", "all")]
+    } else {
+        Vec::new()
+    }
+}
+
+#[test]
+fn only_a_radeon_rx_6000_under_windows_gets_its_own_shaders() {
+    let card = |vendor, device_id| discover::Hardware {
+        vendor: Some(vendor),
+        device_id: Some(device_id),
+        ..Default::default()
+    };
+    // RX 6900 XT, 6700 XT, 6600, 6500 XT.
+    for id in [0x73BF, 0x73DF, 0x73FF, 0x743F] {
+        assert_eq!(card_vars(&card(0x1002, id), false), [("LARP_NO_LIVE_QUADS", "all")], "{id:x}");
+        assert!(card_vars(&card(0x1002, id), true).is_empty());
+        assert!(card_vars(&card(0x10de, id), false).is_empty());
+    }
+    // RX 7600M XT, RX 7900 XTX, RX 9070 XT, RX 5700 XT.
+    for id in [0x73F0, 0x744C, 0x7550, 0x731F] {
+        assert!(card_vars(&card(0x1002, id), false).is_empty(), "{id:x}");
+    }
+    assert!(card_vars(&discover::Hardware::default(), false).is_empty());
+}
+
 #[test]
 fn play_uses_verified_engine_capabilities_and_migrates_under_its_launch_lock() -> Result<()> {
     for version in ["v0.8.0", "v0.7.0-ux-preview", "v0.6.3"] {
@@ -1261,6 +1293,13 @@ fn prepare(
                 .or_insert_with(|| cache_dir.to_string_lossy().into_owned());
         }
         let (mut vars, mut warnings) = frontier::v07_env(root, &cfg, &host)?;
+        for (key, value) in card_vars(&hw, crate::nv_heap::is_running_under_wine()) {
+            // The parent's own LARP_ variables never reach the engine (`spawn`): only the
+            // player's overrides count as a choice. Preparing the shaders goes through here too.
+            if !cfg.overrides.keys().any(|k| k.trim().eq_ignore_ascii_case(key)) {
+                vars.entry(key.into()).or_insert_with(|| value.into());
+            }
+        }
         let mod_inv = mods::inventory::scan(root, &cfg, host.local.as_deref());
         let clean_launch = cfg.mods.clean_launch;
         let mods_active = mod_inv.mods_active(clean_launch);

@@ -191,27 +191,60 @@ fn data_dirs(configured: Option<PathBuf>, env_set: bool, root: &Path) -> Vec<(&'
     }
 }
 
+/// Whether a file of the logs folder goes in the zip: the engine writes its own log
+/// to `play.log.err`, and the session before is kept as `.prev`.
+fn is_log(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let name = name.strip_suffix(".prev").unwrap_or(&name);
+    name.ends_with(".log") || name.ends_with(".log.err") || matches!(name, "session.json" | "pipelines-in-flight.txt")
+}
+
+/// The most of one log that is zipped: a long session's log can pass what a player can send.
+/// Its start says what the PC and the settings are, its end how it stopped.
+const MOST_OF_A_LOG: usize = 8 << 20;
+
+fn ends_of_a_log(text: &str) -> String {
+    if text.len() <= MOST_OF_A_LOG {
+        return text.to_owned();
+    }
+    let (mut head, mut tail) = (MOST_OF_A_LOG / 4, text.len() - MOST_OF_A_LOG * 3 / 4);
+    while !text.is_char_boundary(head) {
+        head -= 1;
+    }
+    while !text.is_char_boundary(tail) {
+        tail += 1;
+    }
+    format!("{}\n[... {} bytes left out ...]\n{}", &text[..head], tail - head, &text[tail..])
+}
+
+/// The logs of `dir` as `prefix/<name>`.
+fn add_logs(entries: &mut Vec<(String, Vec<u8>)>, prefix: &str, dir: &Path) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+    files.sort();
+    for p in files {
+        let Some(name) = p.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+        if is_log(&name)
+            && let Ok(bytes) = fs::read(&p)
+        {
+            let text = sanitize_text(&ends_of_a_log(&decode_text(&bytes)));
+            entries.push((format!("{prefix}/{name}"), text.into_bytes()));
+        }
+    }
+}
+
 pub fn run() -> Result<()> {
     let exe = std::env::current_exe().context("locating larp.exe")?;
     let bin_dir = exe.parent().unwrap_or_else(|| Path::new("."));
     let root = bin_dir.parent().unwrap_or(bin_dir);
 
     let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut add_file = |zip_name: String, path: &Path| add_text_file(&mut entries, zip_name, path);
 
-    // 1. logs\*.log beside larp
-    for dir in [root.join("logs"), bin_dir.join("logs")] {
-        if let Ok(rd) = fs::read_dir(&dir) {
-            for ent in rd.flatten() {
-                let p = ent.path();
-                if p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("log")) {
-                    if let Some(name) = p.file_name().map(|n| n.to_string_lossy().into_owned()) {
-                        add_file(format!("logs/{name}"), &p);
-                    }
-                }
-            }
-        }
-    }
+    // 1. The logs beside larp, and those of the last session that crashed.
+    add_logs(&mut entries, "logs", &root.join("logs"));
+    add_logs(&mut entries, "logs/crashed-session", &root.join("logs/crashed-session"));
+    add_logs(&mut entries, "bin/logs", &bin_dir.join("logs"));
+    let mut add_file = |zip_name: String, path: &Path| add_text_file(&mut entries, zip_name, path);
 
     // 2. options.ini & controls.ini
     let options = root.join("options.ini");
@@ -226,7 +259,8 @@ pub fn run() -> Result<()> {
     // 3. data\*\crashes.log & settings.ini
     let configured = larp_core::Config::load().ok().map(|c| c.data_dir);
     let env_set = std::env::var_os("LARP_DATA_DIR").is_some_and(|v| !v.is_empty());
-    for (prefix, data_dir) in data_dirs(configured, env_set, root) {
+    let online = [("data-online", root.join("data-online"))];
+    for (prefix, data_dir) in data_dirs(configured, env_set, root).into_iter().chain(online) {
         if let Ok(rd) = fs::read_dir(&data_dir) {
             for ent in rd.flatten() {
                 let sub = ent.path();
@@ -338,7 +372,8 @@ mod encoding_tests {
 
 #[cfg(test)]
 mod place_tests {
-    use super::{controls_file, data_dirs};
+    use super::{MOST_OF_A_LOG, add_logs, controls_file, data_dirs, ends_of_a_log};
+    use std::fs;
     use std::path::{Path, PathBuf};
 
     fn scratch(name: &str) -> PathBuf {
@@ -346,6 +381,43 @@ mod place_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("a scratch folder");
         dir
+    }
+
+    /// The zip used to leave out `play.log.err`, the one file that says why a game stopped.
+    #[test]
+    fn the_engines_log_and_the_crashed_session_are_in_the_zip() {
+        let dir = scratch("logs-of-a-crash");
+        fs::create_dir_all(dir.join("crashed-session")).unwrap();
+        for name in ["play.log", "play.log.err", "play.log.err.prev", "session.json", "lmb.toml", "old.zip", "play.log.err.bak"] {
+            fs::write(dir.join(name), name).unwrap();
+        }
+        fs::write(dir.join("crashed-session/play.log.err"), "it stopped here").unwrap();
+        let mut entries = Vec::new();
+        add_logs(&mut entries, "logs", &dir);
+        add_logs(&mut entries, "logs/crashed-session", &dir.join("crashed-session"));
+        add_logs(&mut entries, "none", &dir.join("missing"));
+        let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "logs/play.log",
+                "logs/play.log.err",
+                "logs/play.log.err.prev",
+                "logs/session.json",
+                "logs/crashed-session/play.log.err"
+            ],
+            "never the settings file, which can hold the online key"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_huge_log_keeps_its_start_and_its_end() {
+        assert_eq!(ends_of_a_log("short"), "short");
+        let long = format!("BEGIN{}END", "é".repeat(MOST_OF_A_LOG));
+        let kept = ends_of_a_log(&long);
+        assert!(kept.starts_with("BEGIN") && kept.ends_with("END") && kept.contains("bytes left out"));
+        assert!(kept.len() < MOST_OF_A_LOG + 100);
     }
 
     /// The controls file larp loads, in larp's order: `LARP_CONTROLS_INI`,

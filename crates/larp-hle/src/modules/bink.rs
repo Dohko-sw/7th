@@ -608,7 +608,8 @@ mod tests {
         assert_eq!(startup_mode("all"), Mode::Off);
         assert_eq!(startup_mode("intro"), Mode::Intro);
         assert_eq!(startup_mode("once"), Mode::NotLooping);
-        assert_eq!(startup_mode("off"), Mode::All);
+        // Never `All`: the televisions and the phone of the world would stay black.
+        assert_eq!(startup_mode("off"), Mode::NotLooping);
     }
 
     static CALLS: AtomicUsize = AtomicUsize::new(0);

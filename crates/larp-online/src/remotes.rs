@@ -941,8 +941,13 @@ pub(crate) mod fake {
         pub(crate) aiming: bool,
         /// What a copy of someone has in hand, and where bodies have their skeletons.
         pub(crate) copies_hold: BTreeMap<Entity, u32>,
-        /// What they hold can be taken from their hands.
-        pub(crate) hands_open: bool,
+        /// What they hold cannot be taken from their hands.
+        pub(crate) hands_shut: bool,
+        /// What a hand held.
+        pub(crate) from_hand: BTreeSet<Entity>,
+        /// The parts of the weapons we made go on them, and what was put on.
+        pub(crate) parts_go_on: bool,
+        pub(crate) parts: BTreeMap<Entity, Vec<u32>>,
         pub(crate) skeletons: BTreeMap<Entity, usize>,
         pub(crate) nothing_comes: bool,
         /// Of those whose health is known: what they have, and the most.
@@ -1364,14 +1369,22 @@ pub(crate) mod fake {
             self.models.insert(e, weapon as u64);
             Some(e)
         }
+        fn weapon_parts(&mut self, weapon: Entity) -> Option<Vec<u32>> {
+            (weapon[1] == 9 || self.from_hand.contains(&weapon)).then(|| vec![self.models[&weapon] as u32, 7])
+        }
+        fn add_parts(&mut self, weapon: Entity, parts: &[u32]) -> bool {
+            self.parts.insert(weapon, parts.to_vec());
+            self.parts_go_on
+        }
         fn open_hand(&mut self, ped: Entity) -> Option<Entity> {
-            if !self.hands_open {
+            if self.hands_shut {
                 return None;
             }
             let model = self.copies_hold.remove(&ped)? as u64;
             self.next_handle += 1;
             let e = [self.next_handle, 0];
             self.add_vehicle(e, model, [0.0; 3]);
+            self.from_hand.insert(e);
             Some(e)
         }
         fn pose_object(&mut self, object: Entity, pos: [f32; 3], rot: [f32; 3]) {

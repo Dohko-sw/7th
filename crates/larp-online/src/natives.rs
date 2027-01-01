@@ -313,6 +313,10 @@ pub mod id {
     pub const GET_CURRENT_PED_WEAPON_ENTITY_INDEX: Id = id(0x650F_4A03_C4C6_F56C, "GET_CURRENT_PED_WEAPON_ENTITY_INDEX", 3);
     /// `(ped)` -> entity: what it holds, out of its hand
     pub const GET_WEAPON_OBJECT_FROM_PED: Id = id(0x4BFA_2EE3_3959_8764, "_GET_WEAPON_OBJECT_FROM_PED", 2);
+    /// `(weapon object, ptr: where a list is)` -> b: the parts it is made of, unnamed in every list
+    pub const GET_WEAPON_PARTS: Id = id(0xA090_BB4E_508A_DB54, "the parts of a weapon", 3);
+    /// `(weapon object, ptr: a list)` -> b: these parts are put on it, unnamed too
+    pub const ADD_WEAPON_PARTS: Id = id(0x7EB4_D825_2084_C7E1, "parts for a weapon", 3);
     /// `(ped, &h weapon, i where, b)` -> b
     pub const GET_CURRENT_PED_WEAPON: Id = id(0x465F_E2AB_C578_1BB4, "GET_CURRENT_PED_WEAPON", 5);
     /// `(ped, h weapon, b at once, i place, b, b, b)`
@@ -551,6 +555,32 @@ pub mod id {
     pub const SET_DISABLE_VEHICLE_PETROL_TANK_DAMAGE: Id = id(0x5DFF_E3EB_A86A_0418, "SET_DISABLE_VEHICLE_PETROL_TANK_DAMAGE", 3);
 }
 
+/// A list of numbers as the game's weapon commands take one: how many, how many it has room for, how
+/// long each is, and from 0x28 on, the numbers.
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+struct Parts {
+    head: [u32; 10],
+    parts: [u32; MOST_PARTS],
+}
+
+/// The game puts 40 on a weapon at most.
+const MOST_PARTS: usize = 128;
+
+impl Parts {
+    fn of(parts: &[u32]) -> Box<Parts> {
+        let n = parts.len().min(MOST_PARTS);
+        let mut list = Box::new(Parts { head: [0; 10], parts: [0; MOST_PARTS] });
+        list.head[2..5].copy_from_slice(&[n as u32, MOST_PARTS as u32, 4]);
+        list.parts[..n].copy_from_slice(&parts[..n]);
+        list
+    }
+
+    fn read(&self) -> Vec<u32> {
+        self.parts[..(self.head[2] as usize).min(MOST_PARTS)].to_vec()
+    }
+}
+
 /// The weapon of someone who holds none.
 pub(crate) const UNARMED: u32 = seventh_proto::fight::UNARMED;
 /// The group of people the others' copies are in: strangers to the player, whom the game lets them
@@ -591,9 +621,11 @@ const STILL: [u32; 15] = [
 ];
 
 /// Every command, for the check at install.
-pub const ALL: [Id; 267] = [
+pub const ALL: [Id; 269] = [
     id::GET_CURRENT_PED_WEAPON_ENTITY_INDEX,
     id::GET_WEAPON_OBJECT_FROM_PED,
+    id::GET_WEAPON_PARTS,
+    id::ADD_WEAPON_PARTS,
     id::SHOOT_TRIGGER_AT_COORDS,
     id::SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER,
     id::SET_VEHICLE_IS_STOLEN,
@@ -1078,6 +1110,14 @@ pub trait Game {
     /// The same, out of its hand and nobody's any more.
     fn open_hand(&mut self, _ped: Entity) -> Option<Entity> {
         None
+    }
+    /// The parts a weapon, as a thing of the world, is made of; `None`: it is not put together.
+    fn weapon_parts(&mut self, _weapon: Entity) -> Option<Vec<u32>> {
+        None
+    }
+    /// Puts parts on it; `false`: the game does not.
+    fn add_parts(&mut self, _weapon: Entity, _parts: &[u32]) -> bool {
+        false
     }
     /// Puts it away and takes it from the ped.
     fn take_weapon(&mut self, _ped: Entity, _weapon: u32) {}
@@ -2140,6 +2180,22 @@ impl Game for GameNatives {
         self.call(&id::GET_WEAPON_OBJECT_FROM_PED, &ped).and_then(Self::entity_of)
     }
 
+    fn weapon_parts(&mut self, weapon: Entity) -> Option<Vec<u32>> {
+        let mut list = Parts::of(&[]);
+        let mut at = &raw mut *list as u64;
+        let ours = at;
+        let read = self.bool(&id::GET_WEAPON_PARTS, &e2(weapon, &[&raw mut at as u64])) == Some(true);
+        // It makes a list of its own only when ours is too short: that one is the game's.
+        let whole = read && unsafe { std::ptr::read_volatile(&raw const at) } == ours;
+        // SAFETY: both were written by the command just called, through the addresses it was given.
+        whole.then(|| unsafe { std::ptr::read_volatile(&raw const *list) }.read())
+    }
+
+    fn add_parts(&mut self, weapon: Entity, parts: &[u32]) -> bool {
+        let list = Parts::of(parts);
+        self.bool(&id::ADD_WEAPON_PARTS, &e2(weapon, &[&raw const *list as u64])) == Some(true)
+    }
+
     fn take_weapon(&mut self, ped: Entity, weapon: u32) {
         // Which thing of theirs it is, by the place it is carried at: the hand first.
         let find = |s: &mut Self| {
@@ -3082,7 +3138,7 @@ mod tests {
         assert_eq!(id::GET_IS_LOADING_SCREEN_ACTIVE.hash, larp_weather::game::id::GET_IS_LOADING_SCREEN_ACTIVE);
         assert_eq!(id::IS_SCREEN_FADED_OUT.hash, larp_weather::game::id::IS_SCREEN_FADED_OUT);
         assert_eq!(id::GET_GAME_TIMER.hash, larp_weather::game::id::GET_GAME_TIMER);
-        assert_eq!(ALL.len(), 267);
+        assert_eq!(ALL.len(), 269);
         assert_eq!(PHONE_ACTION, crate::clothes::joaat("input_", "phone"));
         // As FasterMP has seen them work: jump, enter, attack, aim, strike, grapple.
         assert_eq!(STILL[4..10], [0xD9D0_E1C0, 0xCEFD_9220, 0x07CE_1E61, 0xF84F_A74F, 0xB2F3_77E8, 0x2277_FAE9]);

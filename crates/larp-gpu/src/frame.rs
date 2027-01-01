@@ -550,10 +550,15 @@ fn ensure_unfocused_cap_initialized() {
     });
 }
 
+/// None while a benchmark measures: a window that takes the focus for a moment would hold its frames at the cap.
 #[inline]
 fn unfocused_cap_us() -> u64 {
     ensure_unfocused_cap_initialized();
-    UNFOCUSED_CAP_US.load(Ordering::Acquire)
+    cap_outside_benchmarks(UNFOCUSED_CAP_US.load(Ordering::Acquire), crate::bench::recording())
+}
+
+fn cap_outside_benchmarks(cap_us: u64, measuring: bool) -> u64 {
+    if measuring { 0 } else { cap_us }
 }
 
 #[inline]
@@ -1288,6 +1293,14 @@ pub(crate) mod tests {
         apply_live_fps(None);
         apply_startup_fps(None);
         FRAME.store(saved_frame, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn a_benchmark_is_never_held_at_the_background_cap() {
+        let base = Duration::from_millis(1);
+        for (measuring, want) in [(false, Duration::from_micros(33_333)), (true, base)] {
+            assert_eq!(interval_for_focus(base, false, cap_outside_benchmarks(33_333, measuring)), want);
+        }
     }
 
     #[test]

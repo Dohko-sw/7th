@@ -6,7 +6,10 @@
 //!
 //! A city never stops making textures (cars and people come and go), so
 //! "none for a while" is a test that never passes; what is asked is that
-//! the rate falls to a small part of what this very load reached.
+//! the rate falls to a small part of what this very load reached, and that
+//! it stopped falling: a loaded street of Leonida still makes 40 to 150 a
+//! second with the camera at rest (run 20261231-112505, where a fixed limit
+//! of 40 held four scenes to the longest wait).
 
 use std::collections::VecDeque;
 
@@ -15,10 +18,12 @@ use serde::{Deserialize, Serialize};
 /// A rate of new textures (per second) at or under this is calm whatever
 /// the load reached.
 const CALM_TEXTURES_LEAST: f32 = 8.0;
-/// And one over this never is.
+/// Over this, a rate is calm only once it stopped falling.
 const CALM_TEXTURES_MOST: f32 = 40.0;
-/// Between the two: this part of the highest rate of the load.
+/// No rate over this part of the highest of the load is calm.
 const CALM_TEXTURES_PART: f32 = 0.05;
+/// A rate under this part of the one a calm earlier is still falling.
+const STILL_FALLING: f32 = 0.6;
 /// The ground is waited for until this part of the longest wait: a spot
 /// that has none must not hold every run to the limit.
 const GROUND_PATIENCE: f32 = 0.5;
@@ -69,6 +74,11 @@ pub struct LoadGate {
     /// `(dt, frame_ms, textures made in it, everything else was ready)`.
     window: VecDeque<(f32, f32, u64, bool)>,
     window_sec: f32,
+    /// The calm's length before the window: `(dt, textures made in it)`.
+    before: VecDeque<(f32, u64)>,
+    before_sec: f32,
+    /// Textures made in each whole second of the load, for the log.
+    seconds: Vec<u64>,
     made: Option<u64>,
     most: f32,
     last: Reading,
@@ -83,6 +93,9 @@ impl LoadGate {
             elapsed: 0.0,
             window: VecDeque::new(),
             window_sec: 0.0,
+            before: VecDeque::new(),
+            before_sec: 0.0,
+            seconds: Vec::new(),
             made: None,
             most: 0.0,
             last: Reading::default(),
@@ -99,14 +112,20 @@ impl LoadGate {
         if dt <= 0.0 {
             return;
         }
+        let second = self.elapsed as usize;
+        if self.seconds.len() <= second {
+            self.seconds.resize(second + 1, 0);
+        }
+        self.seconds[second] += new;
         let ground = r.ground || self.elapsed >= self.max_sec * GROUND_PATIENCE;
         self.window.push_back((dt, r.frame_ms, new, ground && r.pipelines == 0));
         self.window_sec += dt;
-        while let Some(&(first, ..)) = self.window.front()
+        while let Some(&(first, _, new, _)) = self.window.front()
             && self.window_sec - first >= self.calm_sec
         {
             self.window.pop_front();
             self.window_sec -= first;
+            self.set_before(first, new);
         }
         if self.window_sec >= self.calm_sec {
             self.most = self.most.max(self.textures_per_s());
@@ -116,8 +135,34 @@ impl LoadGate {
     /// Drops what was read so far from the calm (not from the highest rate):
     /// the camera is back at its start, and the wait proper begins.
     pub fn restart_calm(&mut self) {
-        self.window.clear();
+        for (dt, _, new, _) in std::mem::take(&mut self.window) {
+            self.set_before(dt, new);
+        }
         self.window_sec = 0.0;
+    }
+
+    fn set_before(&mut self, dt: f32, new: u64) {
+        self.before.push_back((dt, new));
+        self.before_sec += dt;
+        while let Some(&(first, _)) = self.before.front()
+            && self.before_sec - first >= self.calm_sec
+        {
+            self.before.pop_front();
+            self.before_sec -= first;
+        }
+    }
+
+    /// New textures per second in the calm's length before this one.
+    fn textures_per_s_before(&self) -> f32 {
+        if self.before_sec <= 0.0 {
+            return 0.0;
+        }
+        self.before.iter().map(|&(_, new)| new).sum::<u64>() as f32 / self.before_sec
+    }
+
+    /// Textures made in each second of the load.
+    pub fn seconds(&self) -> &[u64] {
+        &self.seconds
     }
 
     pub fn textures_per_s(&self) -> f32 {
@@ -127,7 +172,7 @@ impl LoadGate {
         self.window.iter().map(|&(_, _, new, _)| new).sum::<u64>() as f32 / self.window_sec
     }
 
-    /// The rate of new textures that counts as calm for this load.
+    /// The rate of new textures that counts as calm for this load whether or not it still falls.
     pub fn calm_rate(&self) -> f32 {
         (self.most * CALM_TEXTURES_PART).clamp(CALM_TEXTURES_LEAST, CALM_TEXTURES_MOST)
     }
@@ -147,7 +192,9 @@ impl LoadGate {
         if self.window_sec + 1e-3 < self.calm_sec || !self.window.iter().all(|&(.., ready)| ready) {
             return false;
         }
-        if self.textures_per_s() > self.calm_rate() {
+        let rate = self.textures_per_s();
+        let level = rate <= self.most * CALM_TEXTURES_PART && rate >= self.textures_per_s_before() * STILL_FALLING;
+        if rate > self.calm_rate() && !level {
             return false;
         }
         let ms: Vec<f32> = self.window.iter().map(|&(_, ms, ..)| ms).collect();
@@ -235,6 +282,33 @@ mod tests {
         assert_eq!(w.run(2.0, 3000.0, 0, true), None);
         let (_, v) = w.run(10.0, 300.0, 0, true).unwrap();
         assert_eq!((v, w.gate.report().calm), (Verdict::GaveUp, false));
+    }
+
+    #[test]
+    fn a_busy_street_is_loaded_once_its_rate_stops_falling() {
+        // The highest and the last rates of the seven scenes of run 20261231-112505.
+        for (most, rest) in [(7024.0, 151.0), (11150.0, 65.0), (3851.0, 67.0), (3340.0, 64.0), (4574.0, 39.0), (3991.0, 38.0), (3095.0, 39.0)] {
+            let mut w = World::new(1.0, 25.0);
+            assert_eq!(w.run(3.0, most, 0, true), None);
+            assert_eq!(w.run(1.5, most * 0.2, 0, true), None);
+            w.gate.restart_calm();
+            let (after, v) = w.run(20.0, rest, 0, true).unwrap();
+            assert!(v == Verdict::Calm && after <= 2.2, "{most} to {rest}: {after} {v:?}");
+        }
+    }
+
+    #[test]
+    fn a_rate_that_still_falls_is_a_load_that_goes_on() {
+        let mut w = World::new(1.0, 25.0);
+        assert_eq!(w.run(2.0, 8000.0, 0, true), None);
+        // Under a twentieth of the highest, but halved every second.
+        for rate in [350.0, 175.0, 87.0] {
+            assert_eq!(w.run(1.0, rate, 0, true), None, "{rate}");
+        }
+        assert_eq!(w.run(5.0, 80.0, 0, true).unwrap().1, Verdict::Calm);
+        // All but the first reading, which has nothing to be compared with.
+        let made = w.made - 1000.0 - 8000.0 * f64::from(DT);
+        assert!((w.gate.seconds().iter().sum::<u64>() as f64 - made).abs() <= 1.0);
     }
 
     #[test]

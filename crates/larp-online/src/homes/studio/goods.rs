@@ -37,7 +37,7 @@ use crate::natives::{Entity, Game};
 /// How high in the room the things are, and the middle of who wears what is sold.
 const HELD_M: f32 = 1.6;
 const STANDS_M: f32 = 1.05;
-/// The one who only holds a weapon for its model to be known, over the room's roof.
+/// The one who only holds the weapons, over the room's roof.
 const ABOVE_M: f32 = 30.0;
 /// Turned so far from flat before the camera, and tipped towards it.
 const TURN: f32 = 0.3;
@@ -46,7 +46,7 @@ const TILT: f32 = 0.12;
 const COMES_MS: u64 = 14_000;
 const PERSON_MS: u64 = 40_000;
 /// Then its textures come and the picture settles.
-const STILL_MS: u64 = 500;
+const STILL_MS: u64 = 900;
 const WORN_MS: u64 = 350;
 const FRAMES: u32 = 20;
 const CUT_MS: u64 = 20_000;
@@ -319,6 +319,9 @@ impl Goods {
                     to.insert(*key);
                     from.remove(key);
                 }
+                for good in unseen.iter().filter_map(|k| Good::of(*k)) {
+                    self.maker.was_not_seen(good);
+                }
                 if let Some(run) = &mut self.run {
                     run.blanks = 0;
                     if !burnt.is_empty() {
@@ -580,7 +583,7 @@ impl Goods {
             let (pos, turn, bounds) = posed(&t, self.at(Sort::Things), TURN, TILT);
             g.pose_object(t.is, pos, turn);
             if let Some(old) = run.seen.replace(t.is).filter(|old| *old != t.is) {
-                g.show_object(old, false);
+                self.maker.put_away(g, old);
             }
             g.show_object(t.is, true);
             (run.came, run.misses) = (run.came + 1, 0);

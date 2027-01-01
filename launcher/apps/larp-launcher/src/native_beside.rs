@@ -35,7 +35,7 @@ const FLAGS: [&str; 8] =
 /// The phase of `logs/prewarm-progress.json` while the game is converted.
 pub const PHASE: &str = "native_engine";
 /// Its shaders and pipelines are not the hosted engine's.
-const CACHE: &str = "cache-native";
+pub const CACHE: &str = "cache-native";
 
 pub struct Beside {
     exe: PathBuf,

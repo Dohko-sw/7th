@@ -137,8 +137,10 @@ A route with a `load <calm s> <longest s>` line has no settle. For each scene:
    a jump would load again.
 3. At the start, it waits until the world is calm for the first number of
    seconds: the ground is there, no pipeline is being made or waiting, no
-   hitch, and new textures come at under 5 % of the most seen in this load
-   (never under 8 nor over 40 a second, since a street always asks for some).
+   hitch, and new textures come at under 5 % of the most seen in this load,
+   at a rate that stopped falling (at least 60 % of the second before) or is
+   under 40 a second. A loaded street always asks for some: 40 to 150 a second
+   in run 20261231-112505.
 4. The flight starts in that same tick, and the screen fades off while the
    camera picks up speed (`lead`), before anything is measured.
 

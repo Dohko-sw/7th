@@ -3,7 +3,9 @@
 //! screen can be looked at without a hand on the mouse. Logged out,
 //! `SEVENTH_SHOT_FORM=login` or `register` chooses the form,
 //! `SEVENTH_SHOT_TYPED=pseudo|password|again` fills it, `SEVENTH_SHOT_SHOWN`
-//! shows the passwords and `SEVENTH_SHOT_SEND` sends it.
+//! shows the passwords and `SEVENTH_SHOT_SEND` sends it. `SEVENTH_SHOT_HOME`
+//! opens the Accueil screen instead, `SEVENTH_SHOT_CRASH=<hex code>` as after
+//! that crash, `SEVENTH_SHOT_VRAM=<MiB>` with a card of that memory.
 use crate::app::{App, Tab};
 use eframe::egui;
 use std::{
@@ -21,7 +23,18 @@ pub fn step(app: &mut App, ctx: &egui::Context) {
     let Some((path, since)) = SHOT.get_or_init(|| Some((std::env::var("SEVENTH_SHOT").ok()?, Instant::now()))) else {
         return;
     };
-    app.tab = Tab::Online;
+    app.tab = if std::env::var_os("SEVENTH_SHOT_HOME").is_some() { Tab::Home } else { Tab::Online };
+    if let Some(mib) = std::env::var("SEVENTH_SHOT_VRAM").ok().and_then(|v| v.parse().ok())
+        && let Some(hw) = &mut app.hw
+    {
+        hw.dedicated_mib = Some(mib);
+        hw.pagefile_mib = Some(18 << 10);
+    }
+    if app.outcome.is_none()
+        && let Some(code) = std::env::var("SEVENTH_SHOT_CRASH").ok().and_then(|v| u32::from_str_radix(&v, 16).ok())
+    {
+        app.outcome = Some(crate::play::Outcome::Crash(larp_launcher::preflight::decode_crash(code as i32, &app.root, "nvidia")));
+    }
     if std::env::var_os("SEVENTH_SHOT_SMALL").is_some() {
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(980.0, 640.0)));
     }
