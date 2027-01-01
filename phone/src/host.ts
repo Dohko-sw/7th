@@ -67,7 +67,7 @@ const WORDS: Record<string, string> = {
   'group: nobody of that name': 'Aucun joueur ne porte ce nom.',
   'group: already a member': 'Ce joueur est déjà dans le groupe.',
   'group: already invited': 'Ce joueur est déjà invité.',
-  'group: full': 'Le groupe est complet.',
+  'group: full': 'Le groupe est complet : il faut améliorer Effectif.',
   'group: too many invitations': "Ce joueur a trop d'invitations en attente.",
   'group: invitation gone': "Cette invitation n'existe plus.",
   'group: not a member': "Ce joueur n'est plus dans le groupe.",

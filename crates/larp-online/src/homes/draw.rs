@@ -97,10 +97,15 @@ fn colour(t: Tint, strong: f32) -> Rgba {
 
 /// Over the picture, under the rest of ours.
 pub(crate) fn paint(p: &mut Painter, cam: Option<&CameraPose>) {
-    let (overlay, offer, busy, key, bell, other) = {
+    let (dark, overlay, offer, busy, key, bell, other) = {
         let d = desk();
-        (d.overlay.clone(), d.offer.clone(), d.busy.clone(), d.key, d.bell.clone(), d.change.then_some(d.other))
+        (d.dark, d.overlay.clone(), d.offer.clone(), d.busy.clone(), d.key, d.bell.clone(), d.change.then_some(d.other))
     };
+    if dark.0 > 0.0 && crate::now_ms() < dark.1 {
+        let (w, h) = (p.full_w(), p.full_h());
+        // Its ends are round: well out of the picture.
+        p.segment([-h, h * 0.5], [w + h, h * 0.5], h + 4.0, Rgba::hex(0).with_alpha((255.0 * dark.0.min(1.0)) as u8));
+    }
     if let (Some(o), Some(cam)) = (overlay, cam) {
         let eye = Eye { cam, w: p.full_w(), h: p.full_h() };
         let mut strokes = 0;
@@ -160,7 +165,7 @@ pub(crate) fn rings(p: &mut Painter, who: &str) {
 }
 
 /// The key, or the way of the pad's cross when the player holds a pad.
-fn or_pad(key: u8, cross: u8) -> u8 {
+pub(crate) fn or_pad(key: u8, cross: u8) -> u8 {
     if pad::shown() == pad::Held::Keys { key } else { cross }
 }
 

@@ -94,6 +94,11 @@ pub const POSE_EVERY_MS: u64 = 33;
 /// With another player this near, every frame up to 60 a second.
 const CLOSE_M: f32 = 45.0;
 const CLOSE_POSE_EVERY_MS: u64 = 15;
+/// In a race from farther: a second and a half apart is still a duel.
+const RACE_CLOSE_M: f32 = 110.0;
+/// A race has no traffic: what the game still makes around goes, this often and this far.
+const CLEARS_EVERY_MS: u64 = 400;
+const CLEARS_M: f32 = 260.0;
 const TRACKER_MS: u64 = 200;
 pub const SECOND_MS: u64 = 1_000;
 /// The game timer standing still this long while the world is up: the game is paused, unpause it.
@@ -103,15 +108,17 @@ pub const PAUSE_STALL_MS: u64 = 300;
 pub const PEOPLE_DELAY_MS: u32 = 40;
 
 /// The other players for the map: those near as they are seen, the rest as the server says. In a
-/// heist only one's own side, for the others are not told.
+/// heist only one's own side, for the others are not told; in a race only the racers.
 fn others(net: &Shared, now: u64) -> Vec<crate::whereabouts::Seen> {
     if !net.state.is_welcomed() || net.choosing() {
         return Vec::new();
     }
     let heist = crate::heist::on(net).map(|h| &h.0);
+    // All who are near then are racers.
+    let races = crate::race::on(net).is_some();
     let t = net.server_now(now);
     let mut all: BTreeMap<u16, (String, [f32; 3])> = BTreeMap::new();
-    if heist.is_none() {
+    if heist.is_none() && !races {
         all.extend(net.places.iter().filter(|p| Some(p.net) != net.my_id).map(|p| (p.net, (p.name.clone(), p.pos))));
     }
     for r in net.remotes.values().filter(|r| r.kind == seventh_proto::ENTITY_PLAYER) {
@@ -351,6 +358,7 @@ pub struct Machine {
     things: crate::things::Keeper,
     sender: crate::things::Sender,
     marks: crate::marks::Marks,
+    wear: crate::wear::Wear,
     bag_at: u64,
     /// The character in the world last.
     was: i64,
@@ -364,6 +372,13 @@ pub struct Machine {
     skies: crate::sky::Skies,
     homes: crate::homes::Homes,
     heist: crate::heist::Heist,
+    race: crate::race::Race,
+    haul: crate::haul::Haul,
+    tow: crate::tow::Tow,
+    rob: crate::rob::Rob,
+    fence: crate::yas::Fence,
+    raid: crate::raid::Raid,
+    cleared_at: u64,
     powers: crate::powers::Powers,
     films: crate::film::Films,
     stage: Stage,
@@ -425,6 +440,7 @@ impl Machine {
             things: Default::default(),
             sender: Default::default(),
             marks: Default::default(),
+            wear: Default::default(),
             bag_at: 0,
             was: 0,
             deeds: Deeds::default(),
@@ -436,6 +452,13 @@ impl Machine {
             skies: Default::default(),
             homes: Default::default(),
             heist: Default::default(),
+            race: Default::default(),
+            haul: Default::default(),
+            tow: Default::default(),
+            rob: Default::default(),
+            fence: Default::default(),
+            raid: Default::default(),
+            cleared_at: 0,
             powers: Default::default(),
             films: Default::default(),
             stage: Stage::default(),
@@ -547,13 +570,14 @@ impl Machine {
         self.films.show();
         let dead = ped.is_some_and(|p| g.is_dead(p));
         let free = !here.gone && self.handed_at.is_some();
-        if self.heist.hold(g, ped, dead, free, net) {
+        if self.heist.hold(g, now, ped, dead, free, net) | self.race.hold(g, now, ped, free, net) {
             // Nothing of the city is offered while it lasts, and one comes on foot.
             if let Some((ped, car)) = ped.and_then(|p| Some((p, g.vehicle_of(p)?))) {
                 g.leave(ped, car, crate::homes::garage::AT_ONCE);
             }
             crate::phone::close();
             self.shops.forget();
+            self.rob.hush();
             self.homes.hush();
         }
         self.fight.spared = self.powers.spares() || here.draws;
@@ -597,6 +621,7 @@ impl Machine {
                 self.body.another();
             }
             self.body.become_(self.saver.look_of(c.id).unwrap_or(c.look));
+            self.body.carry(net.kit.bag.map_or(0, |b| b as u8));
         }
         if let Some(since) = self.entering {
             let there = self.phase == Phase::Freeroam && self.body.settled();
@@ -622,6 +647,8 @@ impl Machine {
                 self.no_street(g);
                 self.theft.clear(g);
                 self.cars.clear(g);
+                self.haul.lost(g, now);
+                self.tow.clear();
                 self.phase = Phase::Connecting;
                 // The next session starts from a living player.
                 self.vital = Default::default();
@@ -699,12 +726,20 @@ impl Machine {
                 if self.probe.is_idle() {
                     self.homes.rides = g.vehicle_of(ped).map(|car| (car, self.cars.net_of(car)));
                     self.homes.owns(net.playing.as_ref().and_then(|c| self.things.owned(c.id)));
-                    self.homes.frame(g, now, ped, net, !self.heist.is_on(), out);
+                    self.homes.find_boot(g, now, ped, |car| self.cars.net_of(car));
+                    self.homes.frame(g, now, ped, net, !self.plays(), out);
                     if let Some(car) = self.homes.left.take() {
                         self.cars.give_up(car, out);
                     }
                     self.theft.shut = self.homes.standing();
-                    self.heist.step(g, ped, dead, net, out);
+                    self.cars.shut.clone_from(&self.theft.shut);
+                    let own: Vec<u32> = net.playing.as_ref().and_then(|c| self.things.owned(c.id)).map(|t| t.weapons.keys().copied().collect()).unwrap_or_default();
+                    self.heist.step(g, now, ped, dead, own.into_iter(), net, out);
+                    self.race.step(g, now, ped, dead, net, &self.cars, out);
+                    let busy = self.plays();
+                    self.haul.step(g, now, ped, dead, busy, net, &mut self.cars, &mut self.tow, out);
+                    let homes = &self.homes;
+                    self.raid.step(g, now, ped, dead, busy, net, |at| homes.to_raid(at), out);
                     if let Some(back) = self.homes.trip.take() {
                         self.phase = Phase::Arrive(Trip::to(back, now));
                         return;
@@ -720,6 +755,8 @@ impl Machine {
                 if indoors {
                     self.no_street(g);
                     self.theft.clear(g);
+                    self.rob.hush();
+                    self.fence.clear(g);
                 } else if let (Some(at), false) = (self.my_pos, dead) {
                     self.theft.step(g, now, ped, at);
                 }
@@ -741,7 +778,9 @@ impl Machine {
                     crate::house::signals(net.offset);
                     if let (Some(at), true) = (self.my_pos, net.playing.is_some() || !net.account) {
                         let view = car_view(net, now);
-                        if let Some(me) = net.my_id.filter(|_| !indoors) {
+                        if self.race.is_on() {
+                            self.clear_way(g, now, at);
+                        } else if let Some(me) = net.my_id.filter(|_| !indoors) {
                             let others = players(net, now);
                             self.street.step(g, now, ped, (me, at), &others, &mut self.passers, &view, &mut self.cars, out);
                             let hits = std::mem::take(&mut self.fight.on_ours);
@@ -749,6 +788,7 @@ impl Machine {
                             self.homes.guard(g, now, Some((ped, at, dead)), &mut around, out);
                             self.fight.foes = self.homes.foes();
                         }
+                        self.tow.step(g, now, ped, &mut self.cars, &view, out);
                         self.cars.update(g, now, ped, at, &view, out);
                         if cars::asked_in() && g.vehicle_of(ped).is_none() && !self.cars.hop_in(g, ped, at, &view) {
                             crate::shops::tell_player("Aucun véhicule avec un joueur et une place libre à côté de toi.");
@@ -756,7 +796,7 @@ impl Machine {
                     }
                     let off = |p: [f32; 3], q: [f32; 3]| (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f32>().sqrt();
                     let nearest = self.my_pos.and_then(|me| players(net, now).iter().map(|p| off(p.1, me)).min_by(f32::total_cmp));
-                    self.cars.close = nearest.is_some_and(|m| m <= CLOSE_M);
+                    self.cars.close = nearest.is_some_and(|m| m <= if self.race.is_on() { RACE_CLOSE_M } else { CLOSE_M });
                     out.extend(self.poses.own(g, now, net, ped, dead, nearest).map(Outgoing::Bones));
                     let mut infos = remote_infos(net, now, &self.cars, ENTITY_PLAYER);
                     nearest_first(&mut infos, self.my_pos);
@@ -792,10 +832,15 @@ impl Machine {
                     if let Some(money) = self.purse.step(g, now, c.id, ped, has, &net.dues) {
                         self.saver.keep_money(c.id, money);
                     }
-                    if !indoors && !self.heist.is_on() {
+                    if !indoors && !self.plays() {
                         out.extend(self.deeds.step(g, now, ped).into_iter().map(Outgoing::Deed));
                     }
-                    self.belongings(g, now, c.id, ped, net, out);
+                    if self.heist.is_on() {
+                        // What is on the body is lent: nothing of it is told, and their own comes back after.
+                        self.things.off();
+                    } else {
+                        self.belongings(g, now, c.id, ped, net, out);
+                    }
                 } else {
                     // Another body may come under the same handle.
                     (self.manner, self.lister) = Default::default();
@@ -803,9 +848,17 @@ impl Machine {
                 if !self.body.changed() {
                     self.things.off();
                     self.marks.off();
+                    self.wear.off();
                 }
                 let ours = net.playing.is_some() && self.body.settled();
-                if !self.heist.is_on() {
+                if !self.plays() {
+                    if let (Some(at), false) = (self.my_pos, indoors) {
+                        self.fence.step(g, now, at, net.fence);
+                        let counter = |kind, at| self.shops.counter(kind, at);
+                        let mut around = crate::rob::Around { theft: &mut self.theft, cars: &self.cars, deeds: &mut self.deeds, counter: &counter };
+                        self.rob.step(g, now, ped, at, dead, net, &mut around, out);
+                    }
+                    self.shops.fence(net.fence, &net.kit);
                     out.extend(self.shops.step(g, now, ped, &mut self.body, ours, &net.teller).into_iter().map(Outgoing::Call));
                 }
             }
@@ -845,6 +898,7 @@ impl Machine {
             }
         }
         self.marks.step(g, now, ped, &mut self.body);
+        out.extend(self.wear.step(g, now, id, ped, &mut self.body, &net.teller, self.marks.take_clothes()).map(Outgoing::Call));
     }
 
     /// What goes in a storage or comes out of it; true: the character's things are as the
@@ -893,11 +947,31 @@ impl Machine {
         true
     }
 
+    /// In a game or a race: nothing of the city is for them then.
+    fn plays(&self) -> bool {
+        self.heist.is_on() || self.race.is_on()
+    }
+
     /// The street is this game's own again, and none of the guards it makes is here.
     fn no_street(&mut self, g: &mut impl Game) {
         let mut around = Around { street: &mut self.street, passers: &mut self.passers, hits: Vec::new() };
         self.homes.guard(g, 0, None, &mut around, &mut Vec::new());
         self.street.clear(g);
+    }
+
+    /// The way of a race: nobody and nothing of the city on it.
+    fn clear_way(&mut self, g: &mut impl Game, now: u64, at: [f32; 3]) {
+        self.no_street(g);
+        g.fill_streets(0.0);
+        if now.saturating_sub(self.cleared_at) < CLEARS_EVERY_MS {
+            return;
+        }
+        self.cleared_at = now;
+        let Some(near) = g.streets(at, CLEARS_M) else { return };
+        let ours: Vec<Entity> = near.iter().map(|n| n.handle).filter(|h| self.cars.has(*h) || self.race.car() == Some(*h)).collect();
+        if near.len() > ours.len() {
+            g.empty_streets(at, CLEARS_M, &ours);
+        }
     }
 
     /// One frame of the character menu.
@@ -911,6 +985,8 @@ impl Machine {
             self.no_street(g);
             self.theft.clear(g);
             self.cars.clear(g);
+            self.haul.lost(g, now);
+            self.tow.clear();
             self.phase = Phase::Menu;
             self.menu_since = now;
             self.entering = None;
@@ -997,6 +1073,12 @@ impl Machine {
         self.stage.world_gone(g);
         self.parlour.leave(&mut self.homes.scene);
         self.display.world_gone(g);
+        self.heist.world_gone();
+        self.race.world_gone();
+        self.haul.world_gone();
+        self.tow.clear();
+        self.rob.world_gone();
+        self.fence.world_gone();
         g.world_gone();
         if self.phase != Phase::Connecting {
             self.phase = Phase::WaitWorld;
@@ -1041,7 +1123,7 @@ impl Machine {
             g.no_tracker(ped);
         }
         // For robberies alone; not in the menu, nor on the way in.
-        let police = self.phase == Phase::Freeroam && !self.heist.is_on() && self.deeds.police();
+        let police = self.phase == Phase::Freeroam && !self.plays() && self.deeds.police();
         if let Some(ped) = ped
             && (police != self.police || now.saturating_sub(self.last_second) >= SECOND_MS)
         {
@@ -1223,7 +1305,7 @@ pub fn car_view(net: &Shared, now: u64) -> View {
     let server_now = net.server_now(now);
     let cars = net.remotes.values().filter(|r| r.kind == ENTITY_VEHICLE).map(|r| {
         let at = |behind: u32| server_now.and_then(|t| r.timeline.at(t.wrapping_sub(behind)));
-        CarInfo { net: r.net, model: r.model, pose: at(SMOOTH_DELAY_MS), ahead: at(0), condition: r.condition, paint: r.paint }
+        CarInfo { net: r.net, model: r.model, pose: at(SMOOTH_DELAY_MS), ahead: server_now.and_then(|t| r.timeline.ahead(t)), condition: r.condition, paint: r.paint }
     });
     let players = net.remotes.values().filter(|r| r.kind == ENTITY_PLAYER);
     let riders = players.filter_map(|r| r.seat.map(|(car, seat)| (r.net, car, seat)));
@@ -1237,6 +1319,7 @@ pub fn car_view(net: &Shared, now: u64) -> View {
         driven: driven.collect(),
         passers: net.remotes.values().filter(|r| r.kind == ENTITY_PED).count(),
         owners: net.remotes.values().filter(|r| r.kind == ENTITY_VEHICLE).map(|r| (r.net, r.owner)).collect(),
+        tows: net.remotes.values().filter_map(|r| Some((r.net, r.tow?))).collect(),
     }
 }
 
@@ -1283,6 +1366,13 @@ mod tests {
     use crate::remotes::fake::FakeGame;
     use seventh_proto::Timeline;
 
+    mod acts;
+    mod hauls;
+    mod blocks;
+    mod races;
+    mod sacks;
+    mod robs;
+    mod raids;
     mod stash;
     mod wheels;
 
@@ -1381,10 +1471,10 @@ mod tests {
     #[test]
     fn in_a_heist_the_server_moves_the_player_and_nothing_of_the_city_is_offered() {
         use crate::heist::tests::{play, told};
-        use seventh_house::heist::{Phase as Part, Play, Team};
+        use seventh_house::heist::{Phase as Part, Play};
         let me = FakeGame::in_world().player.unwrap();
         let mut r = Run::in_freeroam(&[]);
-        let ready = told(Play { phase: Part::Ready, ..play(Team::Attack) });
+        let ready = told(Play { phase: Part::Ready, ..play(0) });
         (r.net.playing, r.net.heist) = (ready.playing, ready.heist);
         r.net.spawn = Some(([500.0, 200.0, 30.0, 1.5], 2));
         crate::rings::set(crate::rings::By::Shops, &[([1.0; 3], 1.0)]);
@@ -1393,7 +1483,7 @@ mod tests {
         r.frames(ARRIVE_RETRY_MS / 16 + 10);
         assert!(r.m.phase == Phase::Freeroam && r.g.frozen.contains(&me));
         assert_eq!(r.g.coords[&me][0], 500.0);
-        r.net.heist = told(play(Team::Attack)).heist;
+        r.net.heist = told(play(0)).heist;
         r.g.coords.insert(me, [4.0, 12.0, 1.0]);
         let sent = r.out.len();
         r.frames(5);
@@ -1402,6 +1492,29 @@ mod tests {
         r.net.heist = None;
         r.frames(5);
         assert!(!r.m.heist.is_on() && !crate::heist::hand().offer);
+    }
+
+    #[test]
+    fn in_a_race_the_way_is_clear_and_nothing_of_the_city_is_offered() {
+        use crate::race::tests::{now_is, play, told};
+        use seventh_house::race::Phase as Part;
+        let mut r = Run::in_freeroam(&[]);
+        r.g.loaded_models.insert(0xCA);
+        let ready = told(play(false), now_is(Part::On, Some(1), 0));
+        (r.net.playing, r.net.race) = (ready.playing, ready.race);
+        r.frames(60);
+        let car = r.m.race.car().expect("made");
+        assert!(r.m.race.is_on() && r.m.plays() && !r.g.frozen.contains(&car));
+        assert_eq!(r.g.seated.get(&r.g.player.unwrap()), Some(&(car, -1)));
+        let sent = r.out.len();
+        r.frames(60);
+        assert!(!r.out[sent..].iter().any(|o| matches!(o, Outgoing::Deed(_))));
+        r.net.race = None;
+        r.frames(1);
+        assert!(!r.m.plays() && r.g.existing.contains(&car), "not from under who is in it");
+        r.g.seated.clear();
+        r.frames(5);
+        assert!(!r.m.plays() && !r.g.existing.contains(&car));
     }
 
     #[test]
@@ -1871,7 +1984,7 @@ mod tests {
         tl.push(clock(base), Pose { pos: [1.0, 0.0, 0.0], vel: [1.0, 0.0, 0.0], ..Pose::default() });
         r.net.remotes.insert(
             3,
-            RemoteView { net: 3, owner: 3, kind: 1, name: "Bob".into(), look: None, level: None, manner: Default::default(), model: None, seat: None, way: None, condition: None, paint: None, dead: false, timeline: tl, last_rx: base },
+            RemoteView { net: 3, owner: 3, kind: 1, name: "Bob".into(), look: None, level: None, manner: Default::default(), model: None, seat: None, way: None, condition: None, paint: None, tow: None, dead: false, timeline: tl, last_rx: base },
         );
         r.now += 200;
         r.frames(1);
@@ -2184,7 +2297,7 @@ mod tests {
 
         say(3, FromPage::ShellPlace { id: 1 });
         wait("the form", &mut g, &mut m, &mut |_, _| desk().mode() == Mode::HomeEdit);
-        say(4, FromPage::HomeSave { id: 0, shell: 1, name: "Le Phare".into(), about: String::new(), price: 500, here: true, base: false, tier: None, rent: None, sale: None });
+        say(4, FromPage::HomeSave { id: 0, shell: 1, name: "Le Phare".into(), about: String::new(), price: 500, here: true, base: false, tier: None, rent: None, sale: None, block: None });
         wait("for sale", &mut g, &mut m, &mut |_, _| desk().offer.as_deref() == Some("Le Phare, à vendre"));
         let door = g.coords[&me];
         for (n, buy) in [(5, false), (7, true)] {
@@ -2295,7 +2408,7 @@ mod tests {
         p.until("back outside", &mut |p| !void(p) && p.m.phase == Phase::Freeroam && p.g.shot.is_none());
         say(3, FromPage::ShellPlace { id: 1 });
         p.until("the form", &mut |_| desk().mode() == Mode::HomeEdit);
-        say(4, FromPage::HomeSave { id: 0, shell: 1, name: "Le Repaire".into(), about: String::new(), price: 0, here: true, base: true, tier: None, rent: None, sale: None });
+        say(4, FromPage::HomeSave { id: 0, shell: 1, name: "Le Repaire".into(), about: String::new(), price: 0, here: true, base: true, tier: None, rent: None, sale: None, block: None });
         p.until("for sale", &mut |_| desk().offer.is_some());
 
         p.tx.send(Outgoing::Ask { number: 2, ask: Ask::Group(GroupAsk::Create { name: "Nord".into() }) }).unwrap();

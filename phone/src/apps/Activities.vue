@@ -42,7 +42,7 @@ onBeforeUnmount(() => {
       </nav>
       <Transition name="up">
         <div v-if="act.layer && state.lobby" :key="act.layer.kind" class="bank act layer">
-          <Make v-if="act.layer.kind === 'make'" :group="act.layer.group" />
+          <Make v-if="act.layer.kind === 'make'" :group="act.layer.group" :what="act.layer.what" />
           <RoomPage v-else :id="act.layer.id" />
         </div>
       </Transition>

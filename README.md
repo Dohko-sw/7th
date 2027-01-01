@@ -1,4 +1,4 @@
-# 7th 0.9.9.6
+# 7th 0.9.9.7
 
 7th permet de faire tourner sur PC (Windows 11, 64 bits) un titre Xbox Series
 que vous possédez déjà. Il apporte son propre launcher, un panneau de réglages
@@ -85,7 +85,25 @@ voit marcher et conduire les autres joueurs, et on peut monter à plusieurs dans
 un véhicule. Les joueurs proches partagent les mêmes passants ; `/pnj` dans le
 chat coupe ce partage s'il pose problème.
 
-**Nouveau dans la 0.9.9.6 :**
+**Nouveau dans la 0.9.9.7 :**
+
+- **Courses et activités :** braquage, affrontement, contrôle, course au butin, dernier debout et le
+  magot, de 2 à 12 joueurs, seul ou en équipes. Courses avec voiture prêtée, louée ou la vôtre.
+- **Braquages :** avec un sac, vous videz les bijouteries et les banques, puis vous revendez le butin à
+  Yasmani. Il vend aussi les sacs et les outils.
+- **Livraisons :** le butin se transporte en voiture ou en camion avec remorque. Les autres joueurs
+  peuvent le voler en route.
+- **Bases de groupe :** une tablette avec ses améliorations (stockage, membres, gardes, alarme) et des
+  raids entre groupes. Un raid réussi prend 5 % du butin au plus, puis la base est protégée 24 heures.
+- **Logements :** dans un même immeuble, chacun achète son appartement. Le garage s'ouvre en voiture et
+  montre tous vos véhicules.
+- **Vêtements :** chaque pièce s'enlève et se remet dans le menu **F5**.
+- **Menus :** avec la génération d'images, le décor ne traverse plus nos panneaux.
+
+Ces nouveautés en ligne ont été testées avec des joueurs simulés, pas encore à plusieurs dans le vrai jeu.
+Les activités et les courses ont besoin d'un lieu préparé par un administrateur.
+
+**Depuis la 0.9.9.6 :**
 
 - **Stabilité :** des plantages connus du jeu sont évités, comme certains arrêts à l'écran titre ou après une
   longue session. Les sauvegardes ne devraient plus échouer quand la mémoire vidéo est pleine.
@@ -220,7 +238,7 @@ administrateurs du serveur. Un joueur les visite, les achète et les utilise.
 ## Installation
 
 1. Sur la page [Releases](https://github.com/Dohko-sw/7th/releases),
-   téléchargez `7th-0.9.9.6-windows-x64.zip`.
+   téléchargez `7th-0.9.9.7-windows-x64.zip`.
 2. Dézippez-le dans un dossier à lui, par exemple `C:\Jeux\7th`. Évitez
    `Program Files` : le launcher écrit à côté de lui.
 3. Ouvrez `7th-launcher.exe`. Au premier lancement, il vous demande :
@@ -237,7 +255,7 @@ Vos fichiers du jeu ne sont ni copiés ni modifiés, et la sauvegarde d'origine
 reste à sa place.
 
 Vous avez la 0.9.6 ou une version plus récente ? Le launcher vous propose la mise à jour. Depuis
-la 0.9.5, dézippez la 0.9.9.6 par-dessus : vos réglages et vos sauvegardes restent en place.
+la 0.9.5, dézippez la 0.9.9.7 par-dessus : vos réglages et vos sauvegardes restent en place.
 
 Windows peut afficher « Windows a protégé votre ordinateur », car les
 exécutables ne sont pas signés. Vérifiez d'abord que votre téléchargement est
@@ -245,7 +263,7 @@ intact : dans PowerShell, cette commande doit donner la même valeur que
 `SHA256SUMS.txt`, publié avec la release.
 
 ```powershell
-Get-FileHash .\7th-0.9.9.6-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\7th-0.9.9.7-windows-x64.zip -Algorithm SHA256
 ```
 
 **Prérequis :** Windows 11 64 bits et une carte compatible DirectX 12 Ultimate.

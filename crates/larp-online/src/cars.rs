@@ -91,7 +91,7 @@ pub struct CarInfo {
     pub model: Option<Model>,
     /// Where it was a moment ago, between two known poses.
     pub pose: Option<Pose>,
-    /// Where it is now, as far as its last speed says.
+    /// Where it is now, as far as its last speed and its bend say.
     pub ahead: Option<Pose>,
     pub condition: Option<Condition>,
     /// What it was painted since it was made.
@@ -115,6 +115,8 @@ pub struct View {
     pub passers: usize,
     /// Whose each vehicle of the others is.
     pub owners: BTreeMap<u16, u16>,
+    /// The trailers the others' trucks pull ([`crate::tow`]).
+    pub tows: BTreeMap<u16, u16>,
 }
 
 impl View {
@@ -202,6 +204,15 @@ impl Colours {
 pub struct Cars {
     /// Another player is close: the one ridden in is sent more often.
     pub close: bool,
+    /// Those that stand in a garage: each game has its own, and none is shared ([`crate::homes`]).
+    pub shut: BTreeSet<Entity>,
+    /// The trailer behind the truck the player drives: it goes with it, pose for pose.
+    pub(crate) tows: Option<Entity>,
+    /// A trailer asked for, to go behind it.
+    wanted: Option<u16>,
+    /// Those of a delivery: none of them is one too many, and left behind they go
+    /// ([`crate::haul`]).
+    pub(crate) keeps: BTreeSet<Entity>,
     mine: Vec<Mine>,
     copies: BTreeMap<u16, Copy>,
     orphans: Vec<u32>,
@@ -295,6 +306,30 @@ impl Cars {
         }
     }
 
+    /// One the player did not get in: a trailer, or a truck made for them.
+    pub(crate) fn own(&mut self, g: &mut impl Game, now: u64, car: Entity, out: &mut Vec<Outgoing>) {
+        if let Some(model) = g.model_of(car).filter(|_| self.net_of(car).is_none() && !self.is_mine(car)) {
+            g.keep_vehicle(car, false);
+            self.claim(g, now, car, model, false, out);
+        }
+    }
+
+    /// Someone else's trailer, for the truck the player drives.
+    pub(crate) fn take_over(&mut self, net: u16, out: &mut Vec<Outgoing>) {
+        self.wanted = Some(net);
+        out.push(Outgoing::Take { net });
+    }
+
+    pub(crate) fn is_mine(&self, car: Entity) -> bool {
+        self.mine.iter().any(|m| m.car == car && !m.street)
+    }
+
+    /// Every vehicle the server knows of that is here, with its number.
+    pub(crate) fn all(&self) -> Vec<(Option<u16>, Entity)> {
+        let mine = self.mine.iter().filter(|m| !m.street).map(|m| (m.net, m.car));
+        mine.chain(self.copies.iter().filter(|c| c.1.ready).filter_map(|(net, c)| Some((Some(*net), c.car?)))).collect()
+    }
+
     fn claim(&mut self, g: &mut impl Game, now: u64, car: Entity, model: u64, street: bool, out: &mut Vec<Outgoing>) {
         self.next_local = self.next_local.wrapping_add(1).max(1);
         let local = self.next_local;
@@ -328,8 +363,13 @@ impl Cars {
             }
         }
         // The game may have its own back.
+        let ped = g.player_ped();
         for m in std::mem::take(&mut self.mine) {
-            if !m.street && g.entity_exists(m.car) {
+            let sat_in = ped.is_some_and(|p| g.vehicle_of(p) == Some(m.car));
+            if self.keeps.contains(&m.car) && !sat_in && g.entity_exists(m.car) {
+                // It is made again when it is known who has it.
+                g.delete_vehicle(m.car);
+            } else if !m.street && g.entity_exists(m.car) {
                 g.let_go(m.car);
             }
         }
@@ -504,7 +544,8 @@ impl Cars {
                 continue;
             };
             // Not at its wheel: one of the street, given to this game.
-            let street = g.vehicle_of(ped) != Some(car);
+            let wanted = self.wanted.take_if(|w| *w == net).is_some();
+            let street = g.vehicle_of(ped) != Some(car) && !wanted;
             if street && !c.ready {
                 self.bin.add(now, car);
                 out.push(Outgoing::Release { net });
@@ -530,18 +571,23 @@ impl Cars {
             out.push(Outgoing::Release { net });
         }
         // Gone from this game, left far behind, or one too many.
-        let own = || self.mine.iter().filter(|m| !m.street);
+        let own = || self.mine.iter().filter(|m| !m.street && !self.keeps.contains(&m.car));
         let oldest = (own().count() > MINE_KEPT).then(|| own().map(|m| m.used_at).min()).flatten();
         self.mine.retain(|m| {
             let there = g.entity_exists(m.car);
             let far = there && g.coords(m.car).is_some_and(|p| apart(p, at) > LEFT_BEHIND_M);
-            let extra = !m.street && Some(m.used_at) == oldest && m.used_at != now;
+            let kept = self.keeps.contains(&m.car) || self.tows == Some(m.car);
+            let extra = !m.street && !kept && Some(m.used_at) == oldest && m.used_at != now;
             // Not answered yet: the answer would find nobody.
             if (there && !far && !extra) || m.net.is_none() && there {
                 return true;
             }
             out.extend(m.net.map(|net| Outgoing::Release { net }));
-            if there && !m.street {
+            if there && kept {
+                // Made again where it stood, for whoever comes there.
+                g.hide_vehicle(m.car, true);
+                self.bin.add(now, m.car);
+            } else if there && !m.street {
                 g.let_go(m.car);
             }
             false
@@ -743,6 +789,9 @@ impl Cars {
         let Some(seat) = seat.map(|s| s as i8) else { return };
         let known = self.mine.iter().any(|m| m.car == car) || self.copies.values().any(|c| c.car == Some(car));
         if !known {
+            if self.shut.contains(&car) {
+                return;
+            }
             if seat == DRIVER
                 && let Some(model) = g.model_of(car)
             {
@@ -855,10 +904,20 @@ impl Cars {
 
     /// The poses of mine.
     fn send(&mut self, g: &mut impl Game, now: u64, riding: Option<Entity>, out: &mut Vec<Outgoing>) {
+        // What is pulled goes out with what pulls it, or the one would lag behind the other.
+        let pulls = riding.is_some_and(|car| {
+            let every = if self.close { CLOSE_EVERY_MS } else { MOVES_EVERY_MS };
+            self.mine.iter().any(|m| m.car == car && m.net.is_some() && m.sent.is_none_or(|s| now.saturating_sub(s.1) >= every))
+        });
         for m in &mut self.mine {
             let Some(net) = m.net else { continue };
             let since = m.sent.map_or(u64::MAX, |s| now.saturating_sub(s.1));
+            let pulled = self.tows == Some(m.car) && riding.is_some();
+            if pulled && !pulls {
+                continue;
+            }
             let every = match () {
+                _ if pulled => 0,
                 _ if m.street => STREET_EVERY_MS,
                 _ if self.close && riding == Some(m.car) => CLOSE_EVERY_MS,
                 _ => MOVES_EVERY_MS,
@@ -868,7 +927,8 @@ impl Cars {
             }
             let (Some(pos), Some(rot)) = (g.coords(m.car), g.rotation(m.car)) else { continue };
             let vel = g.velocity(m.car).unwrap_or_default();
-            let moved = riding == Some(m.car)
+            let moved = pulled
+                || riding == Some(m.car)
                 || vel.iter().any(|v| v.abs() > 0.2)
                 || m.sent.is_none_or(|(p, _)| p.pos.iter().zip(&pos).any(|(a, b)| (a - b).abs() > 0.05));
             if !moved && since < STANDS_EVERY_MS {
@@ -974,7 +1034,10 @@ impl Wheels {
         self.at = Some(now);
         self.carried = !aboard && from_me > if self.carried { CARRY_M.1 } else { CARRY_M.0 };
         self.inside = (self.inside + if aboard { dt } else { -dt }).clamp(0.0, 1.0);
-        let to = &if self.carried { *pose } else { between(ahead, pose, self.inside) };
+        // The smooth line is a moment late, metres of it at speed: one goes over to it little by little,
+        // or a car that comes nearer would jump there.
+        let late = ((from_me - CARRY_M.0) / CARRY_M.0).clamp(0.0, 1.0);
+        let to = &between(ahead, pose, if self.carried { late } else { self.inside });
         let rate = self.rate(now, pose.heading);
         let wrote = self.wrote.take();
         let d = [to.pos[0] - own.pos[0], to.pos[1] - own.pos[1], to.pos[2] - own.pos[2]];
@@ -1406,6 +1469,26 @@ mod tests {
         // Far from the player it is placed; far off its pose too.
         assert!(w.step(13_000, &own, &pose(170.0, 9.0), &pose(170.0, 9.0), 70.0, false).place.is_some());
         assert!(w.step(13_016, &own, &pose(300.0, 9.0), &pose(300.0, 9.0), 10.0, false).place.is_some());
+    }
+
+    #[test]
+    fn one_that_comes_nearer_at_speed_does_not_jump_where_it_is_no_longer_placed() {
+        // 70 m/s, and what is smooth 70 ms late: 4.9 m between the two.
+        let mut w = Wheels::default();
+        let mut own = Body { pos: [-5.0, 0.0, 10.0], on_wheels: true, ..Body::default() };
+        let (mut last, mut carried): (Option<f32>, Vec<bool>) = (None, vec![]);
+        for i in 0..200 {
+            let x = i as f32 * 70.0 * 0.016;
+            let a = w.step(i * 16, &own, &pose(x - 4.9, 70.0), &pose(x, 70.0), 130.0 - i as f32 * 0.5, false);
+            own.pos = a.place.unwrap_or(own.pos);
+            own.vel = a.velocity.unwrap();
+            own.pos[0] += own.vel[0] * 0.016;
+            let off = own.pos[0] - x;
+            assert!(last.is_none_or(|l| (off - l).abs() < 0.2), "{i}: from {last:?} to {off}");
+            last = Some(off);
+            carried.push(w.carried);
+        }
+        assert!(carried[0] && !carried[199]);
     }
 
     #[test]

@@ -27,9 +27,12 @@ fn mark_of(row: Row) -> Option<Mark> {
     Some(match row {
         Row::Open(Page::Walk) => Mark::Walk,
         Row::Open(Page::Mood) => Mark::Face,
+        Row::Open(Page::Clothes) => Mark::Shirt,
+        Row::Open(Page::Sack) => Mark::Bag,
         Row::Open(Page::Group) | Row::Write(crate::hub::Field::Create) => Mark::People,
         Row::Open(Page::Invites | Page::Reply(_)) => Mark::Letter,
         Row::Open(Page::Activities) | Row::Heist | Row::Soon(_) => Mark::Flag,
+        Row::Haul => Mark::Car,
         Row::Open(Page::Invite) | Row::Near(_) => Mark::Person,
         Row::Open(Page::Leave) | Row::Leave | Row::Exclude(_) => Mark::Door,
         Row::Write(_) => Mark::Pen,
@@ -128,6 +131,7 @@ pub(crate) fn paint(p: &mut Painter, h: &mut Hub, now: u64) {
             end: match row {
                 _ if h.is_on(row) => End::Chosen,
                 Row::Open(_) => End::Opens,
+                Row::Piece(slot) => h.known.clothes.iter().find(|p| p.slot == slot && !p.stays).map_or(End::Nothing, |p| End::Switch(p.on)),
                 _ => End::Nothing,
             },
             quiet: matches!(row, Row::Nothing(_) | Row::Soon(_)),
@@ -354,7 +358,7 @@ mod tests {
         let mut long = known(true, 4);
         long.party.group.as_mut().unwrap().name = "Les Grands Rôdeurs du Nord-Ouest".into();
         painted(&mut hub(Page::Group, 0, long), (1920, 1080));
-        for page in [Page::Root, Page::Group, Page::Invite, Page::Invites, Page::Reply(12), Page::Leave, Page::Activities] {
+        for page in [Page::Root, Page::Clothes, Page::Sack, Page::Group, Page::Invite, Page::Invites, Page::Reply(12), Page::Leave, Page::Activities] {
             painted(&mut hub(page, 0, known(true, 4)), (1920, 1080));
         }
     }
@@ -383,6 +387,8 @@ mod tests {
             k.party.group.as_mut().unwrap().name = "Les Grands Rôdeurs du Nord-Ouest".into();
             paint(p, &mut hub(Page::Group, 1, k), 10_000);
         });
+        shot("8-clothes", false, Page::Clothes, 2, None, false);
+        shot("8-sack", false, Page::Sack, 0, None, false);
         shot("8-moods", false, Page::Mood, 14, None, false);
         shot("8-invitation", false, Page::Reply(12), 0, None, true);
         crate::ui::tests::shots("8-notices", |p| {

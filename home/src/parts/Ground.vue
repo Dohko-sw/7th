@@ -1,12 +1,12 @@
-<script setup lang="ts" generic="S extends Step | MapStep">
+<script setup lang="ts" generic="S extends Step | MapStep | TrackStep">
 // What frames a drawing over the world from above: its steps on the left, the way it is seen on the right.
 import { Check, LogOut, Redo2, Scan, Undo2, type LucideIcon } from 'lucide-vue-next'
 import { computed } from 'vue'
-import type { MapStep, Step } from '@/messages'
+import type { MapStep, Step, TrackStep } from '@/messages'
 import Switch from '@/parts/Switch.vue'
 import { lay } from '@/store'
 
-export interface Stage<S> { is: S; icon: LucideIcon; label: string; about: string; says: string; done: boolean }
+export interface Stage<S> { is: S; icon: LucideIcon; label: string; about: string; says: string; done: boolean; /** One may go on without. */ free?: boolean }
 const props = defineProps<{ title: string; steps: Stage<S>[]; view: { step: S; undo: boolean; redo: boolean; top: boolean }; keys?: [string, string][] }>()
 defineEmits<{ leave: [] }>()
 const step = computed(() => props.steps.find((s) => s.is === props.view.step) ?? props.steps[0])
@@ -24,7 +24,7 @@ const KEYS: [string, string][] = [
       <h1>{{ title }}</h1>
       <button class="button square" title="Quitter" @click="$emit('leave')"><LogOut size="1.25rem" /></button>
     </header>
-    <nav>
+    <nav :class="{ four: steps.length === 4 }">
       <button v-for="s in steps" :key="s.is" :class="{ on: s.is === view.step }" @click="lay({ do: 'step', step: s.is })">
         <component :is="s.icon" size="1.375rem" /><b>{{ s.label }}</b>
         <Check v-if="s.done" class="done" size="1rem" />
@@ -84,6 +84,9 @@ nav {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 0.5rem;
+}
+nav.four {
+  grid-template-columns: repeat(4, 1fr);
 }
 nav button {
   position: relative;

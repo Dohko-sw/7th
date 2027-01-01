@@ -1,9 +1,10 @@
 // What the screens of the activities share: the one in view, the one on top of it, what is asked.
 import { computed, reactive } from 'vue'
 import { timer } from '../../format'
-import { askLobby, loadLobby, state, type Room } from '../../store'
+import { askLobby, loadLobby, state, type Kind, type Room } from '../../store'
+import { KINDS, kindOf } from './kinds'
 
-export type Layer = { kind: 'make'; group: boolean } | { kind: 'room'; id: number }
+export type Layer = { kind: 'make'; group: boolean; what?: Kind } | { kind: 'room'; id: number }
 
 export const act = reactive({
   tab: 'home' as 'home' | 'rooms',
@@ -16,13 +17,19 @@ export const act = reactive({
 })
 
 export const mine = computed(() => state.lobby?.mine ?? null)
+/** The most teams of an activity there is a map for; 0: there is none. A race needs a track. */
+export const teamsOf = (kind: Kind): number =>
+  kind === 'race' ? Math.min(1, state.lobby?.tracks ?? 0) : Math.max(0, ...(state.lobby?.maps ?? []).flatMap((m) => m.plays.filter((p) => p[0] === kind).map((p) => p[1])))
+export const playable = computed(() => KINDS.filter((k) => teamsOf(k.is)))
 /** Said instead of the rest while nothing can be played. */
 export const noMaps = computed(() => {
-  if (state.lobby?.maps.length !== 0) return ''
-  return `Aucune map pour l'instant.${state.lobby.admin ? ' Crée la première : F6, puis Activités.' : ''}`
+  if (!state.lobby || playable.value.length) return ''
+  return `Aucune map ni circuit pour l'instant.${state.lobby.admin ? ' Crée le premier : F6, puis Activités.' : ''}`
 })
-/** One is in one room at a time, and nothing is played without a map. */
-export const free = computed(() => !!state.lobby && !mine.value && !noMaps.value && !act.busy)
+/** One is in one room at a time. */
+export const free = computed(() => !!state.lobby && !mine.value && !act.busy)
+/** And none is made without a map. */
+export const mayMake = computed(() => free.value && !noMaps.value)
 
 export function open(layer: Layer | null): void {
   // Enter must not press again what is now under it.
@@ -67,13 +74,14 @@ export async function enter(what: string, data: object = {}): Promise<void> {
 export const count = (n: number, one: string): string => `${n} ${one}${n > 1 ? 's' : ''}`
 /** 90 s as 1 min 30. */
 export const lasting = (s: number): string => `${Math.floor(s / 60)} min${s % 60 ? ` ${String(s % 60).padStart(2, '0')}` : ''}`
-/** Players of a side at most. */
-export const MOST = 6
-/** Those who attack, then those who defend. */
-const sides = (r: Room): [number, number] => (r.sides?.[0] ? r.sides : [r.size, r.size])
-export const places = (r: Room): number => sides(r)[0] + sides(r)[1]
-export const versus = (r: Room): string => sides(r).join(' contre ')
-export const mapOf = (r: Room): string => r.map ?? 'Map au hasard'
+export const sum = (all: number[]): number => all.reduce((n, x) => n + x, 0)
+export const places = (r: Room): number => sum(r.sides)
+/** 3 contre 3 contre 3, or 8 joueurs. */
+export const versus = (sides: number[]): string => (sides.length > 1 ? sides.join(' contre ') : count(sides[0] ?? 0, 'joueur'))
+/** One alone may race, against the clock. */
+export const least = (r: Room): number => (r.kind === 'race' ? 1 : Math.max(2, r.sides.length))
+export const nameOf = (r: Room): string => kindOf(r.kind).name
+export const mapOf = (r: Room): string => (r.race ? (r.race.track ?? 'Circuit au hasard') : (r.map ?? 'Map au hasard'))
 export const full = (r: Room): boolean => r.players.length >= places(r)
 
 /** Where a room is, in one sentence. */

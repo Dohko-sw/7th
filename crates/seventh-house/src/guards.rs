@@ -4,7 +4,7 @@
 use crate::talk::Site;
 
 /// Nobody has more than this.
-pub const MOST: usize = 12;
+pub const MOST: usize = 16;
 /// Beside the door, and before it.
 const BESIDE_M: f32 = 1.8;
 const BEFORE_M: f32 = 0.9;
@@ -64,13 +64,24 @@ pub fn kit(tier: u8) -> Kit {
     Kit { models, weapon, accuracy }
 }
 
+/// What they hold and how well they aim, for a player.
+pub fn arms(tier: u8) -> String {
+    let k = kit(tier);
+    let weapon = match k.weapon {
+        PISTOL => "Pistolet",
+        MACHINE_PISTOL => "Pistolet-mitrailleur",
+        _ => "Fusil d'assaut",
+    };
+    format!("{weapon}, précision {} %", k.accuracy)
+}
+
 /// How large its grounds are, in m².
 pub fn area(zone: &[[f32; 3]]) -> f32 {
     let next = |i: usize| zone[(i + 1) % zone.len()];
     (zone.iter().enumerate().map(|(i, a)| a[0] * next(i)[1] - next(i)[0] * a[1]).sum::<f32>() / 2.0).abs()
 }
 
-fn how_many(site: Option<&Site>, tier: u8) -> usize {
+fn how_many(site: Option<&Site>, tier: u8, more: usize) -> usize {
     let size = match site.filter(|s| s.zone.len() >= 3).map(|s| area(&s.zone)) {
         None => 2,
         Some(a) if a < 500.0 => 3,
@@ -78,12 +89,12 @@ fn how_many(site: Option<&Site>, tier: u8) -> usize {
         Some(a) if a < 4_000.0 => 6,
         Some(_) => 8,
     };
-    (size + tier.saturating_sub(1) as usize / 2).min(MOST)
+    (size + tier.saturating_sub(1) as usize / 2 + more).min(MOST)
 }
 
-/// `door`: as in [`crate::talk::Home`].
-pub fn posts(door: [f32; 4], site: Option<&Site>, tier: u8) -> Vec<Post> {
-    let most = how_many(site, tier);
+/// `door`: as in [`crate::talk::Home`]. `more`: those the group added ([`crate::perks::guards`]).
+pub fn posts(door: [f32; 4], site: Option<&Site>, tier: u8, more: usize) -> Vec<Post> {
+    let most = how_many(site, tier, more);
     let ahead = |h: f32| [-h.sin(), h.cos()];
     let right = |h: f32| [h.cos(), h.sin()];
     let beside = |p: [f32; 4], along: f32, side: f32| {
@@ -98,8 +109,14 @@ pub fn posts(door: [f32; 4], site: Option<&Site>, tier: u8) -> Vec<Post> {
         let clear = |p: &Post| site.and_then(|s| s.exit).map_or(0.0, |e| (e[0] - p.at[0]).hypot(e[1] - p.at[1]));
         all.push(if clear(&sides[0]) >= clear(&sides[1]) { sides[0] } else { sides[1] });
     }
+    let Some(site) = site.filter(|s| s.zone.len() >= 3) else {
+        // No grounds: the others before the door, two by two.
+        let rows = (1..).flat_map(|n| [1.0, -1.0].map(|side| beside(door, BEFORE_M + 2.0 * n as f32, side * (BESIDE_M + 0.6 * n as f32))));
+        all.extend(rows.take(more));
+        all.truncate(most);
+        return all;
+    };
     all.truncate(most);
-    let Some(site) = site.filter(|s| s.zone.len() >= 3) else { return all };
     let zone = &site.zone;
     let edges: Vec<([f32; 3], [f32; 3], f32)> = (0..zone.len())
         .map(|i| (zone[i], zone[(i + 1) % zone.len()]))
@@ -143,11 +160,14 @@ mod tests {
 
     #[test]
     fn larger_grounds_and_a_better_name_have_more_of_them() {
-        assert_eq!(posts(DOOR, None, 1).len(), 2);
-        let n = |x: f32, y: f32, tier| posts(DOOR, Some(&yard(x, y)), tier).len();
+        assert_eq!([0, 2, 4, 6].map(|more| posts(DOOR, None, 1, more).len()), [2, 4, 6, 8]);
+        let n = |x: f32, y: f32, tier| posts(DOOR, Some(&yard(x, y)), tier, 0).len();
         assert_eq!([n(30.0, 15.0, 1), n(40.0, 30.0, 1), n(60.0, 50.0, 1), n(100.0, 80.0, 1)], [3, 4, 6, 8]);
         assert_eq!([n(100.0, 80.0, 3), n(100.0, 80.0, 5), n(100.0, 80.0, 7)], [9, 10, 11]);
-        assert!((1..=7).all(|t| n(300.0, 300.0, t) <= MOST));
+        let more = [0, 2, 4, 6].map(|more| posts(DOOR, Some(&yard(60.0, 50.0)), 1, more).len());
+        assert_eq!(more, [6, 8, 10, 12]);
+        assert!((1..=7).all(|t| posts(DOOR, Some(&yard(300.0, 300.0)), t, 6).len() <= MOST));
+        assert_eq!((arms(1), arms(7)), ("Pistolet, précision 12 %".into(), "Fusil d'assaut, précision 45 %".into()));
     }
 
     #[test]
@@ -157,7 +177,7 @@ mod tests {
         let mut back = site.clone();
         back.zone.reverse();
         for site in [site, back] {
-            let all = posts(DOOR, Some(&site), 7);
+            let all = posts(DOOR, Some(&site), 7, 4);
             for p in &all {
                 assert!(site.holds(p.at), "{p:?}");
                 let off = |q: [f32; 4]| (q[0] - p.at[0]).hypot(q[1] - p.at[1]);
@@ -178,7 +198,7 @@ mod tests {
     fn grounds_that_are_a_line_or_a_point_break_nothing() {
         for zone in [vec![[1.0, 1.0, 0.0]; 4], vec![[0.0, 0.0, 0.0], [9.0, 0.0, 0.0], [4.0, 0.0, 0.0]]] {
             let site = Site { zone, ..Site::default() };
-            assert!((1..=7).all(|t| posts(DOOR, Some(&site), t).iter().all(|p| p.at.iter().all(|v| v.is_finite()))));
+            assert!((1..=7).all(|t| posts(DOOR, Some(&site), t, 6).iter().all(|p| p.at.iter().all(|v| v.is_finite()))));
         }
     }
 

@@ -2028,13 +2028,15 @@ fn asked_tags(mut tags: [abi::ResourceTag; 6], letterboxed: bool, interface_alph
     (tags, 4 + u32::from(interface_alpha) + u32::from(letterboxed))
 }
 
+/// The coverage holds the title's interface and what we painted over it: the title's own plane beside
+/// it would tell the generator that our panels are a part of the scene.
 fn interface_inputs<U>(
     has_hudless: bool,
     ui: Option<U>,
     coverage: Option<Arc<ID3D12Resource>>,
 ) -> (Option<U>, Option<Arc<ID3D12Resource>>, bool) {
-    let ui = ui.filter(|_| has_hudless);
     let coverage = coverage.filter(|_| has_hudless);
+    let ui = ui.filter(|_| has_hudless && coverage.is_none());
     let recomposed = ui.is_some() || coverage.is_some();
     (ui, coverage, recomposed)
 }
@@ -2283,9 +2285,10 @@ pub(crate) fn tag_on_list(
     });
     let hudless_fmt = hudless_with_fmt.as_ref().map(|(_, fmt)| *fmt);
     let hudless = hudless_with_fmt.map(|(color, _)| color);
-    let (ui_capture, coverage, recomposed) =
-        interface_inputs(hudless.is_some(), crate::hudless::presented_ui(shown, size), coverage);
-    let ui_fmt = ui_capture.as_ref().map(|(_, _, fmt)| *fmt);
+    let ui_capture = crate::hudless::presented_ui(shown, size);
+    // Told even when the coverage goes in its place: a panel that opens changes no option.
+    let ui_fmt = ui_capture.as_ref().filter(|_| hudless.is_some()).map(|(_, _, fmt)| *fmt);
+    let (ui_capture, coverage, recomposed) = interface_inputs(hudless.is_some(), ui_capture, coverage);
     let mut inputs = crate::dlssfg::for_streamline(takes_inputs(asked_now, frame));
     let formats = normalize_dlssg_formats(
         shown_format,
@@ -4328,6 +4331,7 @@ mod menu_pause_tests {
         };
         assert_eq!(given(true, None, Some(alpha())), (false, true, true));
         assert_eq!(given(true, Some(1), None), (true, false, true));
+        assert_eq!(given(true, Some(1), Some(alpha())), (false, true, true), "our panels are in the coverage alone");
         assert_eq!(given(true, None, None), (false, false, false));
         assert_eq!(given(false, Some(1), Some(alpha())), (false, false, false));
     }

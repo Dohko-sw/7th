@@ -318,6 +318,36 @@ A home or a base may be split in up to 16 flats (`Site.flats`, `talk::Flat`), ea
   `home_flats`; it cannot be bought, drawn or deleted by itself and does not count among the homes.
   A game is told of the flats only where it has something to do with them (`Home.flats`, `Home.of`).
 
+## Buildings where anyone buys a flat
+
+Unlike the flats above, which an owner gives, these are sold to everyone: the same flat to as many
+players as want it, each having their own behind the same door.
+
+- **The building** (`talk::Home.block`, `seventh_house::block::Block`) has up to 8 interiors, each
+  with its price, and the garages that may go with them. It is nobody's and has no interior of its
+  own (`NO_SHELL`). An administrator draws it from above like a base (F6, `parts/BlockSale.vue`):
+  the entrance, the garage's point and the way out.
+- **A flat of it** (`Home.unit`) is a home like any other for keys, storage, doorbell and resale: one
+  by player and by building. `est.take` buys it with its garage, `est.bay` adds or changes the
+  garage, `est.look` shows an interior before. Being a home, it is an instance of its own.
+- **The garage is an interior too** (`Home.bay`, `block::BAYS`): simple for 3 vehicles, équipé for 1,
+  de luxe for 2. They are part of the program (`ready/garages.rs`), under negative numbers
+  (`shell_of`), so their places never move. The rooms of a hotel are ordinary ready-made interiors
+  (`ready/hotel.rs`).
+- **Driving in**: `garage.in` at the wheel puts the vehicle away and sends the player inside; the
+  server says what stands there (`Push::Bay`) and which one they came in. Every game makes its own
+  copies (`homes/bay.rs`), still and shared with nobody. The picture stays dark until they all stand.
+- **Driving out**: at the wheel of a copy, accelerating darkens the picture, `garage.out` takes that
+  one out, the server sends the player to the way out, and the vehicle is made around them as it is
+  for any garage. If somebody is in the way it waits, then tries 6.5 and 13 m further. Nothing keeps
+  the picture dark for more than 45 seconds, and a refusal gives it back.
+- **On foot** one goes between the rooms and the garage (`garage.go`) without seeing the streets.
+- **The card at the door** (`modes/Block.vue`): one's own flat, those one has the keys of, who is at
+  home (`block.there`), or the phone on the building's page (`block.phone`).
+
+Checks: `core/inside/tests/blocks.rs` on the server, `homes/tests/bay.rs` in the game, and both
+together in `tick/tests/blocks.rs` (`a_building_over_a_server`, run as the storage's trial).
+
 ## Houses of the map, rent and the estate agent
 
 - **A house of the map** is a home whose interior is `NO_SHELL` (0): nothing of ours is built, one
@@ -346,13 +376,15 @@ A home or a base may be split in up to 16 flats (`Site.flats`, `talk::Flat`), ea
 
 ## The maps of the activities
 
-"Activités" in the administrators' panel (F6) lists the maps of the heist (`seventh_house::heist::Arena`)
+"Activités" in the administrators' panel (F6) lists them (`seventh_house::heist::Arena`)
 and opens the tool of the bases to draw one: the same camera, the same body unseen under it, the same
 way back to where the administrator stood.
 
-- **What is placed**: the zone, where the defenders start, where the attackers start (a place and a
-  heading each), 1 to 8 places of the money, 1 to 6 ways out; then the page asks for the name, the money
-  and the minutes. `Arena::check` says what is missing, in the page and again before it is sent.
+- **What is placed**: the zone and the starts of the first two teams (a place and a heading each), then
+  what one wants of the rest: up to 10 more starts, 8 places of the money, 6 ways out, 5 points to hold.
+  Which activities are played on the map follows from that, and the page says what each of the others
+  lacks (`Arena::playable`). It then asks for the name, the money and the minutes of the heist.
+- **The money is seen** where it is put, as it will lie there in a game (`Homes::money_drawn`).
 - **One tool for both** (`edit/yard.rs`): what a step places is a `Kind`, with how many there may be,
   whether it turns and how it is drawn. The bases' are in `yard.rs`, the maps' in `edit/arena.rs`. Where
   there may be several, a press on the ground adds one, a press on one takes it, and Delete removes the
@@ -363,6 +395,16 @@ way back to where the administrator stood.
 - **Client** (`homes/arena.rs`, with `homes/site.rs` for all the two share): routes `arenas`, `arena.put` and
   `arena.drop`, in the homes' lane, each answered with all the maps. Once one is kept the list is shown again.
 - **Not seen in the game yet.**
+
+### The tracks of the races
+
+Drawn with the same tool (`edit/track.rs`): the list of the maps has a button to theirs. First the
+start, with the 12 places of the grid behind it, then the gates, numbered, each turned the way one
+comes from until it is turned by hand. A click on the line between two gates puts one there, a gate
+is dragged, widened (6 to 60 m) and removed, and Ctrl Z takes back. A track comes back to its
+start, or ends at its last gate. Then its name, the prize, and for a circuit the most laps one may
+ask for. 2 to 60 gates, 15 m apart at least, 200 m to 40 km. Routes `tracks`, `track.put` and
+`track.drop`, as the maps'.
 
 ## Furniture one uses
 

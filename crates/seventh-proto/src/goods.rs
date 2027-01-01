@@ -12,7 +12,7 @@ const MARK: u64 = 0x7368;
 const WHOLE: u64 = 4;
 
 /// The articles, by the names they are sold under, and the game's own model for each.
-pub const ARTICLES: [(&str, &str); 18] = [
+pub const ARTICLES: [(&str, &str); 33] = [
     ("Eau", "prop_am_water_raine_bottle_01a"),
     ("Soda", "prop_am_soda_ecola_can_01a"),
     ("Barre chocolatée", "prop_am_snack_candy_bar_meteorite_01a"),
@@ -31,6 +31,22 @@ pub const ARTICLES: [(&str, &str); 18] = [
     ("Bouteille de rhum", "prop_am_rum_baracoa_bottle_01a"),
     ("Cacahuètes", "prop_am_bowl_nuts_01a"),
     ("Munitions", "prop_am_ammo_box_handgun_01a"),
+    // The fence's: what he sells, then what he buys.
+    ("Petit sac", "prop_am_con_bag_player_rucksack_01a"),
+    ("Sac de sport", "prop_am_con_bag_player_duffle_01a"),
+    ("Grand sac", "prop_am_backpack_01a"),
+    ("Pied-de-biche", "prop_am_ped_prybar_01a"),
+    ("Pistolet à crocheter", "prop_am_tool_drill_02a"),
+    ("Cloneur de clé", "prop_am_rfidscanner_01a"),
+    ("Perceuse à coffre", "prop_am_tool_drill_01a"),
+    ("Billets marqués", "prop_am_com_cash_pile_used_01a"),
+    ("Bijoux", "prop_am_jewel_necklace_02a"),
+    ("Montre de luxe", "prop_am_jewel_watch_01b"),
+    ("Pierres précieuses", "prop_am_jewel_earring_01b"),
+    ("Lingot d'or", "prop_am_com_cash_pile_used_04a"),
+    ("Herbe", "prop_am_com_drugs_weed_bagged_01a"),
+    ("Cocaïne", "prop_am_com_drugs_coke_bagged_mymy_01a"),
+    ("Pilules", "prop_am_com_drugs_pharma_bagged_01a"),
 ];
 
 /// What the shops sell to wear, and shows in a photo: a tattoo may be under what one has on.

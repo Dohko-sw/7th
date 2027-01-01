@@ -170,6 +170,11 @@ pub enum Kind {
     Parking,
     /// The way out of a heist ([`crate::heist`]).
     Exit,
+    /// A delivery on its way, and what fell of one ([`crate::haul`]).
+    Convoy,
+    Heap,
+    /// Who buys what was taken ([`crate::yas`]).
+    Fence,
 }
 
 impl Kind {
@@ -205,7 +210,10 @@ impl Kind {
             Kind::Police => "Police",
             Kind::Home => "Logement",
             Kind::Exit => "Sortie",
+            Kind::Convoy => "Livraison",
+            Kind::Heap => "Butin au sol",
             Kind::Parking => "Garage",
+            Kind::Fence => "Yasmani",
         }
     }
 
@@ -241,6 +249,9 @@ impl Kind {
             Kind::Hospital => &["blip_hospital", "blip_ambient_hospital", "blip_store_convenience"],
             Kind::Police => &["blip_police_station", "blip_police", "blip_ambient_police", "blip_car"],
             Kind::Parking => &["blip_garage", "blip_store_garage", "blip_car"],
+            Kind::Convoy => &["blip_truck", "blip_delivery", "blip_ambient_delivery", "blip_store_vehicle", "blip_car"],
+            Kind::Heap => &["blip_loot", "blip_bag", "blip_ambient_loot", "blip_cash"],
+            Kind::Fence => &["blip_store_pawn"],
             Kind::Exit => &["blip_race", "blip_activity_race", "blip_waypoint", "blip_store_bank"],
             Kind::Home => &["blip_safehouse", "blip_ambient_safehouse", "blip_home", "blip_house", "blip_property", "blip_real_estate", "blip_motel", "blip_garage"],
         }
@@ -381,6 +392,12 @@ pub(crate) type Sign = (Kind, [f32; 3], String);
 
 /// The signs of the homes, and whether they changed since they were looked at.
 static HOMES: Mutex<(bool, Vec<Sign>)> = Mutex::new((false, Vec::new()));
+/// The fence's, in the city with them.
+static FENCE: Mutex<Option<Sign>> = Mutex::new(None);
+/// What a raid shows ([`crate::raid`]): they blink, and everything else stays.
+static RAID: Mutex<Vec<Sign>> = Mutex::new(Vec::new());
+/// Shown and hidden for so long each.
+const BLINK_MS: u64 = 600;
 /// Those of the heist the player is in, shown instead.
 static HEIST: Mutex<Vec<Sign>> = Mutex::new(Vec::new());
 
@@ -389,6 +406,10 @@ pub(crate) fn set_homes(all: Vec<Sign>) {
     if homes.1 != all {
         *homes = (true, all);
     }
+}
+
+pub(crate) fn set_raid(all: Vec<Sign>) {
+    *RAID.lock().unwrap_or_else(|e| e.into_inner()) = all;
 }
 
 pub(crate) fn set_heist(all: Vec<Sign>) {
@@ -403,10 +424,33 @@ pub(crate) fn set_heist(all: Vec<Sign>) {
     }
 }
 
+/// Something of a delivery: its icon moves, and is not made again each time.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Mark {
+    pub id: i64,
+    pub sign: Sign,
+}
+
+static HAULS: Mutex<(bool, Vec<Mark>)> = Mutex::new((false, Vec::new()));
+
+pub(crate) fn set_hauls(all: Vec<Mark>) {
+    *HAULS.lock().unwrap_or_else(|e| e.into_inner()) = (true, all);
+}
+
+pub(crate) fn set_fence(at: Option<[f32; 3]>) {
+    let sign = at.map(|at| (Kind::Fence, at, Kind::Fence.label().to_string()));
+    let was = std::mem::replace(&mut *FENCE.lock().unwrap_or_else(|e| e.into_inner()), sign.clone());
+    if was != sign {
+        HOMES.lock().unwrap_or_else(|e| e.into_inner()).0 = true;
+    }
+}
+
 pub(crate) struct Atlas {
+    hauls_made: Vec<(Mark, u32)>,
     /// The signs of homes still to put on the map, and those that are.
     homes: VecDeque<Sign>,
     homes_made: Vec<u32>,
+    raid_made: Vec<u32>,
     /// The kinds an icon of was described in the log.
     said_of: HashSet<Kind>,
     tables: Tables,
@@ -463,6 +507,8 @@ impl Atlas {
             made: Vec::new(),
             homes: VecDeque::new(),
             homes_made: Vec::new(),
+            hauls_made: Vec::new(),
+            raid_made: Vec::new(),
             said_of: HashSet::new(),
             sprites: HashMap::new(),
         }
@@ -480,6 +526,9 @@ impl Atlas {
         self.systems_at = 0;
         self.icons = None;
         HOMES.lock().unwrap_or_else(|e| e.into_inner()).0 = true;
+        // None of these is one of the next world's.
+        self.hauls_made.iter_mut().for_each(|m| m.0.id = -1);
+        HAULS.lock().unwrap_or_else(|e| e.into_inner()).0 = true;
     }
 
     /// Once a frame in freeroam, `up` ms after the arrival.
@@ -515,6 +564,8 @@ impl Atlas {
         if up >= ICONS_AFTER_MS && self.queue.is_empty() && self.survey.is_empty() && now < self.places_at {
             self.own_icons(command);
             self.home_icons(command);
+            self.haul_icons(command);
+            self.raid_icons(now, command);
         }
     }
 
@@ -711,7 +762,8 @@ impl Atlas {
             let mut homes = HOMES.lock().unwrap_or_else(|e| e.into_inner());
             if std::mem::take(&mut homes.0) {
                 let heist = HEIST.lock().unwrap_or_else(|e| e.into_inner());
-                self.homes = if heist.is_empty() { &homes.1 } else { &*heist }.iter().cloned().collect();
+                let fence = FENCE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                self.homes = if heist.is_empty() { homes.1.iter().cloned().chain(fence).collect() } else { heist.iter().cloned().collect() };
                 for old in std::mem::take(&mut self.homes_made) {
                     remove(command, old);
                 }
@@ -722,6 +774,52 @@ impl Atlas {
             if let Some(icon) = self.icon(command, kind, at) {
                 named(command, icon, &name);
                 self.homes_made.push(icon);
+            }
+        }
+    }
+
+    fn haul_icons(&mut self, command: Command) {
+        let all = {
+            let mut hauls = HAULS.lock().unwrap_or_else(|e| e.into_inner());
+            if !std::mem::take(&mut hauls.0) {
+                return;
+            }
+            hauls.1.clone()
+        };
+        let made = std::mem::take(&mut self.hauls_made);
+        let (stay, go): (Vec<_>, Vec<_>) = made.into_iter().partition(|(m, _)| all.iter().any(|n| (n.id, n.sign.0) == (m.id, m.sign.0)));
+        go.into_iter().for_each(|(_, icon)| remove(command, icon));
+        self.hauls_made = stay;
+        for mark in all {
+            let (kind, at, name) = &mark.sign;
+            if let Some((was, icon)) = self.hauls_made.iter_mut().find(|m| m.0.id == mark.id) {
+                let v = vector_cells(*at);
+                let _ = command(id::SET_BLIP_COORDS.hash, &[*icon as u64, v[0], v[1]]);
+                if was.sign.2 != *name {
+                    named(command, *icon, name);
+                }
+                *was = mark;
+            } else if let Some(icon) = self.icon(command, *kind, *at) {
+                named(command, icon, name);
+                self.hauls_made.push((mark, icon));
+            }
+        }
+    }
+
+    /// Those of a raid: there, then not, again and again.
+    fn raid_icons(&mut self, now: u64, command: Command) {
+        let shows = now / BLINK_MS % 2 == 0;
+        if shows != self.raid_made.is_empty() {
+            return;
+        }
+        for old in std::mem::take(&mut self.raid_made) {
+            remove(command, old);
+        }
+        let all = if shows { RAID.lock().unwrap_or_else(|e| e.into_inner()).clone() } else { Vec::new() };
+        for (kind, at, name) in all {
+            if let Some(icon) = self.icon(command, kind, at) {
+                named(command, icon, &name);
+                self.raid_made.push(icon);
             }
         }
     }

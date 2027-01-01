@@ -19,7 +19,7 @@ export type Use =
   | 'living' | 'kitchen' | 'dining' | 'bedroom' | 'bathroom' | 'toilet' | 'office' | 'hall' | 'corridor'
   | 'dressing' | 'laundry' | 'storage' | 'garage' | 'games' | 'gym' | 'bar' | 'other'
 export type Mode = 'none' | 'editor' | 'shells' | 'home_edit' | 'card' | 'admins' | 'bases' | 'site' | 'garage' | 'stash'
-  | 'arenas' | 'arena'
+  | 'arenas' | 'arena' | 'tracks' | 'track' | 'drops' | 'block' | 'tablet'
 export type Category =
   | 'living' | 'bedroom' | 'kitchen' | 'food' | 'bathroom' | 'office' | 'storage' | 'lighting'
   | 'electronics' | 'decoration' | 'outdoor' | 'sport' | 'leisure' | 'shop'
@@ -129,10 +129,39 @@ export interface HomeForm {
   /** The tier of reputation it takes, from 1, and what each is called. */
   tier: number
   tiers: string[]
+  /** What the storage of a base that asks for each takes, in kilos. */
+  stores?: number[]
   /** For a day, 0 when it is not for rent; and whether it is for sale. */
   rent: number
   sale: boolean
   shells: ShellCard[]
+  /** A building where flats are sold, and the garages there are to sell; null: it is none. */
+  block: Block | null
+  bays: Bay[]
+}
+/** What is sold in a building: interiors that were drawn, and garages (`bay`, from 1). */
+export interface Block {
+  kinds: { shell: number; price: number }[]
+  bays?: { bay: number; price: number }[]
+}
+export interface Bay { bay: number; name: string; places: number }
+/** Someone's flat in a building. */
+export interface Resident { home: number; who: string }
+/** A building as a player sees it at its door. */
+export interface BlockSays {
+  id: number
+  name: string
+  about: string
+  place: string
+  /** The cheapest flat, and whether one may have a garage. */
+  from: number
+  garages: boolean
+  /** The player's own flat there, and those they have a double of the keys of. */
+  mine: number | null
+  keys: Resident[]
+  /** The others who are at home now; null: not known yet. */
+  there: Resident[] | null
+  admin: boolean
 }
 export interface Card {
   id: number
@@ -174,12 +203,16 @@ export const TERMS = [1, 3, 7]
 /** What is placed outside a base or a home. */
 export type Step = 'zone' | 'doors' | 'door' | 'garage' | 'exit' | 'spots' | 'chest' | 'flats' | 'way' | 'sale'
 /** What is placed on the map of an activity. */
-export type MapStep = 'zone' | 'defence' | 'attack' | 'loot' | 'outs' | 'settings'
+export type MapStep = 'zone' | 'defence' | 'attack' | 'more' | 'loot' | 'outs' | 'points' | 'settings'
+export type TrackStep = 'start' | 'gates' | 'settings'
 export type SiteDo =
-  | { do: 'step'; step: Step | MapStep }
+  | { do: 'step'; step: Step | MapStep | TrackStep }
   | { do: 'undo' | 'redo' | 'delete' | 'clear' | 'all' | 'centre' }
   | { do: 'turn'; by: number }
   | { do: 'top'; on: boolean }
+  /** Of a track: it comes back to its start; and the gate picked, in metres more. */
+  | { do: 'round'; on: boolean }
+  | { do: 'widen'; by: number }
   /** What is placed from there on is for this flat alone. */
   | { do: 'of'; flat: number; step: 'doors' | 'way' | 'chest' }
   | { do: 'add_flat' }
@@ -229,6 +262,8 @@ export interface Base {
   owned: boolean
   /** For groups to buy. */
   base: boolean
+  /** A building where flats are sold: how many interiors, `price` being that of the cheapest. */
+  kinds: number
   zone: boolean
   garage: boolean
   /** How many parking places. */
@@ -245,7 +280,50 @@ export interface Arena {
   /** How many places of the money, and ways out. */
   loot: number
   outs: number
+  /** The names of the activities played on it. */
+  plays: string[]
 }
+/** A drop point of the deliveries: where it is in words, and how far in metres. */
+export interface DropPoint {
+  id: number
+  place: string
+  far: number
+}
+
+/** A track of the races; id 0: a new one. */
+export interface Track {
+  id: number
+  name: string
+  /** The most one may ask for. */
+  laps: number
+  prize: number
+  place: string
+  /** It comes back to its start. */
+  closed: boolean
+  /** Of a lap, in metres. */
+  long: number
+  gates: number
+  /** Its way from above, in metres, the north up. */
+  shape: [number, number][]
+}
+export interface TrackView {
+  step: TrackStep
+  start: boolean
+  gates: number
+  closed: boolean
+  /** The gate picked, or the last, from 1; 0: none. How wide it is, in metres. */
+  gate: number
+  wide: number
+  long: number
+  undo: boolean
+  redo: boolean
+  dirty: boolean
+  top: boolean
+  /** Why it cannot be kept as it is. */
+  refused: string | null
+}
+/** An activity on a map. `teams`, at most; 1: each for themselves; 0: not at all, and what it lacks. */
+export interface Playable { kind: string; name: string; teams: number; lacks: string | null }
 export interface ArenaView {
   step: MapStep
   corners: number
@@ -256,6 +334,10 @@ export interface ArenaView {
   attack: boolean
   loot: number
   outs: number
+  /** Other starts than the first two teams', and the places to hold. */
+  more: number
+  points: number
+  plays: Playable[]
   undo: boolean
   redo: boolean
   dirty: boolean
@@ -280,6 +362,20 @@ export interface Stash {
   whole: boolean
   me: Good[]
   there: Good[]
+}
+/** One kind of it; grams and price are of one. */
+export interface LootGood { what: string; kind: string; name: string; n: number; grams: number; price: number }
+/** room: in grams; 0: there is no bag. */
+export interface LootSide { name: string; load: LootGood[]; room: number }
+/** The loot of a storage, or of the boot of a vehicle, which has nothing else. */
+export interface LootView {
+  name: string
+  boot: boolean
+  take: boolean
+  bag: LootSide
+  there: LootSide
+  /** How to carry away what is there, when one vehicle does not take it. */
+  more?: string
 }
 
 export type Placed = 'floor' | 'wall' | 'ceiling' | 'small'
@@ -312,7 +408,11 @@ export interface Ready {
 export type Push =
   | { push: 'mode'; mode: Mode }
   | ({ push: 'stock' } & Stock)
-  | { push: 'editor'; name: string; view: View }
+  /** stores: what a storage point takes there, in words. */
+  | { push: 'editor'; name: string; view: View; stores?: string }
+  /** For the tablet: the group, and that something of it changed. */
+  | { push: 'party'; party: Party }
+  | { push: 'stirs' }
   /** picture null: the game does not have it. */
   | { push: 'pictures'; pictures: { key: string; picture: string | null }[] }
   | { push: 'studio'; on: boolean; done: number; of: number }
@@ -322,6 +422,7 @@ export type Push =
   | { push: 'home'; home: HomeForm }
   | { push: 'photo'; home: number; photo: string | null }
   | { push: 'card'; card: Card }
+  | { push: 'block'; block: BlockSays }
   | { push: 'admins'; me: string; admins: Admin[] }
   | { push: 'bases'; bases: Base[] }
   | { push: 'site'; view: SiteView }
@@ -329,9 +430,54 @@ export type Push =
   /** The map to be drawn, then what is drawn of it. */
   | { push: 'arena'; arena: Arena }
   | { push: 'drawn'; view: ArenaView }
+  | { push: 'tracks'; tracks: Track[] }
+  | { push: 'track'; track: Track }
+  | { push: 'traced'; view: TrackView }
+  | { push: 'drops'; drops: DropPoint[] }
   | { push: 'garage'; garage: Garage }
   | { push: 'stash'; stash: Stash }
+  | { push: 'loot'; loot: LootView | null }
   | { push: 'told'; text: string; good: boolean }
+
+/** The group as the phone has it too (crates/larp-online/src/phone.rs). */
+export interface Party {
+  me: number
+  most: number
+  group: { id: number; name: string; chief: number; members: { id: number; name: string; level: number; online: boolean }[]; invited: string[] } | null
+}
+export type Right = 'invite' | 'exclude' | 'roles' | 'name' | 'see' | 'spend' | 'base' | 'enter' | 'chest' | 'take'
+/** What the server says of a group (online/server/src/crew.rs), as much of it as the tablet shows. */
+export interface Crew {
+  id: number
+  fame: number
+  tier: number
+  tiers: { name: string; from: number }[]
+  role: number
+  rights: Right[]
+  roles: { role: number; name: string }[]
+  members: { id: number; role: number }[]
+  /** Not for all to see. */
+  money: number | null
+  most: number
+  base: { id: number; name: string; about: string; photo: number; tier: number } | null
+}
+export interface Move { id: number; who: string; kind: string; amount: number; name: string; note: string; at: number }
+/** Mirrors crates/seventh-house/src/raid.rs. Loads are in grams, the shield in seconds. */
+export interface Tablet { tree: PerkNode[]; used: number; room: number; tier: number; guards: number; arms: string; shield: number; raids: Past[] }
+export interface PerkNode {
+  id: string
+  branch: string
+  name: string
+  about: string
+  level: number
+  /** Price and tier of each. */
+  steps: [number, number][]
+  /** What one has at each level, from none. */
+  gives: string[]
+  after: [string, number] | null
+}
+/** took: names and numbers; none: they were pushed back. */
+export interface Past { by: string; at: number; took: [string, number][] }
 
 /** What the page says and waits for nothing. */
 export interface Says {
@@ -346,10 +492,16 @@ export interface Says {
   shells: Record<string, never>
   admins: Record<string, never>
   'home.edit': { id: number }
+  /** The card of a home, from the door of its building. */
+  'home.card': { id: number }
+  /** The phone opens on what is for sale in a building. */
+  'block.phone': { id: number }
   bases: Record<string, never>
   'site.do': SiteDo
   'site.leave': Record<string, never>
   arenas: Record<string, never>
+  tracks: Record<string, never>
+  drops: Record<string, never>
 }
 
 /** What the page asks, and what it is answered. */
@@ -361,7 +513,7 @@ export interface Asks {
   'shell.delete': [{ id: number }, null]
   'shell.place': [{ id: number }, null]
   'home.photo': [Record<string, never>, null]
-  'home.save': [{ id: number; shell: number; name: string; about: string; price: number; here: boolean; base: boolean; tier?: number; rent: number; sale: boolean }, null]
+  'home.save': [{ id: number; shell: number; name: string; about: string; price: number; here: boolean; base: boolean; tier?: number; rent: number; sale: boolean; block?: Block }, null]
   'home.delete': [{ id: number }, null]
   'home.visit': [{ id: number }, null]
   'home.enter': [{ id: number }, null]
@@ -370,17 +522,28 @@ export interface Asks {
   'home.ring': [{ id: number }, null]
   'home.key': [{ id: number; who: string; give: boolean }, null]
   'home.lock': [{ id: number; on: boolean }, null]
-  'site.new': [{ shell?: number; house?: boolean }, null]
+  'site.new': [{ shell?: number; house?: boolean; block?: boolean }, null]
   'site.open': [{ id: number }, null]
   /** A map is drawn with site.do and site.leave, as a base. */
   'arena.new': [Record<string, never>, null]
   'arena.open': [{ id: number }, null]
   'arena.save': [{ name: string; money: number; lasts: number }, null]
   'arena.delete': [{ id: number }, null]
+  'track.new': [Record<string, never>, null]
+  'track.open': [{ id: number }, null]
+  'track.save': [{ name: string; laps: number; prize: number }, null]
+  'track.delete': [{ id: number }, null]
+  /** Where the player stands: a new one, or this one moved there. */
+  'drop.put': [{ id: number | null }, null]
+  'drop.delete': [{ id: number }, null]
+  /** From the tablet: a question of the phone's (crates/larp-online/src/tablet.rs says which). */
+  tab: [{ route: string; data?: object }, unknown]
   'garage.out': [{ id: number }, null]
   'garage.drop': [{ id: number }, null]
   'stash.put': [{ weapon: number } | { item: number; n: number }, null]
   'stash.take': [{ id: number } | { item: number; n: number }, null]
+  'loot.move': [{ what: string; n: number; take: boolean }, null]
+  'loot.pour': [{ take: boolean }, null]
   'admin.set': [{ who: string; on: boolean }, null]
 }
 
@@ -390,10 +553,19 @@ export const MOST_STOREYS = 4
 export const FLIGHTS = [80, 200] as const
 export const MOST_ABOUT = 400
 export const MOST_PRICE = 50_000_000
+/** Interiors sold in one building. */
+export const MOST_KINDS = 8
 /** Parking places outside a home. */
 export const MOST_SPOTS = 8
 /** Of the map of an activity: its places, its money, and its minutes. */
 export const MOST_LOOT = 8
 export const MOST_OUTS = 6
+export const MOST_MORE = 10
+export const MOST_POINTS = 5
 export const ARENA_MONEY = [1_000, 2_000_000] as const
 export const ARENA_MINUTES = [1, 15] as const
+/** Of a track. */
+export const MOST_GATES = 60
+export const GATE_WIDE = [6, 60] as const
+export const MOST_LAPS = 20
+export const MOST_TRACK_PRIZE = 500_000

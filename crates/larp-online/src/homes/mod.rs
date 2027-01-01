@@ -6,11 +6,14 @@
 
 mod act;
 mod arena;
+mod bay;
 mod calls;
+mod drops;
 pub(crate) mod draw;
 mod faces;
 pub(crate) mod garage;
 mod locks;
+mod loot;
 pub(crate) mod guards;
 mod jpeg;
 pub mod page;
@@ -27,11 +30,13 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use seventh_house::base64;
+use seventh_house::block::{bay_of, BlockSays};
 use seventh_house::edit::{Editor, Held, Pointer, Size};
 use seventh_house::finish;
 use seventh_house::heist::{self, Arena};
-use seventh_house::page::{Card, Finish, FromPage, HomeForm, Mode, Push as Tells, Said, Saved, Stock, View};
-use seventh_house::talk::{self, As, Hello, Home, HomeEdit, Id, Owner, Push, SetAdmin, ShellCard, What, MOST_PHOTO, VOID};
+use seventh_house::race::{self, Track};
+use seventh_house::page::{BaySays, Card, Finish, FromPage, HomeForm, Mode, Push as Tells, Said, Saved, Stock, View};
+use seventh_house::talk::{self, As, Hello, Home, HomeEdit, Id, Knows, Owner, Push, Resident, SetAdmin, ShellCard, What, MOST_PHOTO, VOID};
 use seventh_house::Plan;
 use seventh_proto::phone::Call;
 
@@ -169,6 +174,7 @@ pub(crate) struct Homes {
     heard: u64,
     hello: bool,
     all: Vec<Home>,
+    tablet: crate::tablet::Tablet,
     shells: Vec<ShellCard>,
     admins: Vec<talk::Admin>,
     me: String,
@@ -209,8 +215,11 @@ pub(crate) struct Homes {
     near: Vec<String>,
     /// The outside of a base, or a map, being drawn.
     works: Option<site::Works>,
+    /// The money of the map being drawn, as it will lie there.
+    cash: crate::cash::Cash,
     /// The maps of the activities, once the server gave them.
     arenas: Option<Vec<Arena>>,
+    tracks: Option<Vec<Track>>,
     garage: garage::Garage,
     /// What stands on the parking places.
     stands: stands::Stands,
@@ -223,7 +232,14 @@ pub(crate) struct Homes {
     /// The furniture, and what the player does at it.
     acts: act::Acts,
     stash: stash::Stash,
+    loot: loot::Looted,
     guards: guards::Guards,
+    /// The garage of a flat, when the player is in it or leaves it.
+    bay: bay::Bay,
+    /// From one interior straight to another: the streets are not seen in between.
+    within: bool,
+    /// Who is at home in the building whose card is shown, once the server said.
+    there: Option<(i64, Vec<Resident>)>,
     /// The doors of the world.
     locks: locks::Locks,
 }
@@ -260,6 +276,20 @@ fn url(jpeg: &[u8]) -> String {
 }
 
 /// What the tiers of a group's reputation are called.
+/// What a storage point of this interior takes, in words, for who draws it: the group's that buys a
+/// base with it.
+fn stores_say(homes: &[Home], shell: i64) -> String {
+    let all = seventh_house::page::stores();
+    let mut tiers: Vec<usize> = homes.iter().filter(|h| h.base && shell != 0 && h.shell == shell).map(|h| usize::from(h.tier.clamp(1, 7)) - 1).collect();
+    tiers.sort_unstable();
+    tiers.dedup();
+    let kg = |t: usize| seventh_house::perks::kilos(all[t] * seventh_house::loot::KG);
+    match tiers[..] {
+        [] => format!("Stockage : de {} à {}, selon la réputation demandée par la base", kg(0), kg(all.len() - 1)),
+        _ => format!("Stockage : {}", tiers.iter().map(|&t| format!("{} pour une base {}", kg(t), talk::TIERS[t])).collect::<Vec<_>>().join(", ")),
+    }
+}
+
 fn tiers() -> Vec<String> {
     talk::TIERS.map(String::from).to_vec()
 }
@@ -302,7 +332,7 @@ impl Homes {
 
     /// The player is where the interiors are: nothing of the world is around them.
     pub fn away(&self) -> bool {
-        !matches!(self.step, Step::Out | Step::Coming { .. })
+        !matches!(self.step, Step::Out | Step::Coming { .. }) || self.within
     }
 
     /// An administrator draws a home from above: the picture is theirs.
@@ -359,7 +389,8 @@ impl Homes {
                 g.spare(ped, false);
             }
         }
-        self.held = None;
+        (self.held, self.within) = (None, false);
+        self.bay.begin(self.last);
         self.unmark();
         if self.way_out.take().is_some() {
             self.signs();
@@ -387,9 +418,10 @@ impl Homes {
         if !std::mem::take(&mut self.hello) {
             return;
         }
+        self.bay.refused();
         ADMIN.store(false, Ordering::Relaxed);
         self.all.clear();
-        self.arenas = None;
+        (self.arenas, self.tracks) = (None, None);
         self.guards.set(Vec::new());
         crate::atlas::set_homes(Vec::new());
         let mut d = desk();
@@ -416,6 +448,8 @@ impl Homes {
         self.unmark();
         self.locks.clear(g);
         self.stands.clear(g);
+        self.bay.clear(self.last);
+        desk().dark = (0.0, 0);
         self.lost();
     }
 
@@ -423,11 +457,14 @@ impl Homes {
     pub fn world_gone(&mut self, g: &mut impl Game) {
         self.marks.clear();
         self.works_end(g, None);
+        self.cash.world_gone();
         self.garage.clear(g);
         self.cars.world_gone(g);
         self.goods.world_gone(g);
         self.locks = locks::Locks::default();
+        self.loot_world_gone();
         self.stands.world_gone();
+        self.bay.world_gone();
         if self.stay.is_some() {
             self.go_out(g, None);
             self.leave_at = 1;
@@ -467,7 +504,7 @@ impl Homes {
             Push::Admin(on) => {
                 ADMIN.store(on, Ordering::Relaxed);
                 tell(if on { "Tu es maintenant administrateur : la touche F6 ouvre ton panneau." } else { "Tu n'es plus administrateur." });
-                if !on && matches!(d.mode(), Mode::Shells | Mode::HomeEdit | Mode::Admins | Mode::Bases | Mode::Arenas) {
+                if !on && matches!(d.mode(), Mode::Shells | Mode::HomeEdit | Mode::Admins | Mode::Bases | Mode::Arenas | Mode::Tracks | Mode::Drops) {
                     d.show(Mode::None);
                 }
                 if let Some(w) = self.works.as_mut().filter(|_| !on) {
@@ -485,6 +522,8 @@ impl Homes {
                 if plan.is_none() {
                     self.calls.fetch(talk::SHELL_GET, shell, For::Inside { shell }, now);
                 }
+                self.within = self.away();
+                self.bay.begin(now);
                 self.stay = Some(Stay { home, shell, rev, as_, plan });
                 self.step = Step::Coming { since: now };
                 self.falls = 0;
@@ -500,6 +539,7 @@ impl Homes {
                     match as_ {
                         As::Editor if self.in_studio() => "Le studio photo se prépare…",
                         As::Editor => "L'atelier se prépare…",
+                        _ if bay_of(shell).is_some() => "Ton garage s'ouvre…",
                         _ => "On t'ouvre la porte…",
                     }
                     .into(),
@@ -513,8 +553,10 @@ impl Homes {
             }
             Push::RangOff { who } => self.bells.retain(|b| b.0 != who),
             Push::Stash { home, now } => self.stash_changed(home, now),
+            Push::Loot(pile) => self.loot_changed(pile),
             Push::Stands(all) => self.stands.set(all),
             Push::Guards(all) => self.guards.set(all),
+            Push::Bay { home, cars, aboard, waiting } => self.bay.told(home, cars, aboard, waiting),
         }
     }
 
@@ -529,7 +571,7 @@ impl Homes {
 
     /// The vehicles that stand on parking places: nobody opens or shares them.
     pub(crate) fn standing(&self) -> std::collections::BTreeSet<Entity> {
-        self.stands.cars()
+        self.stands.cars().into_iter().chain(self.bay.cars()).collect()
     }
 
     /// The others' guards the player may fight.
@@ -654,9 +696,13 @@ impl Homes {
                 d.answer(n, serde_json::to_value(Saved { id, name }).map_err(|e| e.to_string()));
             }
             (For::Garage { home }, Got::Said(v)) => self.show_garage(g, now, home, serde_json::from_value(v).unwrap_or_default(), d),
-            (For::Parked { car }, Got::Said(v)) => {
+            (For::Parked { car, enters }, Got::Said(v)) => {
                 let id = serde_json::from_value::<Id>(v).map_or(0, |i| i.id);
-                self.garage.parked(g, car, id, now);
+                if enters {
+                    self.bay.comes(car);
+                    self.left = Some(car);
+                }
+                self.garage.parked(g, car, id, enters, now);
             }
             (For::Fetched { n }, Got::Said(v)) => {
                 let made = serde_json::from_value(v).map_err(|_| "réponse illisible du serveur".to_string());
@@ -671,6 +717,14 @@ impl Homes {
                     Ok(()) => {}
                 }
             }
+            (For::Driven { home }, Got::Said(v)) => self.driven_out(now, home, serde_json::from_value(v).ok()),
+            (For::Went, Got::Said(_)) => {}
+            (For::There { home }, Got::Said(v)) => {
+                self.there = Some((home, serde_json::from_value(v).unwrap_or_default()));
+                if self.card == Some(home) {
+                    self.show_card(home, now, d);
+                }
+            }
             (For::Scrapped { n, home }, Got::Said(_)) => {
                 d.answer(n, Ok(Value::Null));
                 self.calls.ask(talk::GARAGE, &Id { id: home }, For::Garage { home }, now);
@@ -678,6 +732,11 @@ impl Homes {
             (For::Stash { round, first }, Got::Said(v)) => match serde_json::from_value(v) {
                 Ok(page) => self.stash_came(round, first, page, now, d),
                 Err(e) => self.failed(now, For::Stash { round, first }, e.to_string(), d),
+            },
+            (then @ (For::Loot { .. } | For::LootMoved { .. }), Got::Said(v)) => match (serde_json::from_value(v), &then) {
+                (Ok(pile), For::Loot { round }) => self.loot_came(*round, pile, d),
+                (Ok(pile), _) => self.loot_moved(then.page().unwrap_or(0), pile, d),
+                (Err(e), _) => self.failed(now, then, e.to_string(), d),
             },
             (For::Moved { n }, Got::Said(v)) => self.stash_moved(n, serde_json::from_value(v).unwrap_or_default(), d),
             (then @ (For::Arenas | For::ArenaKept { .. } | For::ArenaGone { .. }), Got::Said(v)) => {
@@ -691,6 +750,22 @@ impl Homes {
                     w.over = true;
                     d.show(Mode::Arenas);
                 }
+            }
+            (then @ (For::Tracks | For::TrackKept { .. } | For::TrackGone { .. }), Got::Said(v)) => {
+                let Ok(all) = serde_json::from_value(v) else {
+                    return self.failed(now, then, "réponse illisible du serveur".into(), d);
+                };
+                self.tracks_are(all, d);
+                d.answer(then.page().unwrap_or(0), Ok(Value::Null));
+                if let (For::TrackKept { .. }, Some(w)) = (then, &mut self.works) {
+                    w.over = true;
+                    d.show(Mode::Tracks);
+                }
+            }
+            (For::Drops { n }, Got::Said(v)) => {
+                let me = g.player_ped().and_then(|p| g.coords(p));
+                self.say_drops(&serde_json::from_value::<Vec<_>>(v).unwrap_or_default(), me, d);
+                d.answer(n, Ok(Value::Null));
             }
             (For::PhotoKept { .. }, Got::Kept(_)) => tell("La photo du logement est en ligne."),
             (then, _) => self.failed(now, then, "réponse illisible du serveur".into(), d),
@@ -707,7 +782,17 @@ impl Homes {
             }
             For::Leave => self.leave_at = now + LEAVE_AGAIN_MS,
             For::Photo { .. } => {}
-            For::Parked { car } => {
+            For::Driven { home } => {
+                self.driven_out(now, home, None);
+                refuse(d, 0, why);
+            }
+            For::There { home } => {
+                self.there = Some((home, Vec::new()));
+                if self.card == Some(home) {
+                    self.show_card(home, now, d);
+                }
+            }
+            For::Parked { car, .. } => {
                 self.garage.refused(car);
                 refuse(d, 0, why);
             }
@@ -718,7 +803,8 @@ impl Homes {
                 self.end_photos();
                 refuse(d, 0, why);
             }
-            For::Shells | For::Arenas => d.push(&Tells::Told { text: why, good: false }),
+            For::Shells | For::Arenas | For::Tracks | For::Drops { n: 0 } => d.push(&Tells::Told { text: why, good: false }),
+            then @ (For::Loot { .. } | For::LootMoved { .. }) => self.loot_failed(then, why, d),
             then @ (For::Stash { .. } | For::Moved { .. }) => self.stash_failed(then, why, now, d),
             then => refuse(d, then.page().unwrap_or(0), why),
         }
@@ -751,6 +837,9 @@ impl Homes {
             return d.show(Mode::None);
         };
         self.card = Some(id);
+        if h.block.is_some() {
+            return self.show_block(h, now, d);
+        }
         d.push(&Tells::Card {
             card: Card {
                 id,
@@ -765,7 +854,8 @@ impl Homes {
                 owner: h.owner,
                 bank: self.balance.1.unwrap_or(0),
                 cash: d.cash,
-                admin: is_admin(),
+                // Of one in a building, only what is sold there can be changed.
+                admin: is_admin() && h.unit == 0,
                 key: h.key,
                 near: if h.owner == Owner::Me { self.near.clone() } else { Vec::new() },
                 keys: h.keys,
@@ -779,6 +869,30 @@ impl Homes {
         self.show_photo(id, h.photo, now, d);
         if d.mode() != Mode::HomeEdit {
             d.show(Mode::Card);
+        }
+    }
+
+    /// The card at the door of a building: one goes home, rings at someone's, or chooses a flat.
+    fn show_block(&mut self, h: Home, now: u64, d: &mut Desk) {
+        let Some(sold) = &h.block else { return };
+        let here = || self.all.iter().filter(|u| u.unit == h.id);
+        let keys = here().filter(|u| u.key).map(|u| Resident { home: u.id, who: u.who.clone().unwrap_or_else(|| "un ami".into()) });
+        let block = BlockSays {
+            id: h.id,
+            place: whereabouts(xyz(h.door)),
+            from: sold.from(),
+            garages: !sold.bays.is_empty(),
+            mine: here().find(|u| u.owner == Owner::Me).map(|u| u.id),
+            keys: keys.collect(),
+            there: self.there.clone().filter(|t| t.0 == h.id).map(|t| t.1),
+            admin: is_admin(),
+            name: h.name,
+            about: h.about,
+        };
+        d.push(&Tells::Block { block });
+        self.show_photo(h.id, h.photo, now, d);
+        if d.mode() != Mode::HomeEdit {
+            d.show(Mode::Block);
         }
     }
 
@@ -800,7 +914,7 @@ impl Homes {
         if online {
             if !std::mem::replace(&mut self.hello, true) {
                 self.me = net.playing.as_ref().map_or(String::new(), |c| c.name.clone());
-                self.calls.ask(talk::HELLO, &(), For::Hello, now);
+                self.calls.ask(talk::HELLO, &Knows { blocks: true, acts: true }, For::Hello, now);
             }
             for (then, got) in self.calls.step(now) {
                 self.done(g, now, then, got, d);
@@ -809,12 +923,17 @@ impl Homes {
         for said in d.take_said() {
             self.page_said(g, now, ped, said, d);
         }
+        if online && self.works.is_none() {
+            self.tablet.step(now, net, d, out);
+        }
         self.studio.hear(d);
         self.cars_frame(g, now, online, d);
         let acted = d.take_act();
         if let Some(s) = &mut self.scene {
             s.tick(now, g);
         }
+        self.cash.set(now, self.money_drawn());
+        self.cash.step(g, now);
         if self.works.as_ref().is_some_and(|w| w.over) {
             self.trip = self.works_end_in(g, Some(ped), d);
         }
@@ -827,12 +946,14 @@ impl Homes {
         if let Some(pos) = g.coords(ped) {
             self.stands.step(g, now, ped, pos, if online { &self.all } else { &[] });
         }
+        self.bay_frame(g, now, ped, seconds, online, d);
         match self.step {
             _ if self.works.is_some() => self.building(g, now, ped, seconds, d),
             Step::Out if online => {
                 self.wishes(g, now, ped, d);
                 self.doors(g, now, ped, acted, net, d);
                 self.step_stash(now, d);
+                self.step_loot(g, &net.kit, d);
             }
             Step::Out => {}
             _ => self.inside(g, now, ped, seconds, acted, net, d),
@@ -989,12 +1110,12 @@ impl Homes {
             return self.photograph(now, acted, d);
         }
         if self.all.is_empty() && self.marks.is_empty() {
-            (d.offer, d.overlay) = (None, None);
+            (d.offer, d.overlay) = (self.at_boot(now, acted, d), None);
             return;
         }
         if now >= self.look_at {
             self.look_at = now + LOOK_EVERY_MS;
-            let mut spots: Vec<rings::Spot> = self.all.iter().filter(|h| !h.walks_in()).map(|h| (xyz(h.door), RING_M)).collect();
+            let mut spots: Vec<rings::Spot> = self.all.iter().filter(|h| !h.walks_in() && h.unit == 0).map(|h| (xyz(h.door), RING_M)).collect();
             spots.extend(self.garage_ring());
             spots.extend(self.place_rings());
             spots.extend(self.chests().map(|c| (c.1, RING_M)));
@@ -1006,9 +1127,10 @@ impl Homes {
         // A house one walks into is offered at its real doors, as long as it is nobody's.
         let at = |h: &&Home| match h.site.as_ref().filter(|s| s.walk_in) {
             Some(s) => h.owner == Owner::Free && s.doors.iter().any(|d| by(d.at)),
-            None => by(xyz(h.door)),
+            // The flats of a building are behind its own door.
+            None => h.unit == 0 && by(xyz(h.door)),
         };
-        let here = self.all.iter().find(at).map(|h| (h.id, h.name.clone(), h.owner, h.unlocked, turns(h) && !h.is_world(), h.is_world(), h.rent_only));
+        let here = self.all.iter().find(at).map(|h| (h.id, h.name.clone(), h.owner, h.unlocked, turns(h) && !h.is_world(), h.is_world() && h.block.is_none(), h.rent_only));
         let Some((id, name, owner, unlocked, turns, world, rent_only)) = here.filter(|_| d.mode() == Mode::None && g.vehicle_of(ped).is_none()) else {
             d.offer = self.at_garage(g, now, ped, feet, acted, d);
             if d.offer.is_none() {
@@ -1018,15 +1140,31 @@ impl Homes {
                 d.offer = self.at_storage(now, feet, acted, d);
             }
             if d.offer.is_none() && self.garage.idle() {
+                d.offer = self.at_boot(now, acted, d);
+            }
+            // The key opened something already.
+            if d.offer.is_none() && self.garage.idle() {
+                let acted = acted && !self.loot_opens();
                 d.offer = self.at_lock(g, now, ped, pos, acted, d);
             }
             return;
         };
+        let flat = self.all.iter().find(|h| h.unit == id && h.owner == Owner::Me).map(|h| h.id);
+        let raided = crate::raid::raids(net) == Some(id);
         d.offer = Some(match owner {
+            _ if flat.is_some() => format!("{name}, chez toi"),
             Owner::Free if rent_only => format!("{name}, à louer"),
             Owner::Free => format!("{name}, à vendre"),
+            _ if raided && !world => format!("Entrer dans « {name} »"),
             _ => name,
         });
+        if raided && !world {
+            // No card to read in a fight.
+            if acted {
+                self.calls.ask(talk::ENTER, &Id { id }, For::Page { n: 0 }, now);
+            }
+            return;
+        }
         // It is there when the key is pressed.
         d.wanted = true;
         (d.change, d.other) = (turns, key_says(unlocked));
@@ -1040,6 +1178,7 @@ impl Homes {
         if d.dead {
             // Without the page one can still go home.
             return match owner {
+                _ if flat.is_some() => self.calls.ask(talk::ENTER, &Id { id: flat.unwrap_or(id) }, For::Page { n: 0 }, now),
                 _ if world => tell("Cette maison est en ville : pousse sa porte."),
                 _ if unlocked => self.calls.ask(talk::ENTER, &Id { id }, For::Page { n: 0 }, now),
                 Owner::Me | Owner::Friend => self.calls.ask(talk::ENTER, &Id { id }, For::Page { n: 0 }, now),
@@ -1051,7 +1190,20 @@ impl Homes {
         d.cash = g.money().unwrap_or(0);
         d.want_balance = true;
         self.near = crate::hub::near_by(net, Some(pos)).into_iter().map(|n| n.1).collect();
+        self.there = None;
+        if self.home(id).is_some_and(|h| h.block.is_some()) {
+            self.calls.ask(talk::THERE, &Id { id }, For::There { home: id }, now);
+        }
         self.show_card(id, now, d);
+    }
+
+    /// Another group's base at this place: on its grounds, or by its door.
+    pub fn to_raid(&self, pos: [f32; 3]) -> Option<i64> {
+        let here = |h: &&Home| {
+            let zone = h.site.as_ref().filter(|s| s.zone.len() >= 3).is_some_and(|s| s.holds(pos));
+            (pos[2] - h.door[2]).abs() < 10.0 && (zone || near(xyz(h.door), pos) < talk::DOOR_M)
+        };
+        self.all.iter().filter(|h| h.base && !h.mine && h.group.is_some()).find(here).map(|h| h.id)
     }
 
     /// Nothing is offered any more, until the next frame online.
@@ -1069,11 +1221,14 @@ impl Homes {
         // The building of a flat of theirs that is behind its doors: nothing else shows where it is.
         let lives = |h: &Home| h.flats.iter().find(|l| l.mine && l.who.as_ref() == Some(&self.me) && self.home(l.home).is_none()).map(|l| l.n);
         let shown = |h: &&Home| if h.of != 0 { h.key } else { h.owner != Owner::Other || h.key || h.mine || lives(h).is_some() };
-        for h in self.all.iter().filter(shown) {
+        // A building where they live is shown as their flat.
+        let lived = |h: &&Home| h.block.is_none() || !self.all.iter().any(|u| u.unit == h.id && u.owner == Owner::Me);
+        for h in self.all.iter().filter(shown).filter(lived) {
             let appart = lives(h).map(|n| format!(" (ton appart : {n})"));
             let whose = match h.owner {
                 _ if appart.is_some() => appart.as_deref().unwrap_or(""),
                 _ if h.of != 0 => " (ton appart)",
+                _ if h.block.is_some() => " (apparts à vendre)",
                 Owner::Free if h.mine => " (base de ton groupe)",
                 Owner::Free if h.base => " (base à vendre)",
                 Owner::Free if h.rent_only => " (à louer)",
@@ -1083,7 +1238,7 @@ impl Homes {
                 _ if h.key => " (tu as les clés)",
                 _ => "",
             };
-            let what = if h.walks_in() { if h.base { "Base" } else { "Maison" } } else { "Entrée" };
+            let what = if h.block.is_some() { "Immeuble" } else if h.walks_in() { if h.base { "Base" } else { "Maison" } } else { "Entrée" };
             all.push((Kind::Home, xyz(h.door), format!("{what} · {}{whose}", h.name)));
             let place = h.site.as_ref().filter(|_| turns(h)).and_then(|s| s.spots.first());
             match garage::site_of(h) {
@@ -1098,6 +1253,7 @@ impl Homes {
     fn circles(&mut self, pos: [f32; 3], mut spots: Vec<rings::Spot>) {
         spots.retain(|s| near(s.0, pos) < SHOW_M);
         spots.sort_by(|a, b| near(a.0, pos).total_cmp(&near(b.0, pos)));
+        spots.dedup_by(|a, b| near(a.0, b.0) < 0.05);
         spots.truncate(MARKS);
         if self.marks != spots {
             rings::set(By::Homes, &spots);
@@ -1190,6 +1346,10 @@ impl Homes {
         match self.step {
             Step::Out => {}
             Step::Coming { since } => {
+                // The floor they stand on goes.
+                if self.within {
+                    self.hold(g, now, ped, false);
+                }
                 let scene = self.scene.get_or_insert_with(Scene::new);
                 if let Err(why) = scene.supported() {
                     return self.give_up(&why, now, d);
@@ -1208,10 +1368,13 @@ impl Homes {
                 match scene.state() {
                     // It says so only once it has tried enough.
                     State::Failed(why) => self.give_up(&format!("les murs n'ont pas pu être faits ({why})"), now, d),
+                    // Still in the vehicle they came with: it stays in the street.
+                    State::Ready if g.vehicle_of(ped).is_some() && !drawing => {}
                     State::Ready => {
                         tracing::info!("online: homes: built in {} ms: the player goes in", now.saturating_sub(since));
                         // What is around the door stays there.
                         self.unmark();
+                        self.within = false;
                         self.step = Step::Entering { tries: 0, next: now };
                     }
                     _ if now.saturating_sub(since) >= BUILT_MS => self.give_up("les murs n'arrivent pas", now, d),
@@ -1281,9 +1444,15 @@ impl Homes {
                     let all = if self.storage().is_some() { stash::circles(&plan, floor, pos) } else { vec![(0, floor)] };
                     self.circles(pos, all.into_iter().map(|(_, at)| (at, RING_M)).collect());
                 }
+                // In one of the vehicles of the garage: nothing else is done from there.
+                if g.vehicle_of(ped).is_some() {
+                    (d.offer, d.change) = (None, false);
+                    return;
+                }
                 let used = self.acts.is_on();
                 let out = !used && (pos[0] - floor[0]).hypot(pos[1] - floor[1]) < AT_DOOR_M && (pos[2] - spot[2]).abs() < 1.5;
                 self.step_stash(now, d);
+                self.step_loot(g, &net.kit, d);
                 let stash = self.storage().filter(|_| !out && !used && d.mode() == Mode::None && stash::is_here(&plan, floor, pos));
                 d.offer = match () {
                     _ if out && !self.calls.waits(&For::Leave) => Some("Sortir".to_string()),
@@ -1300,9 +1469,13 @@ impl Homes {
                 }
                 // The furniture, when nothing else is offered.
                 let other = std::mem::take(&mut d.changed);
-                let key = self.stay.as_ref().and_then(|s| self.home(s.home)).filter(|h| out && turns(h)).map(|h| (h.id, h.unlocked));
+                let key = self.stay.as_ref().and_then(|s| self.home(s.home)).filter(|h| out && turns(h) && h.unit == 0).map(|h| (h.id, h.unlocked));
                 if let Some((home, unlocked)) = key.filter(|_| other) {
                     self.calls.ask(talk::LOCK, &talk::Lock { home, on: unlocked }, For::Page { n: 0 }, now);
+                }
+                let through = self.through().filter(|_| out);
+                if let Some((to, _)) = through.filter(|_| other) {
+                    bay::go(&mut self.calls, to, now);
                 }
                 if used || !out && stash.is_none() && d.mode() == Mode::None {
                     let players = net.remotes.iter().filter(|r| r.1.kind == seventh_proto::ENTITY_PLAYER);
@@ -1312,7 +1485,8 @@ impl Homes {
                     let seen = !crate::phone::is_open();
                     (d.offer, d.change, d.other) = (offer.act.filter(|_| seen).map(String::from), offer.change && seen, "Changer de position");
                 } else {
-                    (d.change, d.other) = (key.is_some() && d.offer.is_some(), key_says(key.is_some_and(|k| k.1)));
+                    let says = through.map_or(key_says(key.is_some_and(|k| k.1)), |t| t.1);
+                    (d.change, d.other) = ((key.is_some() || through.is_some()) && d.offer.is_some(), says);
                 }
             }
         }
@@ -1357,7 +1531,8 @@ impl Homes {
         d.busy = None;
         let draft = self.draft.get_or_insert_with(|| Draft { id: 0, name: String::new(), editor: Editor::new(Plan::default()), sent: None });
         self.said = None;
-        d.push(&Tells::Editor { name: draft.name.clone(), view: Box::new(draft.editor.view()) });
+        let stores = stores_say(&self.all, draft.id);
+        d.push(&Tells::Editor { name: draft.name.clone(), view: Box::new(draft.editor.view()), stores });
         self.studio.open(d);
         d.show(Mode::Editor);
     }
@@ -1462,7 +1637,7 @@ impl Homes {
 
         let view = Box::new(e.view());
         if self.said.as_ref().is_none_or(|(n, v)| *n != draft.name || *v != view) {
-            d.push(&Tells::Editor { name: draft.name.clone(), view: view.clone() });
+            d.push(&Tells::Editor { name: draft.name.clone(), view: view.clone(), stores: stores_say(&self.all, draft.id) });
             self.said = Some((draft.name.clone(), view));
         }
     }
@@ -1530,7 +1705,7 @@ impl Homes {
                 Ok(here) => {
                     let place = whereabouts(xyz(here));
                     let shells = self.shells.clone();
-                    let home = HomeForm { id: 0, shell: id, name: String::new(), about: String::new(), price: 0, place, owned: false, base: false, tier: 1, tiers: tiers(), rent: 0, sale: true, shells };
+                    let home = HomeForm { id: 0, shell: id, name: String::new(), about: String::new(), price: 0, place, owned: false, base: false, tier: 1, tiers: tiers(), stores: seventh_house::page::stores(), rent: 0, sale: true, shells, block: None, bays: BaySays::all() };
                     self.show_form(Form { home, here, door: here, photo: None }, d);
                     d.answer(n, Ok(Value::Null));
                 }
@@ -1550,9 +1725,12 @@ impl Homes {
                     base: h.base,
                     tier: h.tier,
                     tiers: tiers(),
+                    stores: seventh_house::page::stores(),
                     rent: h.rent,
                     sale: !h.rent_only,
                     shells: self.shells.clone(),
+                    block: h.block,
+                    bays: BaySays::all(),
                 };
                 self.show_form(Form { home, here, door: h.door, photo: None }, d);
                 self.show_photo(id, h.photo, now, d);
@@ -1565,7 +1743,7 @@ impl Homes {
                 d.set_aside(true);
                 d.answer(n, Ok(Value::Null));
             }
-            FromPage::HomeSave { id, shell, name, about, price, here, base, tier, rent, sale } => {
+            FromPage::HomeSave { id, shell, name, about, price, here, base, tier, rent, sale, block } => {
                 let Some(f) = &self.form else { return d.answer(n, Err("ouvre le formulaire de nouveau".into())) };
                 let mut door = if here || id == 0 { f.here } else { f.door };
                 let mut site = None;
@@ -1574,11 +1752,12 @@ impl Homes {
                         (None, Some(at)) => (door, site) = (at, Some(w.yard.site())),
                         (why, _) => return d.answer(n, Err(why.unwrap_or_else(|| "il manque l'entrée".into()))),
                     }
-                    if shell != talk::NO_SHELL && w.yard.door().is_none() {
-                        return d.answer(n, Err("place l'entrée : cet intérieur a besoin d'une porte".into()));
+                    if (shell != talk::NO_SHELL || block.is_some()) && w.yard.door().is_none() {
+                        let what = if block.is_some() { "cet immeuble" } else { "cet intérieur" };
+                        return d.answer(n, Err(format!("place l'entrée : {what} a besoin d'une porte")));
                     }
                 }
-                let edit = HomeEdit { id, shell, door, name, about, price, base: Some(base), tier, site, rent, sale };
+                let edit = HomeEdit { id, shell, door, name, about, price, base: Some(base), tier, site, rent, sale, block };
                 self.calls.ask(talk::HOME_PUT, &edit, For::HomeKept { n }, now);
             }
             FromPage::HomeDelete { id } => self.calls.ask(talk::HOME_DELETE, &Id { id }, For::HomeGone { n }, now),
@@ -1597,13 +1776,19 @@ impl Homes {
             }
             FromPage::HomeLock { id, on } => self.calls.ask(talk::LOCK, &talk::Lock { home: id, on }, For::Page { n }, now),
             FromPage::Bases {} => self.list_bases(now, d),
-            FromPage::SiteNew { shell, house } => {
-                let shell = shell.or(house.then_some(talk::NO_SHELL));
-                let done = self.build(g, now, ped, None, shell, d);
+            FromPage::HomeCard { id } => self.show_card(id, now, d),
+            FromPage::BlockPhone { id } => {
+                self.shut(d);
+                crate::phone::push(&serde_json::json!({ "push": "goto", "app": "estate", "page": format!("block:{id}") }));
+                crate::phone::open();
+            }
+            FromPage::SiteNew { shell, house, block } => {
+                let shell = shell.or((house || block).then_some(talk::NO_SHELL));
+                let done = self.build(g, now, ped, None, shell, block, d);
                 d.answer(n, done.map(|()| Value::Null));
             }
             FromPage::SiteOpen { id } => {
-                let done = self.build(g, now, ped, Some(id), None, d);
+                let done = self.build(g, now, ped, Some(id), None, false, d);
                 d.answer(n, done.map(|()| Value::Null));
             }
             FromPage::SiteDo(what) => {
@@ -1627,6 +1812,25 @@ impl Homes {
             }
             FromPage::ArenaSave { name, money, lasts } => self.keep_arena(now, n, name, money, lasts, d),
             FromPage::ArenaDelete { id } => self.calls.ask(heist::ARENA_DROP, &Id { id }, For::ArenaGone { n }, now),
+            FromPage::Tracks {} => self.list_tracks(now, d),
+            FromPage::TrackNew {} => {
+                let done = self.build_track(g, ped, None, d);
+                d.answer(n, done.map(|()| Value::Null));
+            }
+            FromPage::TrackOpen { id } => {
+                let done = self.build_track(g, ped, Some(id), d);
+                d.answer(n, done.map(|()| Value::Null));
+            }
+            FromPage::TrackSave { name, laps, prize } => self.keep_track(now, n, name, laps, prize, d),
+            FromPage::TrackDelete { id } => self.calls.ask(race::TRACK_DROP, &Id { id }, For::TrackGone { n }, now),
+            FromPage::Drops {} => self.list_drops(now, d),
+            FromPage::DropPut { id } => self.put_drop(g, now, ped, n, id, d),
+            FromPage::DropDelete { id } => self.calls.ask(seventh_house::haul::DROP_DEL, &Id { id }, For::Drops { n }, now),
+            FromPage::Tab { route, data } => {
+                if let Err(why) = self.tablet.ask(n, route, &data, now) {
+                    d.answer(n, Err(why));
+                }
+            }
             FromPage::GarageOut { id } => self.take_out(g, now, n, id, d),
             FromPage::GarageDrop { id } => {
                 let home = self.garage.home;
@@ -1634,6 +1838,8 @@ impl Homes {
             }
             FromPage::StashPut { what } => self.exchange(n, talk::STASH_PUT, what, now, d),
             FromPage::StashTake { what } => self.exchange(n, talk::STASH_TAKE, what, now, d),
+            FromPage::LootMove { what, n: many, take } => self.loot_asked(n, loot::LootAsk::Move { what, n: many, take }, now, d),
+            FromPage::LootPour { take } => self.loot_asked(n, loot::LootAsk::Pour { take }, now, d),
             FromPage::AdminSet { who, on } => self.calls.ask(talk::ADMIN_SET, &SetAdmin { who, on }, For::Admins { n }, now),
         }
     }
@@ -1675,11 +1881,11 @@ impl Homes {
             d.push(&self.say_bases());
         }
         self.say_arenas(d);
+        self.say_tracks(d);
+        self.tablet.say_again();
         if let Some(w) = &mut self.works {
             w.said = None;
-            if let Some(arena) = &w.arena {
-                d.push(&Tells::Arena { arena: arena.clone() });
-            }
+            w.of.tells().iter().for_each(|t| d.push(t));
         }
         self.said = None;
         let mode = d.mode();

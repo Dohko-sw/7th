@@ -215,13 +215,14 @@ impl Guards {
         let mut wanted: BTreeMap<(i64, u8), (Post, u8, bool)> = BTreeMap::new();
         for w in &self.watches {
             let Some(h) = homes.iter().find(|h| h.id == w.home) else { continue };
-            let all = posts(h.door, h.site.as_ref(), w.tier);
+            let all = posts(h.door, h.site.as_ref(), w.tier, w.more.into());
+            let arms = if w.armed == 0 { w.tier } else { w.armed };
             for (slot, (m, p)) in w.men.iter().zip(all).enumerate() {
                 let key = (w.home, slot as u8);
                 // Who died here lies here for a while.
                 let lies = self.bodies.get(&key).is_some_and(|b| b.dead.is_some() && b.ped.is_some());
                 if m.mine && !m.dead || lies {
-                    wanted.insert(key, (p, w.tier, w.foe));
+                    wanted.insert(key, (p, arms, w.foe));
                 }
             }
         }

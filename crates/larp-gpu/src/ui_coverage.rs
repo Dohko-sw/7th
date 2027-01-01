@@ -157,7 +157,9 @@ impl Pass {
             let cpu = |i: u32| D3D12_CPU_DESCRIPTOR_HANDLE {
                 ptr: self.views.GetCPUDescriptorHandleForHeapStart().ptr + ((at + i) * step) as usize,
             };
-            host.device.CreateShaderResourceView(title, Some(&view(DXGI_FORMAT_R8G8B8A8_UNORM)), cpu(0));
+            let bgra = title.is_some_and(|t| t.GetDesc().Format == DXGI_FORMAT_B8G8R8A8_UNORM);
+            let titles = if bgra { DXGI_FORMAT_B8G8R8A8_UNORM } else { DXGI_FORMAT_R8G8B8A8_UNORM };
+            host.device.CreateShaderResourceView(title, Some(&view(titles)), cpu(0));
             host.device.CreateShaderResourceView(&self.painted, Some(&view(self.format)), cpu(1));
             D3D12_GPU_DESCRIPTOR_HANDLE { ptr: self.views.GetGPUDescriptorHandleForHeapStart().ptr + u64::from(at * step) }
         }

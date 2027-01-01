@@ -20,8 +20,10 @@ import {
   Scale,
   ShieldCheck,
   Ship,
+  Sparkles,
   Star,
   Swords,
+  Truck,
   Tv,
   UserRound,
   UsersRound,
@@ -152,8 +154,10 @@ function told(m: Move): Row {
       return { ...row, icon: Banknote, title: 'Administration', under: 'Argent reçu' }
     case 'home':
       return { ...row, icon: House, title: m.note || 'Logement', under: 'Logement vendu' }
+    case 'haul':
+      return { ...row, icon: Truck, title: 'Yasmani', under: m.note }
     case 'heist':
-      return { ...row, icon: Swords, title: 'Braquage', under: m.note.includes('gagné') ? 'Partie gagnée' : 'Partie perdue' }
+      return { ...row, icon: Swords, title: m.note.includes(' : ') ? m.note.split(' : ')[0] : 'Braquage', under: m.note.includes('gagné') ? 'Partie gagnée' : 'Partie perdue' }
     default:
       return { ...row, icon: got ? ArrowDownLeft : ArrowUpRight, title: called(m), under: got ? 'Virement reçu' : 'Virement envoyé', note: m.note }
   }
@@ -168,8 +172,12 @@ function toldOurs(m: CrewMove): Row {
       return { ...row, icon: ArrowUpRight, title: m.who, under: 'Retrait vers son compte' }
     case 'got':
       return { ...row, icon: ArrowDownLeft, title: m.name, under: 'Virement reçu' }
+    case 'haul':
+      return { ...row, icon: Truck, title: m.name, under: `Livraison lancée par ${m.who}` }
     case 'sent':
       return { ...row, icon: ArrowUpRight, title: m.name, under: `Virement par ${m.who}` }
+    case 'perk':
+      return { ...row, icon: Sparkles, title: m.name, under: `Amélioration débloquée par ${m.who}` }
     default:
       return { ...row, icon: House, title: m.name, under: `${m.kind === 'base' ? 'Base achetée' : 'Base vendue'} par ${m.who}` }
   }

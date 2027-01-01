@@ -8,9 +8,12 @@
 //! lists come by the phone's lane, under `admin.` routes; a server that does not know them leaves
 //! the players close by.
 
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::Deserialize;
+use seventh_house::loot::{Bag, Loot, Tool};
+use seventh_house::sack::{self, Give};
+use seventh_house::rob::{self, Scene, What};
 use seventh_proto::phone::{Call, Says};
 use seventh_proto::roster::Entry;
 
@@ -36,6 +39,8 @@ const MOST_FIND: usize = 40;
 /// Lines a search gives at most.
 const MOST_FOUND: usize = 300;
 const MORE: Row = Row::Nothing("D'autres encore : précise le nom");
+/// So many of a kind of loot at once, or as many as the bag takes.
+const LOOT: u32 = 10;
 const GIFTS: [i64; 5] = [1_000, 10_000, 100_000, 1_000_000, 10_000_000];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +77,8 @@ pub enum Page {
     Ban(u16, Term),
     Me,
     Money,
+    /// A bag, loot and tools, to try what one steals with.
+    Kit,
     /// The two one searches in.
     Items,
     Cars,
@@ -80,6 +87,7 @@ pub enum Page {
     Bans,
     Homes,
     Film,
+    Crimes,
     /// What is chosen for it.
     Lasts,
     Hours,
@@ -118,6 +126,10 @@ pub enum Row {
     /// Money, on the account or in the hand.
     Bank,
     Gift(i64),
+    Kit(Give),
+    /// The fence, then a spot of the place to rob near by: put where one stands.
+    Fence,
+    Spot(u8, What),
     Item(&'static Found),
     Vehicle(&'static Found),
     Nothing(&'static str),
@@ -160,6 +172,8 @@ pub struct Known {
     pub cars: Option<(usize, usize)>,
     /// The same of what the shops sell: the articles, then the clothes.
     pub goods: [Option<(usize, usize)>; 2],
+    /// The place to rob they are at.
+    pub rob: Option<Arc<Scene>>,
 }
 
 impl Known {
@@ -174,6 +188,7 @@ impl Known {
             said: sh.admin.iter().filter(|s| s.0 > heard).cloned().collect(),
             cars: crate::homes::cars_left(),
             goods: [Sort::Things, Sort::Clothes].map(crate::homes::goods_left),
+            rob: sh.rob.clone(),
         }
     }
 }
@@ -204,8 +219,10 @@ pub struct Panel {
     found: Vec<Row>,
     /// The money given goes on the account.
     bank: bool,
-    /// Asked for: the number of the question, how much, and until when it is waited for.
+    /// Asked for: the number of the question, how much (0: no money), and until when it is waited for.
     gift: Option<(u32, i64, u64)>,
+    /// The same of something put where one stands.
+    put: Option<u32>,
     pub known: Known,
     players: Option<Vec<Who>>,
     pub bans: Option<Vec<Banned>>,
@@ -299,6 +316,7 @@ impl Panel {
             Page::Ban(id, _) => format!("Bannir {} ?", self.name(id)),
             Page::Me => "Moi".into(),
             Page::Money => "Me donner de l'argent".into(),
+            Page::Kit => "Me donner de quoi voler".into(),
             Page::Items => "Me donner un objet".into(),
             Page::Cars => "Faire apparaître".into(),
             Page::Car => "Véhicule".into(),
@@ -306,6 +324,7 @@ impl Panel {
             Page::Bans => "Joueurs bannis".into(),
             Page::Homes => "Logements".into(),
             Page::Film => "Tournage".into(),
+            Page::Crimes => "Braquages".into(),
             Page::Lasts => "Durée du trajet".into(),
             Page::Hours => "Heure".into(),
             Page::Skies => "Météo".into(),
@@ -336,7 +355,7 @@ impl Panel {
     pub fn rows(&self) -> Vec<Row> {
         match self.page {
             Page::Root => {
-                let mut rows = [Page::Go, Page::Players, Page::Me, Page::Car, Page::Server, Page::Homes, Page::Film].map(Row::Open).to_vec();
+                let mut rows = [Page::Go, Page::Players, Page::Me, Page::Car, Page::Server, Page::Homes, Page::Crimes, Page::Film].map(Row::Open).to_vec();
                 rows.push(Row::Homes(Wish::Arenas));
                 rows.extend(self.known.cars.map(|_| Row::Homes(Wish::Cars)));
                 rows.extend(self.known.goods[0].map(|_| Row::Homes(Wish::Goods)));
@@ -357,11 +376,17 @@ impl Panel {
             Page::BanFor(id) => Term::ALL.map(|t| Row::Open(Page::Ban(id, t))).to_vec(),
             Page::Ban(id, t) => vec![Row::Back, Row::Do(id, Deed::Ban(t))],
             Page::Me => {
-                let mut rows = [Page::Money, Page::Items].map(Row::Open).to_vec();
+                let mut rows = [Page::Money, Page::Items, Page::Kit].map(Row::Open).to_vec();
                 rows.extend([Order::God, Order::Ghost, Order::Heal].map(Row::Power));
                 rows
             }
             Page::Money => std::iter::once(Row::Bank).chain(GIFTS.map(Row::Gift)).collect(),
+            Page::Kit => {
+                let bags = Bag::ALL.map(|b| Give { bag: Some(b), ..Give::default() });
+                let loot = Loot::ALL.map(|l| Give { loot: Some((l, LOOT)), ..Give::default() });
+                let tools = Tool::ALL.map(|t| Give { tool: Some(t), ..Give::default() });
+                bags.into_iter().chain(loot).chain(tools).map(Row::Kit).collect()
+            }
             Page::Items | Page::Cars => self.found.clone(),
             Page::Car => {
                 let mut rows = vec![Row::Open(Page::Cars)];
@@ -379,6 +404,14 @@ impl Panel {
                 let mut rows = vec![Row::Film(Cut::Hide), Row::Power(Order::Fly), Row::Film(Cut::Point)];
                 rows.extend((self.known.film.points > 0).then_some(Row::Film(Cut::Undo)));
                 rows.extend([Row::Open(Page::Lasts), Row::Film(Cut::Play), Row::Open(Page::Hours), Row::Open(Page::Skies)]);
+                rows
+            }
+            Page::Crimes => {
+                let spots = self.known.rob.iter().flat_map(|s| s.spots.iter().enumerate().map(|(i, spot)| Row::Spot(i as u8, spot.what)));
+                let mut rows: Vec<Row> = std::iter::once(Row::Fence).chain(spots).collect();
+                if rows.len() == 1 {
+                    rows.push(Row::Nothing("Aucune banque ni bijouterie ici"));
+                }
                 rows
             }
             Page::Lasts => film::SECONDS.map(|s| Row::Film(Cut::Seconds(s))).to_vec(),
@@ -462,6 +495,23 @@ impl Panel {
             }
             Row::Bank => "Sur mon compte en banque",
             Row::Gift(n) => return (crate::shops::dollars(n), String::new()),
+            Row::Kit(g) => {
+                return match (g.bag, g.loot, g.tool) {
+                    (Some(b), ..) => (b.sold().name.into(), format!("{} kg", crate::sack::kilos(b.room()))),
+                    (_, Some((l, n)), _) => (l.info().name.into(), format!("×{n}")),
+                    (.., tool) => (tool.map_or(String::new(), |t| t.sold().name.into()), "Outil".into()),
+                };
+            }
+            Row::Fence => "Placer Yasmani ici",
+            Row::Spot(i, what) => {
+                let what = match what {
+                    What::Case => "la vitrine",
+                    What::Till => "la caisse",
+                    What::Safe => "le coffre",
+                    What::Vault => "le coffre-fort",
+                };
+                return (format!("Placer {what} ici"), format!("n° {}", i + 1));
+            }
             Row::Item(f) | Row::Vehicle(f) => return (f.name.into(), f.kind.into()),
             Row::Nothing(text) => text,
         };
@@ -475,6 +525,7 @@ impl Panel {
             Row::Open(Page::Players) => "Tous ceux en ligne : les rejoindre, les aider ou les expulser.",
             Row::Open(Page::Me) => "De l'argent, des objets, ta santé, et ce que les autres voient de toi.",
             Row::Open(Page::Money) => "En liquide ou sur ton compte.",
+            Row::Open(Page::Kit) => "Un sac, du butin et des outils, pour essayer.",
             Row::Open(Page::Items) => "Armes, soins, nourriture et tout le reste : cherche par son nom.",
             Row::Open(Page::Cars) => "Il arrive devant toi, et tu es au volant.",
             Row::Open(Page::Car) => "En faire apparaître un, ou réparer le plus proche de toi.",
@@ -510,6 +561,12 @@ impl Panel {
             Row::Bank => "L'argent va dans ta poche.",
             Row::Gift(_) if self.bank => "Sur ton compte, tout de suite.",
             Row::Gift(_) => "Dans ta poche, tout de suite.",
+            Row::Kit(Give { bag: Some(_), .. }) => "Il remplace celui que tu as.",
+            Row::Kit(Give { loot: Some(_), .. }) => "Dans ton sac, tant qu'il y a de la place.",
+            Row::Kit(_) => "Neuf.",
+            Row::Open(Page::Crimes) => "Où sont Yasmani et le butin des banques et des bijouteries.",
+            Row::Fence => "Il prend ta place et regarde où tu regardes, pour tout le monde.",
+            Row::Spot(..) => "On s'en servira debout là où tu es, tourné comme toi.",
             Row::Item(f) if f.kind == "Arme" => "Avec toutes ses munitions.",
             Row::Item(_) => "Un de plus à chaque fois, dans ton inventaire.",
             Row::Vehicle(_) => "Pour le garder, enregistre-le ensuite à ton nom dans un atelier de peinture.",
@@ -529,7 +586,7 @@ impl Panel {
             Row::Homes(Wish::Shells) => "Tes intérieurs : en dessiner un, le modifier, le placer devant une porte.",
             Row::Homes(Wish::Bases) => "Place le garage et le parking d'une base ou d'un logement, vus du ciel.",
             Row::Homes(Wish::Admins) => "Qui a ce menu, et peut créer des logements.",
-            Row::Homes(Wish::Arenas) => "Crée les maps du braquage.",
+            Row::Homes(Wish::Arenas) => "Crée les maps et les circuits.",
             Row::Homes(Wish::Cars) => "Photographie les véhicules du concessionnaire un par un. Échap pour arrêter.",
             Row::Homes(Wish::Goods) => "Photographie les armes et les articles des boutiques. Quelques minutes, Échap pour arrêter.",
             Row::Homes(Wish::Clothes) => "Photographie les vêtements un par un. C'est long : Échap arrête, et ça reprend où tu en étais.",
@@ -676,12 +733,28 @@ impl Panel {
                 self.close();
             }
             Row::Bank => self.bank = !self.bank,
-            Row::Gift(_) if self.gift.is_some() => {}
+            Row::Gift(_) | Row::Kit(_) if self.gift.is_some() => {}
+            Row::Kit(give) => {
+                let number = self.number();
+                self.gift = Some((number, 0, now + ANSWER_MS));
+                let body = serde_json::to_string(&give).unwrap_or_default();
+                out.push(Want::Send(Outgoing::Call(Call { number, route: sack::GIVE.into(), body })));
+            }
             Row::Gift(n) => {
                 let number = self.number();
                 self.gift = Some((number, n, now + ANSWER_MS));
                 let body = format!("{{\"amount\":{n},\"bank\":{}}}", self.bank);
                 out.push(Want::Send(Outgoing::Call(Call { number, route: "admin.money".into(), body })));
+            }
+            Row::Fence | Row::Spot(..) if self.known.shown.flying => self.say("Pose-toi d'abord.", false, now),
+            Row::Fence | Row::Spot(..) => {
+                let number = self.number();
+                self.put = Some(number);
+                let (route, body) = match (row, &self.known.rob) {
+                    (Row::Spot(spot, _), Some(s)) => (rob::PUT, serde_json::json!(rob::Put { place: s.place, spot })),
+                    _ => (seventh_house::yas::PUT, serde_json::json!({})),
+                };
+                out.push(Want::Send(Outgoing::Call(Call { number, route: route.into(), body: body.to_string() })));
             }
             Row::Item(f) => out.push(Want::Power(Order::Give(f.id as u32))),
             Row::Vehicle(f) => {
@@ -813,11 +886,18 @@ impl Panel {
             if let Some((_, n, _)) = self.gift.filter(|g| g.0 == says.number) {
                 self.gift = None;
                 match &*says.body {
+                    _ if says.ok && n == 0 => self.say("C'est sur toi : vois ton sac dans ton menu.", true, now),
                     _ if says.ok => self.say(format!("Tu as reçu {}.", crate::shops::dollars(n)), true, now),
                     "too much money" => self.say("Tu en as déjà le maximum.", false, now),
                     "unknown route" => self.say("Ce serveur ne le permet pas encore.", false, now),
                     _ => self.say("Le serveur a refusé : réessaie dans un instant.", false, now),
                 }
+                continue;
+            }
+            if self.put == Some(says.number) {
+                self.put = None;
+                let why = says.body.strip_prefix(rob::WHY).unwrap_or("Le serveur a refusé, réessaie");
+                self.say(if says.ok { "C'est placé, pour tout le monde." } else { why }, says.ok, now);
                 continue;
             }
             let Some((_, list, _)) = self.waiting.filter(|w| w.0 == says.number) else { continue };
@@ -890,6 +970,7 @@ pub(crate) mod tests {
             said: Vec::new(),
             cars: None,
             goods: [None; 2],
+            rob: None,
         }
     }
 
@@ -1049,6 +1130,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_fence_and_what_is_robbed_are_put_where_one_stands() {
+        let mut r = Rig::with_players();
+        r.choose(Row::Open(Page::Crimes));
+        assert_eq!(r.p.rows(), [Row::Fence, Row::Nothing("Aucune banque ni bijouterie ici")]);
+        r.tap(vk::ENTER);
+        assert_eq!(r.answer(true, "{}"), seventh_house::yas::PUT);
+        assert!(r.p.note(r.now).is_some_and(|n| n.good));
+        let bank = rob::places().find(|p| p.large).unwrap();
+        let spots = bank.spots().iter().zip(bank.points()).map(|(&what, at)| rob::Spot { what, at }).collect();
+        let scene = Scene { place: bank.id, spots, left: vec![], had: vec![], closed: false, doors: vec![], measure: true };
+        r.k.as_mut().unwrap().rob = Some(Arc::new(scene));
+        r.poll(&[]);
+        assert_eq!(r.p.text(Row::Spot(4, What::Vault)), ("Placer le coffre-fort ici".into(), "n° 5".into()));
+        r.choose(Row::Spot(4, What::Vault));
+        let Some(Want::Send(Outgoing::Call(c))) = r.out.last() else { panic!("nothing asked") };
+        assert_eq!(serde_json::from_str::<rob::Put>(&c.body).unwrap(), rob::Put { place: bank.id, spot: 4 });
+        assert_eq!(r.answer(false, "rob: Approche-toi du lieu à braquer"), rob::PUT);
+        assert!(r.p.note(r.now).is_some_and(|n| !n.good && n.text == "Approche-toi du lieu à braquer"));
+        r.k.as_mut().unwrap().shown.flying = true;
+        r.poll(&[]);
+        r.out.clear();
+        r.choose(Row::Fence);
+        assert!(!r.out.iter().any(|w| matches!(w, Want::Send(Outgoing::Call(c)) if c.route == seventh_house::yas::PUT)), "not from the air");
+    }
+
+    #[test]
     fn an_announcement_is_typed_and_a_ban_lifted() {
         let mut r = Rig::with_players();
         r.choose(Row::Open(Page::Server));
@@ -1171,6 +1278,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_bag_and_loot_are_asked_of_the_server() {
+        let mut r = Rig::with_players();
+        r.choose(Row::Open(Page::Me));
+        r.choose(Row::Open(Page::Kit));
+        r.out.clear();
+        r.choose(Row::Kit(Give { loot: Some((Loot::Gold, LOOT)), ..Give::default() }));
+        r.out.retain(|w| matches!(w, Want::Send(Outgoing::Call(c)) if c.route == "admin.loot"));
+        assert!(matches!(&r.out[..], [Want::Send(Outgoing::Call(c))] if serde_json::from_str::<Give>(&c.body).unwrap().loot == Some((Loot::Gold, LOOT))));
+        r.answer(true, "{}");
+        assert!(r.p.gift.is_none() && r.p.note(r.now).is_some_and(|n| n.good));
+    }
+
+    #[test]
     fn a_thing_or_a_vehicle_is_found_by_typing_its_name() {
         let mut r = Rig::with_players();
         r.choose(Row::Open(Page::Me));
@@ -1205,7 +1325,7 @@ pub(crate) mod tests {
     fn each_line_says_something() {
         let mut p = Rig::with_players().p;
         p.bans = Some(vec![Banned { name: "Max".into(), until: None, why: String::new() }]);
-        let pages = [Page::Root, Page::Go, Page::Players, Page::Player(4), Page::Kick(4), Page::BanFor(4), Page::Ban(4, Term::Day), Page::Me, Page::Money, Page::Items, Page::Cars, Page::Car, Page::Server, Page::Bans, Page::Homes];
+        let pages = [Page::Root, Page::Go, Page::Players, Page::Player(4), Page::Kick(4), Page::BanFor(4), Page::Ban(4, Term::Day), Page::Me, Page::Money, Page::Kit, Page::Items, Page::Cars, Page::Car, Page::Server, Page::Bans, Page::Homes];
         for page in pages {
             p.go(page);
             p.bans = Some(vec![Banned { name: "Max".into(), until: None, why: String::new() }]);

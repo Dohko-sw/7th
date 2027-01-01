@@ -20,6 +20,10 @@
   flex: none;
   margin: 52px 16px 6px;
 }
+/* What is scrolled goes out below the hour, not under it. */
+.bank.act > .scroll.tabbed {
+  mask-image: linear-gradient(transparent 36px, #000 54px);
+}
 .act .white,
 .act .empty {
   border: 1px solid #ffffff1a;
@@ -31,17 +35,55 @@
 }
 .act .sides {
   display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 8px 12px;
+  font-size: 14px;
+}
+.act .sides .halves button {
+  padding: 0;
+}
+.act .note {
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: center;
+  text-wrap: balance;
+  color: var(--soft);
+}
+.act .note.warn {
+  color: #ffd166;
+}
+/* Which activity, in a room one makes. */
+.act .what {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
   gap: 8px;
 }
-.act .sides > span {
-  margin-top: 4px;
-  color: var(--soft);
-  font-size: 13px;
+.act .what button {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 7px;
+  height: 74px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
 }
-.act .sides > p {
-  margin: 2px 0 0;
-  color: var(--soft);
-  font-size: 13px;
+.act .what button:last-child:nth-child(3n + 1) {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 52px;
+}
+.act .what svg {
+  width: 22px;
+  height: 22px;
+}
+.act .players {
+  justify-content: space-between;
+  padding: 8px 10px;
+  font-size: 18px;
 }
 .act .halves .on {
   color: #0a1220;
@@ -115,21 +157,38 @@
 .act .ways button:disabled i {
   opacity: 0.45;
 }
-.act .about {
+/* Each activity: what it is, and once pressed, how to play it. */
+.act .kind small {
+  text-wrap: balance;
+}
+.act .kind > .line > svg {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  color: var(--soft);
+  transition: transform 200ms;
+}
+.act .kind.on > .line > svg {
+  transform: rotate(180deg);
+}
+.act .kind .line:disabled > svg {
+  visibility: hidden;
+}
+.act .kind > div {
   display: grid;
-  gap: 11px;
-  padding: 15px;
-  font-size: 15px;
+  grid-template-columns: 1fr 1fr;
+  gap: 9px;
+  padding: 0 14px 14px;
 }
-.act .about > div {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.act .about p {
+.act .kind p {
+  grid-column: 1 / -1;
   font-size: 14px;
-  line-height: 1.45;
   color: #dbe4f4;
+}
+.act .kind .black {
+  height: 44px;
+  border-radius: 14px;
+  font-size: 15px;
 }
 
 /* The room one is in. */
@@ -148,6 +207,8 @@
 .act .mine b {
   margin: 1px 0 2px;
   font-size: 18px;
+  line-height: 1.2;
+  white-space: normal;
 }
 .act .mine strong {
   font-size: 22px;
@@ -159,6 +220,53 @@
   color: #2870e4;
 }
 
+/* A race: its tracks from above, and the categories. */
+.act .shape {
+  flex: none;
+  width: 44px;
+  height: 44px;
+}
+.act .shape polyline {
+  fill: none;
+  stroke: #7db2ff;
+  stroke-width: 2.4;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.act .shape circle {
+  fill: #fff;
+}
+.act .classes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.act .classes button {
+  display: grid;
+  place-items: center;
+  height: 38px;
+  padding: 0 14px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.act .line > strong {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.act .line.pick > svg:last-child:not(.shape) {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  color: #7db2ff;
+}
+
+.act .room b svg {
+  width: 17px;
+  height: 17px;
+  margin-right: 7px;
+  vertical-align: -3px;
+  color: #7db2ff;
+}
 .act .room .time {
   color: #7db2ff;
   font-variant-numeric: tabular-nums;

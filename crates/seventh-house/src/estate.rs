@@ -20,12 +20,18 @@ pub const RENT: &str = "est.rent";
 pub const LEAVE: &str = "est.leave";
 /// [`Photo`]; answers `{"at","next","of","data"}` as for the bases.
 pub const PHOTO: &str = "est.photo";
-/// [`Which`]: the player is sent to look at it, and back where they were. The core answers.
+/// [`Visit`]: the player is sent to look at it, and back where they were. The core answers.
 pub const VISIT: &str = "est.visit";
 /// [`Give`]: a flat of a home of theirs; answers [`Estate`].
 pub const FLAT: &str = "est.flat";
 /// The same for a flat of the group's base; answers the group's page.
 pub const CREW_FLAT: &str = "crew.flat";
+/// [`Take`]: a flat of one's own in a building, and its garage; answers [`Estate`].
+pub const TAKE: &str = "est.take";
+/// [`AddBay`]: a garage for a flat one bought, or a larger one; answers [`Estate`].
+pub const BAY: &str = "est.bay";
+/// [`OfShell`]; answers [`crate::block::Look`].
+pub const LOOK: &str = "est.look";
 /// In front of a refusal that is to be shown as it is.
 pub const WHY: &str = "est: ";
 
@@ -49,6 +55,50 @@ pub struct Estate {
     pub mine: Vec<Mine>,
     /// How many one may have.
     pub most: i64,
+    /// Where flats are sold to anyone, the cheapest first.
+    #[serde(default)]
+    pub blocks: Vec<BlockAd>,
+}
+
+/// A building where anyone buys a flat of their own, once.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BlockAd {
+    #[serde(flatten)]
+    pub is: About,
+    /// The interiors, as the administrator put them.
+    pub kinds: Vec<KindAd>,
+    /// The garages one may have with it: none of them is a must.
+    pub bays: Vec<BayAd>,
+    /// How many live there.
+    pub homes: usize,
+    /// The player's own flat there.
+    pub mine: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KindAd {
+    pub shell: i64,
+    /// Of the interior, and when it was last changed: for its plan ([`LOOK`]), asked once.
+    pub name: String,
+    pub rev: i64,
+    pub price: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BayAd {
+    pub bay: u8,
+    pub name: String,
+    pub places: usize,
+    pub price: i64,
+}
+
+/// The garage of a flat.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BayHas {
+    pub bay: u8,
+    pub name: String,
+    pub places: usize,
+    pub cars: usize,
 }
 
 /// What there is to say of any home.
@@ -93,6 +143,16 @@ pub struct Mine {
     /// Those of a home of theirs, to be given.
     #[serde(default)]
     pub flats: Vec<Flat>,
+    /// It was bought in this building, `inside` being the name of its interior; None: it was not.
+    #[serde(default)]
+    pub block: Option<i64>,
+    #[serde(default)]
+    pub inside: Option<String>,
+    /// Its garage, and those it may have instead, for its owner.
+    #[serde(default)]
+    pub bay: Option<BayHas>,
+    #[serde(default)]
+    pub bays: Vec<BayAd>,
 }
 
 /// A flat of a building, for whoever gives it.
@@ -134,6 +194,42 @@ pub struct Rent {
     /// For a day, as it was shown: another one is refused.
     pub rent: i64,
     pub card: bool,
+}
+
+/// For [`VISIT`]. `shell`: of a building, which of its interiors, or of its garages
+/// ([`crate::block::shell_of`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Visit {
+    pub id: i64,
+    #[serde(default)]
+    pub shell: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Take {
+    /// The building, and one of its interiors.
+    pub id: i64,
+    pub shell: i64,
+    /// One of its garages; 0: none.
+    pub bay: u8,
+    /// Of both together, as it was shown: another one is refused.
+    pub price: i64,
+    pub card: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddBay {
+    /// The flat.
+    pub id: i64,
+    pub bay: u8,
+    pub price: i64,
+    pub card: bool,
+}
+
+/// An interior that is sold in a building.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfShell {
+    pub shell: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

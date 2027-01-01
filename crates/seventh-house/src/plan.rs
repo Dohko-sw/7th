@@ -106,6 +106,9 @@ pub struct Coat {
     pub turn: i32,
 }
 
+/// Furniture that opens the storage as a point does.
+pub const CHESTS: [&str; 2] = ["prop_am_tool_topchest_01a", "prop_am_locker_02b"];
+
 /// A point of the floor where one opens the home's storage. What is in it is the home's, not the
 /// point's: taking one away loses nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -345,6 +348,20 @@ impl Plan {
     pub fn base(&self, storey: usize) -> i32 {
         let heights = std::iter::once(self.height).chain(self.above.iter().map(|s| s.height));
         heights.take(storey).map(|h| h + SLAB).sum()
+    }
+
+    /// Where its storage is opened, from its middle, in metres: the points, and the furniture that
+    /// serves as one ([`CHESTS`]).
+    pub fn storages(&self) -> Vec<[f32; 3]> {
+        let keys = CHESTS.map(crate::catalogue::key);
+        let m = |cm: i32| cm as f32 / 100.0;
+        let storeys = std::iter::once((&self.stashes, &self.items)).chain(self.above.iter().map(|s| (&s.stashes, &s.items)));
+        let all = storeys.enumerate().flat_map(|(n, (points, items))| {
+            let up = m(self.base(n));
+            let furniture = items.iter().filter(|i| keys.contains(&i.model)).map(move |i| [m(i.at[0]), m(i.at[1]), up + m(i.at[2])]);
+            points.iter().map(move |s| [m(s.at[0]), m(s.at[1]), up]).chain(furniture).collect::<Vec<_>>()
+        });
+        all.collect()
     }
 
     /// One storey as a plan of one floor, 0 the ground's. The entry stays the ground floor's.

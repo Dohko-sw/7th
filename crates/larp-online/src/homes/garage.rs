@@ -6,7 +6,7 @@
 use seventh_house::base64;
 use seventh_house::edit::GARAGE_RING_M;
 use seventh_house::page::{CarSays, GarageSays, Mode, Push as Tells};
-use seventh_house::talk::{self, Drives, Fetched, Home, Id, Owner, ParkIn, Parked, Pick, MOST_PARKED};
+use seventh_house::talk::{self, Drives, Fetched, Go, Home, Id, Owner, ParkIn, Parked, Pick, MOST_PARKED};
 use seventh_house::vehicles;
 use seventh_proto::condition::Condition;
 
@@ -42,7 +42,8 @@ enum Step {
     /// The server refused: it goes again.
     Freed(Entity),
     /// Put away: the player gets out, then it is gone.
-    Leaving { car: Entity, since: u64, next: u64, on: Option<Park> },
+    /// `enters`: its garage is an interior, and the player goes there with it.
+    Leaving { car: Entity, since: u64, next: u64, on: Option<Park>, enters: bool },
     Making { f: Fetched, state: Condition, since: u64, ticket: Option<u32>, made: Option<(Entity, u64)>, painted: bool },
     /// The player is at its wheel; the server gives it a number.
     Known { id: i64, car: Entity, since: u64 },
@@ -87,6 +88,11 @@ impl Garage {
         matches!(self.step, Step::Idle)
     }
 
+    /// One that was taken out is on its way.
+    pub fn makes(&self) -> bool {
+        matches!(self.step, Step::Making { .. })
+    }
+
     /// Nothing goes on any more: the world or the connection went.
     pub fn clear(&mut self, g: &mut impl Game) {
         match std::mem::take(&mut self.step) {
@@ -111,7 +117,7 @@ impl Garage {
         self.step = Step::Known { id, car, since: now };
     }
 
-    pub fn parked(&mut self, g: &mut impl Game, car: Entity, id: i64, now: u64) {
+    pub fn parked(&mut self, g: &mut impl Game, car: Entity, id: i64, enters: bool, now: u64) {
         let on = self.on_place.take().map(|p| Park { id, ..p });
         if let Some(Park { at, .. }) = on {
             // Straight on its place, before anyone stands beside it.
@@ -119,17 +125,16 @@ impl Garage {
             g.set_coords_no_offset(car, [at[0], at[1], z]);
             g.set_heading(car, at[3]);
         }
-        self.step = Step::Leaving { car, since: now, next: now, on };
+        self.step = Step::Leaving { car, since: now, next: now, on, enters };
     }
 
     pub fn refused(&mut self, car: Entity) {
         self.step = Step::Freed(car);
     }
 
-    pub fn make(&mut self, f: Fetched, now: u64) -> Result<(), String> {
+    pub fn make(&mut self, f: Fetched, now: u64) {
         let state = base64::decode(&f.state).and_then(|b| Condition::decode(&b)).unwrap_or_default();
         self.step = Step::Making { f, state, since: now, ticket: None, made: None, painted: false };
-        Ok(())
     }
 
     /// `left`: the vehicle the player got out of on a parking place, which stands there now.
@@ -141,14 +146,19 @@ impl Garage {
                 g.freeze(car, false);
                 Step::Idle
             }
-            Step::Leaving { car, since, mut next, on } => {
+            Step::Leaving { car, since, mut next, on, enters } => {
                 let aboard = g.vehicle_of(ped) == Some(car);
                 if aboard && now.saturating_sub(since) < LEAVES_MS {
                     if now >= next {
                         next = now + LEAVE_EVERY_MS;
                         g.leave(ped, car, AT_ONCE);
                     }
-                    Step::Leaving { car, since, next, on }
+                    Step::Leaving { car, since, next, on, enters }
+                } else if enters {
+                    // It stands inside, where they go.
+                    g.hide_vehicle(car, true);
+                    g.delete_vehicle(car);
+                    Step::Idle
                 } else if aboard {
                     // Kept by the garage all the same: this one is only its copy.
                     g.freeze(car, false);
@@ -258,9 +268,11 @@ impl Homes {
         if d.mode() != Mode::None || !self.garage.idle() {
             return None;
         }
-        let all: Vec<_> = self.all.iter().filter_map(|h| Some((h.id, site_of(h)?))).collect();
+        // One's own first: the flats of a building have one point for all.
+        let mut all: Vec<_> = self.all.iter().filter_map(|h| Some((h.id, site_of(h)?, h.owner != Owner::Me, h.bay != 0))).collect();
+        all.sort_by_key(|a| a.2);
         if let Some(car) = g.vehicle_of(ped) {
-            let (home, _) = all.into_iter().find(|(_, s)| flat(s.0, feet) < GARAGE_RING_M + 0.5)?;
+            let (home, _, _, enters) = all.into_iter().find(|a| flat(a.1.0, feet) < GARAGE_RING_M + 0.5)?;
             if g.in_seat(car, crate::cars::DRIVER.into()) != Some(ped) {
                 return None;
             }
@@ -268,15 +280,21 @@ impl Homes {
                 match self.rides {
                     Some((c, Some(net))) if c == car => {
                         self.garage.hold(g, car, None);
-                        self.calls.ask(talk::GARAGE_IN, &ParkIn { home, net, spot: None }, For::Parked { car }, now);
+                        self.calls.ask(talk::GARAGE_IN, &ParkIn { home, net, spot: None }, For::Parked { car, enters }, now);
                         return None;
                     }
                     _ => tell("Réessaie dans un instant."),
                 }
             }
-            return Some("Ranger ce véhicule".into());
+            return Some(if enters { "Entrer au garage" } else { "Ranger ce véhicule" }.into());
         }
-        let (home, s) = all.into_iter().find(|(_, s)| flat(s.0, feet) < GARAGE_RING_M)?;
+        let (home, s, _, enters) = all.into_iter().find(|a| flat(a.1.0, feet) < GARAGE_RING_M)?;
+        if enters {
+            if acted {
+                super::bay::go(&mut self.calls, Go { home, garage: true }, now);
+            }
+            return Some("Entrer au garage".into());
+        }
         d.wanted = true;
         if acted && d.dead {
             tell("La liste du garage ne peut pas s'ouvrir : sa page manque ou n'a pas démarré.");
@@ -317,7 +335,7 @@ impl Homes {
 }
 
 /// Whether a vehicle stands on the way out.
-fn taken(g: &mut impl Game, at: [f32; 4]) -> bool {
+pub(super) fn taken(g: &mut impl Game, at: [f32; 4]) -> bool {
     let on = |n: &crate::crowd::Near| n.kind == Kind::Vehicle && near(n.pos, xyz(at)) < TAKEN_M;
     g.streets(xyz(at), TAKEN_M + 3.0).is_some_and(|all| all.iter().any(on))
 }

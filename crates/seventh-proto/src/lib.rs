@@ -128,6 +128,8 @@ pub const NODE_MODEL: u8 = 8;
 pub const NODE_CONDITION: u8 = 9;
 /// The two paints of a vehicle that has others than those it was made in ([`paint`]).
 pub const NODE_PAINT: u8 = 10;
+/// On a vehicle, from its owner: the net id of the trailer behind it (u16), 0 for none.
+pub const NODE_TOW: u8 = 11;
 
 // Event kinds (things that happen at a moment).
 pub const EVENT_JUMP: u8 = 1;
@@ -482,6 +484,7 @@ pub fn node_ok(node: u8, data: &[u8]) -> bool {
         NODE_MODEL => Model::decode(data).is_some(),
         NODE_CONDITION => condition::Condition::decode(data).is_some(),
         NODE_PAINT => data.len() == 8,
+        NODE_TOW => data.len() == 2,
         _ => false,
     }
 }
@@ -733,6 +736,11 @@ pub fn shot(target: [f32; 3]) -> Vec<u8> {
 pub fn read_shot(d: &[u8]) -> Option<[f32; 3]> {
     let f = |i: usize| -> Option<f32> { Some(f32::from_le_bytes(d.get(i * 4..i * 4 + 4)?.try_into().ok()?)) };
     Some([f(0)?, f(1)?, f(2)?])
+}
+
+/// What a TOW node says.
+pub fn read_tow(d: &[u8]) -> Option<u16> {
+    Some(u16::from_le_bytes(d.try_into().ok()?)).filter(|&n| n != 0)
 }
 
 /// VEHICLE node and ENTER_VEHICLE event data: the vehicle's net id (0: on foot) and the seat

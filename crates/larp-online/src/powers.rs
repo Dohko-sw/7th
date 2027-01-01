@@ -1113,7 +1113,7 @@ mod tests {
         // The car of another, then ours with another in it.
         let view = |net: u16, owner: u16, kind: u8, seat| RemoteView {
             net, owner, kind, seat, name: "Bob".into(), look: None, level: None, manner: Default::default(), model: None, way: None,
-            condition: None, paint: None, dead: false, timeline: Default::default(), last_rx: 0,
+            condition: None, paint: None, tow: None, dead: false, timeline: Default::default(), last_rx: 0,
         };
         r.cars = Cars::with_copy(5, CAR);
         r.g.seated.insert(ME, (CAR, DRIVER as i32));

@@ -69,6 +69,13 @@ pub const fn can_be_bare(slot: u8) -> bool {
     !matches!(slot, HAIR_COLOUR | TOP | SHIRT | DRESS | BOTTOM | UNDERWEAR) && !is_tattoo(slot)
 }
 
+/// The clothes that come off one by one all the same: who is without is seen in the plain underwear
+/// of their body, which every game puts on by itself ([`wardrobe::plain`]). A look can therefore not
+/// say that someone is nude: [`UNDERWEAR`] is never bare.
+pub const fn comes_off(slot: u8) -> bool {
+    matches!(slot, TOP | SHIRT | DRESS | BOTTOM)
+}
+
 /// One slot's choice. `item` 0: nothing there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Worn {
@@ -103,16 +110,34 @@ impl Look {
     }
 
     /// Chooses something for a slot. A dress and separates are never worn together: the one
-    /// chosen last stays.
+    /// chosen last stays. What was taken off stays off.
     pub fn wear(&mut self, slot: u8, what: Option<Worn>) {
         self.worn[slot as usize] = what;
         if what.is_some_and(|w| w.item != 0) {
-            match slot {
-                DRESS => [TOP, SHIRT, BOTTOM].iter().for_each(|&s| self.worn[s as usize] = None),
-                TOP | SHIRT | BOTTOM => self.worn[DRESS as usize] = None,
-                _ => {}
+            let gives_way: &[u8] = match slot {
+                DRESS => &[TOP, SHIRT, BOTTOM],
+                TOP | SHIRT | BOTTOM => &[DRESS],
+                _ => &[],
+            };
+            for &s in gives_way {
+                let w = &mut self.worn[s as usize];
+                *w = w.filter(|w| w.item == 0);
             }
         }
+    }
+
+    /// Whether nothing is there by choice.
+    pub fn is_bare(&self, slot: u8) -> bool {
+        self.worn[slot as usize].is_some_and(|w| w.item == 0)
+    }
+
+    /// With the bag their loot is in on their back, unless they chose one of their own. For who sees
+    /// them: it is never part of the character's look.
+    pub fn with_sack(mut self, sack: Option<u32>) -> Look {
+        if let Some(item) = sack.filter(|_| self.worn[BAG as usize].is_none_or(|w| w.item == 0)) {
+            self.worn[BAG as usize] = Some(Worn { item, variant: 0 });
+        }
+        self
     }
 
     pub fn encode(&self) -> Vec<u8> {
@@ -167,13 +192,13 @@ impl Look {
         }
         self.worn.iter().enumerate().all(|(slot, w)| match w {
             None => true,
-            Some(w) if w.item == 0 => w.variant == 0 && can_be_bare(slot as u8),
+            Some(w) if w.item == 0 => w.variant == 0 && (can_be_bare(slot as u8) || comes_off(slot as u8)),
             Some(w) => wardrobe::piece(w.item).is_some_and(|p| p.slot == listed(slot as u8) && p.fits(self.man)),
         })
     }
 
     fn separates(&self) -> bool {
-        [TOP, SHIRT, BOTTOM].iter().any(|&s| self.worn[s as usize].is_some())
+        [TOP, SHIRT, BOTTOM].iter().any(|&s| self.worn[s as usize].is_some_and(|w| w.item != 0))
     }
 }
 
@@ -245,7 +270,8 @@ mod tests {
         assert!(!with(HAT, first(SHOES, false)), "shoes on the head");
         assert!(!with(HAT, Worn { item: 0xDEAD_BEEF, variant: 0 }), "an unknown item");
         assert!(with(HAT, Worn::default()), "no hat");
-        assert!(!with(BOTTOM, Worn::default()), "dressed below");
+        assert!(!with(UNDERWEAR, Worn::default()), "never nude");
+        assert!(!with(HAIR_COLOUR, Worn::default()));
         assert!(!with(BEARD, first(BEARD, true)), "a man's piece");
         assert!(!Look { man: true, ..base }.allowed());
         assert!(!Look { model: 0x1234, ..base }.allowed(), "not one of the people");
@@ -276,6 +302,35 @@ mod tests {
         l.wear(TATTOO, Some(Worn { item: man, variant: 0 }));
         assert!(!l.allowed(), "a man's");
         assert!(is_tattoo(18) && !is_tattoo(15) && listed(18) == TATTOO && listed(HAT) == HAT);
+    }
+
+    #[test]
+    fn clothes_come_off_one_by_one_and_what_is_off_stays_off() {
+        let mut l = Look::plain(LUCIA);
+        for slot in [TOP, SHIRT, JACKET, DRESS, BOTTOM, SHOES, GLOVES] {
+            l.wear(slot, Some(Worn::default()));
+            assert!(l.allowed() && l.is_bare(slot), "slot {slot}");
+        }
+        assert_eq!(Look::decode(&l.encode()), Some(l));
+        l.wear(DRESS, Some(first(DRESS, false)));
+        assert!(l.allowed() && [TOP, SHIRT, BOTTOM].iter().all(|&s| l.is_bare(s)));
+        l.wear(BOTTOM, Some(first(BOTTOM, false)));
+        assert!(l.allowed() && l.worn[DRESS as usize].is_none() && l.is_bare(TOP));
+        l.wear(UNDERWEAR, Some(Worn::default()));
+        assert!(!l.allowed());
+    }
+
+    #[test]
+    fn the_sack_shows_unless_a_bag_was_chosen() {
+        let l = Look::plain(JASON);
+        let sack = wardrobe::sack(1, true).unwrap();
+        assert_eq!(l.with_sack(Some(sack)).worn[BAG as usize], Some(Worn { item: sack, variant: 0 }));
+        assert_eq!(l.with_sack(None), l);
+        let mut own = l;
+        own.wear(BAG, Some(first(BAG, true)));
+        assert_eq!(own.with_sack(Some(sack)), own);
+        own.wear(BAG, Some(Worn::default()));
+        assert!(!own.with_sack(Some(sack)).is_bare(BAG) && own.with_sack(Some(sack)).allowed());
     }
 
     #[test]

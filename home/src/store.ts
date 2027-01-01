@@ -1,14 +1,17 @@
 import { computed, reactive, ref, shallowReactive, shallowRef } from 'vue'
 import { onPush, say } from './host'
-import type { Admin, Arena, ArenaView, Base, Card, Do, Garage, HomeForm, Mode, Set, ShellCard, SiteDo, SiteView, Stash, Stock, Style, Thing, Tool, View } from './messages'
+import type { Admin, Arena, ArenaView, Base, BlockSays, Card, Do, DropPoint, Garage, HomeForm, LootView, Mode, Party, Set, ShellCard, SiteDo, SiteView, Stash, Stock, Style, Thing, Tool, Track, TrackView, View } from './messages'
 
 export const mode = ref<Mode>('none')
 export const stock = shallowRef<Stock>({ categories: [], objects: [], openings: [], finishes: [], uses: [], looks: [], ready: [] })
 export const view = shallowRef<View | null>(null)
 export const name = ref('')
+/** What a storage point takes in the interior being drawn, in words. */
+export const stores = ref('')
 export const shells = ref<ShellCard[]>([])
 export const home = ref<HomeForm | null>(null)
 export const card = ref<Card | null>(null)
+export const block = ref<BlockSays | null>(null)
 export const admins = ref<Admin[]>([])
 export const me = ref('')
 export const bases = ref<Base[]>([])
@@ -17,8 +20,19 @@ export const site = shallowRef<SiteView | null>(null)
 export const arenas = ref<Arena[] | null>(null)
 export const arena = ref<Arena | null>(null)
 export const drawn = shallowRef<ArenaView | null>(null)
+/** The tracks of the races, the same. */
+export const tracks = ref<Track[] | null>(null)
+export const track = ref<Track | null>(null)
+export const traced = shallowRef<TrackView | null>(null)
+/** The drop points of the deliveries, the nearest first. */
+export const drops = ref<DropPoint[] | null>(null)
 export const garage = ref<Garage | null>(null)
 export const stash = shallowRef<Stash | null>(null)
+/** Of the storage or the boot that is open. */
+export const loot = shallowRef<LootView | null>(null)
+/** The player's group, for the tablet; and how often something of it changed. */
+export const party = shallowRef<Party | null>(null)
+export const stirs = ref(0)
 /** By home; the form's own too. */
 export const photos = reactive(new Map<number, string>())
 /** While the game takes a photo nothing of the page is on it. */
@@ -91,6 +105,13 @@ onPush((p) => {
       // A name being written is not put back to what it was.
       if (p.name !== kept) name.value = kept = p.name
       view.value = p.view
+      stores.value = p.stores ?? ''
+      break
+    case 'party':
+      party.value = p.party
+      break
+    case 'stirs':
+      stirs.value++
       break
     case 'pictures':
       for (const { key, picture } of p.pictures) pictures.set(key, picture)
@@ -100,7 +121,7 @@ onPush((p) => {
       break
     case 'leaving':
       if (question.value) question.value = null
-      else if (['editor', 'site', 'arena'].includes(mode.value)) leave()
+      else if (['editor', 'site', 'arena', 'track'].includes(mode.value)) leave()
       else say('ui.close', {})
       break
     case 'blur':
@@ -119,6 +140,9 @@ onPush((p) => {
       break
     case 'card':
       card.value = p.card
+      break
+    case 'block':
+      block.value = p.block
       break
     case 'admins':
       admins.value = p.admins
@@ -139,11 +163,26 @@ onPush((p) => {
     case 'drawn':
       drawn.value = p.view
       break
+    case 'tracks':
+      tracks.value = p.tracks
+      break
+    case 'track':
+      track.value = p.track
+      break
+    case 'traced':
+      traced.value = p.view
+      break
+    case 'drops':
+      drops.value = p.drops
+      break
     case 'garage':
       garage.value = p.garage
       break
     case 'stash':
       stash.value = p.stash
+      break
+    case 'loot':
+      loot.value = p.loot
       break
     case 'told':
       tell(p.text, p.good)
@@ -226,6 +265,7 @@ export const controls = known('controls')
 export const offered = known('photos-offered')
 
 const MONEY = new Intl.NumberFormat('fr-FR')
+export const kilos = (n: number): string => `${MONEY.format(n)} kg`
 export const money = (n: number): string => `${MONEY.format(n)} $`
 /** By thousands, as it is read. */
 export function spaced(text: string): string {
@@ -235,4 +275,6 @@ export const counted = (n: number, one: string, more: string): string => `${n} $
 /** Whole ones, one at least. */
 export const minutes = (seconds: number): number => Math.max(1, Math.round(seconds / 60))
 export const metres = (cm: number): string => `${(cm / 100).toFixed(2).replace('.', ',')} m`
+/** Of a way, from metres. */
+export const distance = (m: number): string => (m < 1_000 ? `${m} m` : `${(m / 1_000).toFixed(1).replace('.', ',')} km`)
 export const surface = (m2: number): string => `${m2.toFixed(1).replace('.', ',')} m²`

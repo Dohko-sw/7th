@@ -8,7 +8,9 @@
 
 use std::sync::{Mutex, MutexGuard};
 
+use seventh_house::loot::{Kit, Loot, Tool};
 use seventh_proto::MAX_NAME;
+use seventh_house::raid::Crew;
 use seventh_proto::group::{Group, MOST_MEMBERS, Member, Party};
 use seventh_proto::roster::{Answer, Ask, Entry, GroupAsk, Manner};
 
@@ -32,6 +34,10 @@ pub enum Page {
     Root,
     Walk,
     Mood,
+    /// What one wears, piece by piece ([`crate::wear`]).
+    Clothes,
+    /// The bag for loot, and the tools.
+    Sack,
     Group,
     /// Whom to invite.
     Invite,
@@ -55,6 +61,13 @@ pub enum Row {
     Open(Page),
     Walk(u32),
     Mood(u32),
+    /// What is worn in a slot, or was.
+    Piece(u8),
+    AllOn,
+    Bag,
+    Loot(Loot),
+    Worth,
+    Tool(Tool),
     Write(Field),
     /// A player close by, by net id.
     Near(u16),
@@ -66,6 +79,10 @@ pub enum Row {
     Answer(i64, bool),
     /// The rooms of the heist, on the phone.
     Heist,
+    /// Sending loot away, on the phone too ([`crate::haul`]).
+    Haul,
+    /// What the group's base and its steps are seen on.
+    Tablet,
     Soon(&'static str),
     Nothing(&'static str),
 }
@@ -80,6 +97,12 @@ pub struct Known {
     pub walks: Vec<u32>,
     pub moods: Vec<u32>,
     pub done: Option<Answer>,
+    /// Loot they may send, or that is on its way.
+    pub haul: Option<String>,
+    pub kit: std::sync::Arc<Kit>,
+    pub clothes: Vec<crate::wear::Piece>,
+    /// How many its group may be, and its base.
+    pub crew: Option<Crew>,
 }
 
 /// The players the server tells of, the closest first.
@@ -104,6 +127,10 @@ impl Known {
             walks,
             moods,
             done: sh.done.clone(),
+            haul: sh.haul.line.clone(),
+            kit: sh.kit.clone(),
+            clothes: crate::wear::pieces(),
+            crew: sh.crew,
         }
     }
 
@@ -117,6 +144,10 @@ impl Known {
 
     pub fn chief(&self) -> bool {
         self.group().is_some_and(|g| g.chief == self.my_id())
+    }
+
+    fn piece(&self, slot: u8) -> Option<&crate::wear::Piece> {
+        self.clothes.iter().find(|p| p.slot == slot)
     }
 
     pub fn member(&self, id: i64) -> Option<&Member> {
@@ -230,6 +261,10 @@ pub struct Taken {
 static HUB: Mutex<Option<Hub>> = Mutex::new(None);
 static MANNERS: Mutex<(Vec<u32>, Vec<u32>)> = Mutex::new((Vec::new(), Vec::new()));
 
+pub(crate) fn is_open() -> bool {
+    hub().as_ref().is_some_and(|h| h.open)
+}
+
 pub(crate) fn hub() -> MutexGuard<'static, Option<Hub>> {
     HUB.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -243,8 +278,11 @@ pub(crate) fn set_manners(walks: Vec<u32>, moods: Vec<u32>) {
     *manners() = (walks, moods);
 }
 
+/// To who invites into a group as large as it may be, and to who would join it.
+pub(crate) const FULL: &str = "Le groupe est complet : il faut améliorer Effectif.";
+
 /// The server's no, for the player.
-fn refusal(why: &str) -> &'static str {
+pub(crate) fn refusal(why: &str) -> &'static str {
     match why {
         "group: none" => "Tu n'es pas dans un groupe.",
         "group: chief only" => "Seul le chef du groupe peut le faire.",
@@ -252,7 +290,7 @@ fn refusal(why: &str) -> &'static str {
         "group: nobody of that name" => "Aucun personnage ne porte ce nom.",
         "group: already a member" => "Ce joueur est déjà dans le groupe.",
         "group: already invited" => "Ce joueur est déjà invité.",
-        "group: full" => "Le groupe est complet.",
+        "group: full" => FULL,
         "group: too many invitations" => "Ce joueur a trop d'invitations en attente.",
         "group: invitation gone" => "Cette invitation n'existe plus.",
         "group: not a member" => "Ce joueur n'est plus dans le groupe.",
@@ -271,6 +309,8 @@ impl Hub {
             Page::Root => "Menu en ligne".into(),
             Page::Walk => "Démarche".into(),
             Page::Mood => "Humeur".into(),
+            Page::Clothes => "Tenue".into(),
+            Page::Sack => "Sac".into(),
             Page::Group => self.known.group().map_or("Groupe".into(), |g| g.name.clone()),
             Page::Invite => "Inviter un joueur".into(),
             Page::Member(id) => self.known.member(id).map_or(String::new(), |m| m.name.clone()),
@@ -288,9 +328,29 @@ impl Hub {
     pub fn rows(&self) -> Vec<Row> {
         let k = &self.known;
         match self.page {
-            Page::Root => [Page::Walk, Page::Mood, Page::Group, Page::Invites, Page::Activities].map(Row::Open).to_vec(),
+            Page::Root => {
+                let mut rows = [Page::Walk, Page::Mood, Page::Clothes, Page::Sack, Page::Group, Page::Invites, Page::Activities].map(Row::Open).to_vec();
+                if k.crew.is_some_and(|c| c.base != 0) {
+                    rows.insert(5, Row::Tablet);
+                }
+                rows.extend(k.haul.as_ref().map(|_| Row::Haul));
+                rows
+            }
             Page::Walk => std::iter::once(0).chain(k.walks.iter().copied()).map(Row::Walk).collect(),
             Page::Mood => std::iter::once(0).chain(k.moods.iter().copied()).map(Row::Mood).collect(),
+            Page::Clothes if k.clothes.is_empty() => vec![Row::Nothing("Un instant…")],
+            Page::Clothes => {
+                let mut rows: Vec<Row> = k.clothes.iter().map(|p| Row::Piece(p.slot)).collect();
+                rows.extend(k.clothes.iter().any(|p| !p.on).then_some(Row::AllOn));
+                rows
+            }
+            Page::Sack => {
+                let mut rows = vec![if k.kit.bag.is_some() { Row::Bag } else { Row::Nothing("Tu n'as pas de sac") }];
+                rows.extend(k.kit.load.0.keys().map(|l| Row::Loot(*l)));
+                rows.extend((!k.kit.load.is_empty()).then_some(Row::Worth));
+                rows.extend(k.kit.tools.iter().map(|t| Row::Tool(t.0)));
+                rows
+            }
             Page::Group => match k.group() {
                 None => vec![Row::Write(Field::Create), Row::Open(Page::Invites)],
                 Some(g) => {
@@ -331,12 +391,26 @@ impl Hub {
         let (l, r): (String, String) = match row {
             Row::Open(Page::Walk) => ("Démarche".into(), crate::manner::walk_name(manner.walk, &k.walks)),
             Row::Open(Page::Mood) => ("Humeur".into(), crate::manner::mood_name(manner.mood, &k.moods)),
+            Row::Open(Page::Clothes) => ("Tenue".into(), String::new()),
+            Row::Open(Page::Sack) => ("Sac".into(), crate::sack::of_kit(&k.kit)),
+            Row::Piece(slot) => (k.piece(slot).map_or(String::new(), |p| p.name.clone()), crate::menu::slot_name(slot).into()),
+            Row::AllOn => ("Tout remettre".into(), String::new()),
+            Row::Bag => (k.kit.bag.map_or(String::new(), |b| b.sold().name.into()), crate::sack::of_kit(&k.kit)),
+            Row::Loot(l) => {
+                let n = k.kit.load.n(l);
+                (l.info().name.into(), format!("×{} · {} kg", crate::ui::spaced(n.into()), crate::sack::kilos(l.info().grams * i64::from(n))))
+            }
+            Row::Worth => ("Valeur chez le receleur".into(), crate::shops::dollars(k.kit.load.price())),
+            Row::Tool(t) => {
+                let n = k.kit.uses(t);
+                (t.sold().name.into(), format!("{n} usage{}", if n > 1 { "s" } else { "" }))
+            }
             Row::Open(Page::Group) => ("Groupe".into(), k.group().map_or("Aucun".into(), |g| g.name.clone())),
             Row::Open(Page::Invites) => ("Mes invitations".into(), k.party.invites.len().to_string()),
             Row::Open(Page::Activities) => ("Courses et activités".into(), "Braquage".into()),
             Row::Open(Page::Invite) => {
                 let g = k.group();
-                ("Inviter un joueur".into(), format!("{} / {MOST_MEMBERS}", g.map_or(0, |g| g.members.len())))
+                ("Inviter un joueur".into(), format!("{} / {}", g.map_or(0, |g| g.members.len()), k.crew.map_or(MOST_MEMBERS, |c| c.most.into())))
             }
             Row::Open(Page::Leave) => ("Quitter le groupe".into(), String::new()),
             Row::Open(Page::Reply(g)) => {
@@ -375,6 +449,8 @@ impl Hub {
             Row::Answer(_, true) => ("Accepter".into(), String::new()),
             Row::Answer(_, false) => ("Refuser".into(), String::new()),
             Row::Heist => ("Braquage".into(), "Sur ton téléphone".into()),
+            Row::Haul => ("Livraisons".into(), k.haul.clone().unwrap_or_default()),
+            Row::Tablet => ("Tablette".into(), "Base du groupe".into()),
             Row::Soon(name) => (name.into(), "Bientôt".into()),
             Row::Nothing(text) => (text.into(), String::new()),
         };
@@ -388,11 +464,26 @@ impl Hub {
             Row::Write(_) if self.typing.is_some() => "Entre 2 et 32 caractères.".into(),
             Row::Open(Page::Walk) | Row::Walk(_) => "La façon dont ton personnage marche.".into(),
             Row::Open(Page::Mood) | Row::Mood(_) => "L'expression de son visage.".into(),
+            Row::Open(Page::Clothes) => "Enlève et remets tes vêtements un par un.".into(),
+            Row::Open(Page::Sack) => "Ton butin et tes outils.".into(),
+            Row::Piece(slot) => match k.piece(slot) {
+                Some(p) if p.stays => "Ton personnage est venu avec : change-la d'abord dans un magasin.".into(),
+                Some(p) if p.on => "Enlève cette pièce. Les autres te voient comme tu es.".into(),
+                _ => "Remets-la comme elle était.".into(),
+            },
+            Row::AllOn => "Tout ce que tu as enlevé revient comme c'était.".into(),
+            Row::Bag => format!("Il reste {} kg de place.", crate::sack::kilos(k.kit.room_left())),
+            Row::Nothing(_) if self.page == Page::Sack => "Il en faut un pour porter du butin : le receleur en vend.".into(),
+            Row::Loot(l) => format!("{} pièce chez le receleur.", crate::shops::dollars(l.info().price)),
+            Row::Worth => "Avant le bonus de ton groupe.".into(),
+            Row::Tool(_) => "Il casse quand il n'a plus d'usages.".into(),
             Row::Open(Page::Group) if k.group().is_none() => "Crée un groupe pour jouer avec tes amis.".into(),
             Row::Open(Page::Group) => "Tes membres, les invitations et les réglages du groupe.".into(),
             Row::Open(Page::Invites) => "Les groupes qui veulent de toi.".into(),
             Row::Open(Page::Activities) => "À faire seul ou avec ton groupe.".into(),
             Row::Heist => "Deux équipes, de 3 contre 3 à 6 contre 6. Ouvre l'appli Activités de ton téléphone.".into(),
+            Row::Haul => "Envoie ton butin à Yasmani : il paie plus cher, mais on peut te le voler.".into(),
+            Row::Tablet => "Ta base, ses améliorations, les membres et le compte du groupe.".into(),
             Row::Soon(_) => "Pas encore disponible.".into(),
             Row::Open(Page::Invite) => match k.group().map(|g| g.invited.join(", ")).filter(|s| !s.is_empty()) {
                 Some(who) => format!("En attente : {who}."),
@@ -477,6 +568,11 @@ impl Hub {
                 };
                 self.typing = Some((field, start));
             }
+            Row::Piece(slot) => match k.piece(slot) {
+                Some(p) if p.stays => self.say("Cette pièce ne s'enlève pas.", false, now),
+                _ => crate::wear::ask(crate::wear::Wish::Turn(slot)),
+            },
+            Row::AllOn => crate::wear::ask(crate::wear::Wish::AllOn),
             Row::Near(net) => {
                 if let Some((_, name)) = k.near.iter().find(|n| n.0 == net).cloned() {
                     self.invites(name, now);
@@ -494,6 +590,14 @@ impl Hub {
             Row::Heist => {
                 self.close();
                 crate::phone::open();
+            }
+            Row::Haul => {
+                self.close();
+                crate::phone::open_on("haul");
+            }
+            Row::Tablet => {
+                self.close();
+                crate::tablet::open();
             }
             Row::Soon(_) => self.say("Pas encore disponible.", false, now),
             _ => {}
@@ -593,6 +697,9 @@ impl Hub {
             self.press(key, false, now);
         }
         self.focus = self.focus.min(self.rows().len().saturating_sub(1));
+        if self.open && self.page == Page::Clothes {
+            crate::wear::watch(now);
+        }
         let ask = self.exchange(now);
         (Taken { all: self.open && self.typing.is_some(), panel: self.open || was_open }, ask)
     }
@@ -662,6 +769,7 @@ pub(crate) mod tests {
     use super::*;
     use seventh_proto::Look;
     use seventh_proto::group::Invite;
+    use seventh_proto::look::{BOTTOM, JACKET, SHOES, WATCH};
 
     pub(crate) fn known(group: bool, chief: i64) -> Known {
         let member = |id, name: &str, level, net| Member { id, name: name.into(), level, net };
@@ -678,6 +786,17 @@ pub(crate) mod tests {
             walks: vec![crate::clothes::joaat("", "casual"), 77],
             moods: crate::manner::moods().collect(),
             done: None,
+            haul: None,
+            kit: Kit {
+                bag: Some(seventh_house::loot::Bag::Sport),
+                load: seventh_house::loot::Load([(Loot::Bills, 9), (Loot::Watch, 4), (Loot::Gem, 3)].into()),
+                tools: vec![(Tool::Crowbar, 21), (Tool::SnapGun, 1)],
+            }
+            .into(),
+            clothes: [(JACKET, true, false), (BOTTOM, true, false), (SHOES, false, false), (WATCH, true, true)]
+                .map(|(slot, on, stays)| crate::wear::Piece { slot, name: format!("{} 4", crate::menu::slot_name(slot)), on, stays })
+                .into(),
+            crew: None,
         }
     }
 
@@ -738,7 +857,7 @@ pub(crate) mod tests {
         r.tap(vk::DOWN);
         r.tap(vk::UP);
         r.tap(vk::UP);
-        assert_eq!(r.h.focus, 4, "round");
+        assert_eq!(r.h.focus, 6, "round");
         assert_eq!(r.poll(&[vk::ESCAPE]), Taken { all: false, panel: true });
         assert!(!r.h.open);
         r.tap(0x74);
@@ -749,7 +868,7 @@ pub(crate) mod tests {
         r.tap(vk::ESCAPE);
         assert!(r.h.open && r.h.typing.is_none() && r.h.page == Page::Group);
         r.tap(vk::LEFT);
-        assert_eq!((r.h.page, r.h.focus), (Page::Root, 2));
+        assert_eq!((r.h.page, r.h.focus), (Page::Root, 4));
         // Not in the world any more.
         assert_eq!(r.h.poll(&[], &[0x74], false, r.now, r.k.clone()).0, Taken::default());
         assert!(!r.h.open);
@@ -774,6 +893,28 @@ pub(crate) mod tests {
         r.tap(vk::DOWN);
         r.tap(vk::ENTER);
         assert_eq!(r.answer(Ok(4)), Ask::Manner { id: 4, manner: Manner { walk: 77, mood: r.k.moods[0] } });
+    }
+
+    #[test]
+    fn the_bag_and_the_clothes_are_listed_line_by_line() {
+        let mut r = Rig::new(known(false, 0));
+        r.tap(0x74);
+        r.choose(Row::Open(Page::Sack));
+        let says = |h: &Hub| h.rows().into_iter().map(|row| h.text(row)).map(|(l, r)| format!("{l}: {r}")).collect::<Vec<_>>();
+        let all = ["Sac de sport: 10,1 / 30 kg", "Billets marqués: ×9 · 9 kg", "Montre de luxe: ×4 · 0,8 kg", "Pierres précieuses: ×3 · 0,3 kg"];
+        assert_eq!(says(&r.h)[..4], all);
+        assert_eq!(says(&r.h)[4..], ["Valeur chez le receleur: 14 100 $", "Pied-de-biche: 21 usages", "Pistolet à crocheter: 1 usage"]);
+        r.k.kit = Kit::default().into();
+        r.poll(&[]);
+        assert_eq!(r.h.rows(), [Row::Nothing("Tu n'as pas de sac")]);
+        r.tap(vk::BACK);
+        r.choose(Row::Open(Page::Clothes));
+        assert_eq!(r.h.rows(), [Row::Piece(JACKET), Row::Piece(BOTTOM), Row::Piece(SHOES), Row::Piece(WATCH), Row::AllOn]);
+        r.choose(Row::Piece(WATCH));
+        assert!(r.h.note(r.now).is_some_and(|n| !n.good), "it came with the person");
+        r.k.clothes.iter_mut().for_each(|p| p.on = true);
+        r.poll(&[]);
+        assert!(!r.h.rows().contains(&Row::AllOn));
     }
 
     #[test]
@@ -815,6 +956,20 @@ pub(crate) mod tests {
         assert_eq!(r.h.rows()[r.h.focus], Row::Back, "not by a slip");
         r.choose(Row::Leave);
         assert_eq!(r.answer(Ok(0)), Ask::Group(GroupAsk::Leave));
+    }
+
+    #[test]
+    fn the_tablet_comes_with_a_base_and_the_group_shows_how_many_it_may_be() {
+        let mut r = Rig::new(known(true, 4));
+        r.k.crew = Some(Crew { most: 6, base: 0 });
+        r.tap(0x74);
+        assert!(!r.h.rows().contains(&Row::Tablet));
+        r.h.known = r.k.clone();
+        assert_eq!(r.h.text(Row::Open(Page::Invite)).1, "3 / 6");
+        r.k.crew = Some(Crew { most: 8, base: 3 });
+        r.poll(&[]);
+        r.choose(Row::Tablet);
+        assert!(!r.h.open, "the tablet has the screen");
     }
 
     #[test]

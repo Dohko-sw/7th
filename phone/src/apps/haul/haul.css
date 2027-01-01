@@ -1,0 +1,72 @@
+/* The deliveries: as the activities, with the amounts to slide. */
+.haul .prepare {
+  padding-bottom: 168px;
+  /* Out below the hour, not under it. */
+  mask-image: linear-gradient(transparent 36px, #000 54px);
+}
+.haul .total .face + strong {
+  font-size: 28px;
+}
+.haul > .foot {
+  position: absolute;
+  inset: auto 0 0;
+  padding-top: 34px;
+  background: linear-gradient(transparent, #05070c 32px);
+}
+.haul .foot .black {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+}
+.haul .foot svg {
+  width: 19px;
+  height: 19px;
+}
+.haul .white.kind {
+  display: grid;
+  gap: 4px;
+  padding: 12px 14px;
+}
+.haul .kind > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0;
+  font-size: 15px;
+}
+.haul .kind strong {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.haul input[type='range'] {
+  width: 100%;
+  height: 26px;
+  margin: 0;
+  appearance: none;
+  background: none;
+  cursor: pointer;
+}
+.haul input::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 3px;
+  background: linear-gradient(90deg, #3d8bff calc(var(--part) * 100%), #ffffff26 0);
+}
+.haul input::-webkit-slider-thumb {
+  width: 22px;
+  height: 22px;
+  margin-top: -8px;
+  appearance: none;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 2px 8px #0008;
+}
+.haul .alarm {
+  border-color: #ffd16680;
+}
+.haul .alarm small {
+  color: #ffd166;
+}
+.haul .total span:not(.face) {
+  white-space: normal;
+}

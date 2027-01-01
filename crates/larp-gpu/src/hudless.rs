@@ -254,6 +254,18 @@ fn draw_plane_at_picture_size(
     drawn
 }
 
+/// The title's interface plane copied for the present of `shown` ([`copy_presented_ui`]), left for
+/// [`presented_ui`]: `crate::ui_coverage` joins its alpha with what we paint over it.
+pub(crate) fn plane_of(shown: &ID3D12Resource, size: [u32; 2]) -> Hud {
+    if !ui_alpha_enabled() || crate::hdr::hdr_active() {
+        return Hud::Unknown;
+    }
+    match lock(&UI_PRESENTED).as_ref() {
+        Some(ui) if ui.target == shown.as_raw() as usize && ui.size == size => Hud::Drawn(ui.texture.clone()),
+        _ => Hud::Unknown,
+    }
+}
+
 #[inline]
 pub(crate) fn presented_ui(shown: &ID3D12Resource, size: [u32; 2]) -> Option<(Arc<ID3D12Resource>, u32, i32)> {
     if !ui_alpha_enabled() {
@@ -1746,6 +1758,52 @@ pub(crate) mod tests {
                 assert_eq!(crate::ui_coverage::vram_bytes(), 0);
                 composed(false);
                 assert!(matches!(frames.hud(), Hud::Unknown));
+            }
+        });
+    }
+
+    #[test]
+    fn a_panel_over_the_interface_plane_is_covered_whole() {
+        let name = concat!(module_path!(), "::a_panel_over_the_interface_plane_is_covered_whole");
+        with_interface_alpha(name, None, || {
+            use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+            let frames = Frames::new();
+            frames.settle();
+            let host = frames.host;
+            let shown = &frames.shown.host.texture;
+            let rest = windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_COMMON;
+            let target = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            for format in [DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM] {
+                let list = host.new_list().unwrap();
+                let interface = filled(host, &list, format, PICTURE, D3D12_RESOURCE_FLAG_NONE, rest, |x, _| {
+                    if x < 16 { [60, 60, 60, 100] } else { [0; 4] }
+                });
+                let plane = crate::resource::HostTexture::new_for_test(interface, crate::barriers::LAYOUT_COMMON);
+                copy_presented_ui(&list, shown, &[(&plane, format, PICTURE[0], PICTURE[1])], PICTURE);
+                let hud = plane_of(shown, PICTURE);
+                assert!(matches!(hud, Hud::Drawn(_)), "{format:?}");
+                assert!(matches!(plane_of(shown, [1, 1]), Hud::Unknown), "another size");
+                let back_format = DXGI_FORMAT_R8G8B8A8_UNORM;
+                let flag = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+                let back = filled(host, &list, back_format, PICTURE, flag, target, |_, _| [90, 90, 90, 255]);
+                let open = crate::ui_coverage::open(host, &list, &back, back_format, PICTURE, hud).expect("a coverage");
+                let panel = windows::Win32::Foundation::RECT { left: 8, top: 0, right: 24, bottom: PICTURE[1] as i32 };
+                unsafe { list.list().ClearRenderTargetView(host.rtv(0, Some(&back), None), &[0.05, 0.08, 0.12, 1.0], Some(&[panel])) };
+                let read_from = windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_COPY_SOURCE;
+                unsafe { list.list().ResourceBarrier(&[crate::host::transition(&back, target, read_from)]) };
+                let coverage = open.finish(host, &list, &back);
+                let coverage = read(host, &list, &coverage, crate::ui_coverage::TAG_STATE);
+                list.close();
+                host.execute(&[&list]);
+                unsafe { host.device.GetDeviceRemovedReason() }.expect("device removed");
+                for row in coverage.texels::<1>() {
+                    for (x, [got]) in row.into_iter().enumerate() {
+                        let expected = match x { 0..8 => 100, 8..24 => 255, _ => 0 };
+                        assert_eq!(got, expected, "{format:?}, column {x}");
+                    }
+                }
+                assert!(presented_ui(shown, PICTURE).is_some(), "left for the present");
+                assert!(matches!(plane_of(shown, PICTURE), Hud::Unknown), "taken by the present");
             }
         });
     }

@@ -75,7 +75,7 @@ pub(crate) struct Hands {
 }
 
 /// To open to who rings, and not to: O and N, for "ouvrir" and "non".
-pub(super) const KEY_OPEN: u8 = b'O';
+pub(crate) const KEY_OPEN: u8 = b'O';
 pub(super) const KEY_REFUSE: u8 = b'N';
 /// Another position, where one sits or lies.
 pub(super) const KEY_CHANGE: u8 = b'X';
@@ -106,6 +106,8 @@ pub(crate) struct Desk {
     pub offer: Option<String>,
     /// What is being waited for.
     pub busy: Option<String>,
+    /// How dark the picture is, 0 to 1, and until when if nobody says it again.
+    pub dark: (f32, u64),
     /// What the player has on them, and whether the bank is to be asked for the rest.
     pub cash: i64,
     pub want_balance: bool,
@@ -149,6 +151,7 @@ impl Desk {
             overlay: None,
             offer: None,
             busy: None,
+            dark: (0.0, 0),
             cash: 0,
             want_balance: false,
             act_held: true,
@@ -352,6 +355,11 @@ impl Desk {
     /// Whether the player opens to who rings, once.
     pub fn take_answer(&mut self) -> Option<bool> {
         self.answered.take()
+    }
+
+    #[cfg(test)]
+    pub fn ready_for_test(&mut self) {
+        self.ready = true;
     }
 
     #[cfg(test)]

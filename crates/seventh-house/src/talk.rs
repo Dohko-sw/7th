@@ -10,9 +10,10 @@
 //! the same lane [`Push::Inside`] and [`Push::Outside`] come just before the `Item::Spawn` that
 //! moves the player, so the game knows what that one is for.
 
+use crate::block::Block;
 use serde::{Deserialize, Serialize};
 
-/// Nothing asked; answers [`Hello`]. The homes follow as a push.
+/// [`Knows`], or nothing for an older game; answers [`Hello`]. The homes follow as a push.
 pub const HELLO: &str = "hello";
 /// Administrators. Nothing asked; answers a list of [`ShellCard`].
 pub const SHELLS: &str = "shells";
@@ -96,6 +97,13 @@ pub const GARAGE_IS: &str = "garage.is";
 pub const STANDS: &str = "stands";
 /// [`Pick`]: given up for good.
 pub const GARAGE_DROP: &str = "garage.drop";
+/// [`Go`]: on foot into the garage of one's flat, or from one of its two interiors to the other.
+/// From the garage [`GARAGE_OUT`] takes a vehicle out with the player at its wheel: they are sent
+/// to the way out at once.
+pub const GARAGE_GO: &str = "garage.go";
+/// [`Id`] of a building; answers a list of [`Resident`]: who is at home there now, without those
+/// the player has the keys of.
+pub const THERE: &str = "block.there";
 
 /// The most bytes of a plan or a photo in one piece, before base64.
 pub const PIECE: usize = 1_500;
@@ -138,6 +146,17 @@ pub const NO_SHELL: i64 = 0;
 pub const MOST_SPOTS: usize = 8;
 /// Vehicles in one garage.
 pub const MOST_PARKED: usize = 50;
+
+/// What a game can do with what it is told: one that does not say is not told of it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Knows {
+    /// Buildings where flats are sold, and garages one goes in.
+    #[serde(default)]
+    pub blocks: bool,
+    /// The activities with their teams, lives and lent weapons (`crate::heist::Kind`).
+    #[serde(default)]
+    pub acts: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
@@ -237,6 +256,24 @@ pub struct HomeEdit {
     pub rent: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sale: Option<bool>,
+    /// It is a building where flats are sold, or (empty) it is none. What an older game does not say
+    /// stays as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<Block>,
+}
+
+/// To one of the two interiors of a flat: its garage, else its rooms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Go {
+    pub home: i64,
+    pub garage: bool,
+}
+
+/// Someone's flat in a building: the home, and the name of whose it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resident {
+    pub home: i64,
+    pub who: String,
 }
 
 /// What a home has outside, in the world: all of it on the ground, each heading in radians.
@@ -288,6 +325,10 @@ pub struct Flat {
     /// Where its storage is opened in the world.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chest: Option<[f32; 3]>,
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
 }
 
 fn is_no_shell(shell: &i64) -> bool {
@@ -695,6 +736,19 @@ pub struct Home {
     /// It is a flat itself, of this home; 0: it is not. `key` then says that it is the player's own.
     #[serde(default, skip_serializing_if = "is_no_shell")]
     pub of: i64,
+    /// A building ([`crate::block`]): what is for sale there. It is nobody's itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<Block>,
+    /// It is a flat that was bought in this building; 0: it is not. Only those who open it, or are
+    /// in it, are told of it.
+    #[serde(default, skip_serializing_if = "is_no_shell")]
+    pub unit: i64,
+    /// Whose it is, for those who only have the keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub who: Option<String>,
+    /// Its garage is an interior, of this number ([`crate::block::BAYS`]); 0: it is not.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub bay: u8,
 }
 
 impl Home {
@@ -744,12 +798,18 @@ pub enum Push {
     RangOff { who: u16 },
     /// Someone else changed the storage of the home one is in, for who asked for it ([`STASH`]).
     Stash { home: i64, now: StashNow },
+    /// The loot of the place whose loot one looks at changed ([`crate::sack::GET`]).
+    Loot(crate::sack::Pile),
     /// The guards of the bases close by, all of them, when something of it changed; for who asked
     /// for them ([`GUARDS`]).
     Guards(Vec<Watch>),
     /// What stands on the parking places, all of it, when something changed; for who asked for it
     /// ([`STANDS`]).
     Stands(Vec<Stand>),
+    /// What stands in the garage the player is in, all of it, when something changed: `spot` is a
+    /// place of [`crate::block::places`]. `aboard`: the one they just drove in, and sit in.
+    /// `waiting`: how many more there is no place for.
+    Bay { home: i64, cars: Vec<Stand>, #[serde(default)] aboard: Option<i64>, #[serde(default)] waiting: usize },
 }
 
 /// The guards of one base ([`crate::guards`]).
@@ -763,6 +823,12 @@ pub struct Watch {
     /// They fight whom they do not know.
     pub alarm: bool,
     pub men: Vec<Man>,
+    /// What the group made better: so many more of them, and the tier of their weapons and of
+    /// their aim; 0: that of `tier`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more: u8,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub armed: u8,
 }
 
 /// One of them, as many as there are posts.

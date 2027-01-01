@@ -46,11 +46,13 @@ const SAID_MS: u64 = 20_000;
 const DRIVES_ON_M: f32 = 2.2;
 const BESIDE_M: f32 = 3.4;
 /// The title's words for a door ([`crate::theft`]): unlocked, locked.
-const UNLOCKED: i32 = 1;
-const LOCKED: i32 = 2;
+pub(super) const UNLOCKED: i32 = 1;
+pub(super) const LOCKED: i32 = 2;
+/// It rests on its wheels, and can be looked at.
+const SETTLED_MS: u64 = 2_400;
 
 #[derive(Debug)]
-struct Body {
+pub(super) struct Body {
     at: [f32; 4],
     look: u32,
     state: Condition,
@@ -61,6 +63,8 @@ struct Body {
     painted: bool,
     seen: bool,
     held: bool,
+    /// How its doors are.
+    lock: i32,
     /// The server has not spoken of it yet.
     until: Option<u64>,
 }
@@ -127,7 +131,7 @@ impl Stands {
             g.change(car, off);
         }
         g.freeze(car, false);
-        let body = Body { at, look: 0, state: Condition::default(), since: now, ticket: None, car: Some((car, now)), painted: true, seen: true, held: false, until: Some(now + SAID_MS) };
+        let body = Body { at, look: 0, state: Condition::default(), since: now, ticket: None, car: Some((car, now)), painted: true, seen: true, held: false, lock: LOCKED, until: Some(now + SAID_MS) };
         if let Some(old) = self.bodies.insert(id, body) {
             self.drop_body(g, old);
         }
@@ -220,16 +224,33 @@ impl Stands {
             && clear_place(g, at)
             && g.request_model(s.model)
         {
-            let ticket = g.start_vehicle(s.model, [at[0], at[1], at[2] + OVER_GROUND_M], at[3]);
-            let body = Body { at, look: s.look, state: state_of(&s.state), since: now, ticket, car: None, painted: false, seen: false, held: false, until: None };
-            self.bodies.insert(s.car, body);
+            self.bodies.insert(s.car, Body::make(g, now, &s, at, LOCKED));
         }
     }
 }
 
 impl Body {
+    /// Its model is there.
+    pub(super) fn make(g: &mut impl Game, now: u64, s: &Stand, at: [f32; 4], lock: i32) -> Body {
+        let ticket = g.start_vehicle(s.model, [at[0], at[1], at[2] + OVER_GROUND_M], at[3]);
+        Body { at, look: s.look, state: state_of(&s.state), since: now, ticket, car: None, painted: false, seen: false, held: false, lock, until: None }
+    }
+
+    pub(super) fn car(&self) -> Option<Entity> {
+        self.car.map(|c| c.0)
+    }
+
+    /// The vehicle, or the creation it is still waited from.
+    pub(super) fn parts(self) -> (Option<Entity>, Option<u32>) {
+        (self.car.map(|c| c.0), self.ticket)
+    }
+
+    pub(super) fn is_settled(&self, now: u64) -> bool {
+        self.seen && self.car.is_some_and(|c| now.saturating_sub(c.1) >= SETTLED_MS)
+    }
+
     /// False: it was not made.
-    fn step(&mut self, g: &mut impl Game, now: u64) -> bool {
+    pub(super) fn step(&mut self, g: &mut impl Game, now: u64) -> bool {
         let Some((car, made)) = self.car else {
             match self.ticket.map(|t| g.poll_ped(t)) {
                 Some(PedTask::Done(car)) => {
@@ -256,7 +277,7 @@ impl Body {
         if !self.seen && age >= SEEN_MS {
             self.seen = true;
             g.hide_vehicle(car, false);
-            g.set_door_lock(car, LOCKED);
+            g.set_door_lock(car, self.lock);
         }
         if !self.held && age >= HELD_MS {
             self.held = true;
@@ -264,7 +285,7 @@ impl Body {
                 g.set_coords_no_offset(car, [self.at[0], self.at[1], self.at[2] + OVER_GROUND_M]);
             }
             // The title may have changed the lock of a new one in its first moments.
-            g.set_door_lock(car, LOCKED);
+            g.set_door_lock(car, self.lock);
             g.freeze(car, true);
         }
         true
@@ -318,7 +339,7 @@ impl Homes {
                 match self.rides {
                     Some((c, Some(net))) if c == car => {
                         self.garage.hold(g, car, Some(Park { at, id: 0 }));
-                        self.calls.ask(talk::GARAGE_IN, &ParkIn { home, net, spot: Some(spot) }, For::Parked { car }, now);
+                        self.calls.ask(talk::GARAGE_IN, &ParkIn { home, net, spot: Some(spot) }, For::Parked { car, enters: false }, now);
                         return None;
                     }
                     _ => tell("Réessaie dans un instant."),
@@ -337,7 +358,10 @@ impl Homes {
 
     /// The server let the player take it: the one that stands here, if it does.
     pub(super) fn taken_out(&mut self, g: &mut impl Game, now: u64, ped: Entity, f: Fetched) -> Result<(), String> {
-        let Some(car) = self.stands.give(g, f.car) else { return self.garage.make(f, now) };
+        let Some(car) = self.stands.give(g, f.car) else {
+            self.garage.make(f, now);
+            return Ok(());
+        };
         g.put_in_seat(ped, car, crate::cars::DRIVER.into());
         g.engine_on(car);
         self.garage.driven(f.car, car, now);

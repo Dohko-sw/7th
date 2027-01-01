@@ -45,12 +45,12 @@ impl Yard {
     }
 
     fn count(&self) -> usize {
-        posts(DOOR, self.h.all[0].site.as_ref(), 1).len()
+        posts(DOOR, self.h.all[0].site.as_ref(), 1, 0).len()
     }
 
     fn watch(&mut self, foe: bool, change: impl Fn(&mut Watch)) {
         let men = vec![Man { mine: true, ..Man::default() }; self.count()];
-        let mut w = Watch { home: BASE, tier: 1, foe, alarm: false, men };
+        let mut w = Watch { home: BASE, tier: 1, foe, alarm: false, men, more: 0, armed: 0 };
         change(&mut w);
         self.h.guards.set(vec![w]);
     }
@@ -85,7 +85,7 @@ fn those_of_ones_own_group_stand_at_their_post_armed_and_hurt_nobody() {
     let mut y = Yard::new(false);
     let made = y.made();
     assert_eq!(made.len(), y.count());
-    let at = posts(DOOR, y.h.all[0].site.as_ref(), 1);
+    let at = posts(DOOR, y.h.all[0].site.as_ref(), 1, 0);
     for (e, p) in made.iter().zip(&at) {
         let c = y.g.coords[e];
         assert!((c[0] - p.at[0]).abs() < 0.01 && (c[1] - p.at[1]).abs() < 0.01 && (c[2] - 11.0).abs() < 0.01);

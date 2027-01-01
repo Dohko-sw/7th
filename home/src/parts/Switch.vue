@@ -1,10 +1,10 @@
 <script setup lang="ts">
-defineProps<{ label: string; on: boolean }>()
+defineProps<{ label: string; on: boolean; disabled?: boolean }>()
 defineEmits<{ set: [on: boolean] }>()
 </script>
 
 <template>
-  <button class="switch" role="switch" :aria-checked="on" @click="$emit('set', !on)">
+  <button class="switch" role="switch" :aria-checked="on" :disabled="disabled" @click="$emit('set', !on)">
     <span>{{ label }}</span><i :class="{ on }" />
   </button>
 </template>
@@ -17,6 +17,12 @@ defineEmits<{ set: [on: boolean] }>()
   gap: 0.625rem;
   min-height: 2.75rem;
   font-weight: 600;
+}
+.switch:disabled {
+  color: rgb(168 187 216 / 60%);
+}
+.switch:disabled i {
+  opacity: 0.45;
 }
 i {
   position: relative;

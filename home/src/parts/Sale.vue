@@ -61,7 +61,7 @@ const BUYERS = [
       <p class="over">Qui peut l'acheter</p>
       <Choice :ways="BUYERS" :now="form.base ? 1 : 0" @set="(b) => (form.base = b === 1)" />
     </div>
-    <Tier v-if="form.base" :tiers="home.tiers" :now="form.tier" @set="(t) => (form.tier = t)" />
+    <Tier v-if="form.base" :tiers="home.tiers" :stores="home.stores" :now="form.tier" @set="(t) => (form.tier = t)" />
     <Switch v-if="!form.base" label="À vendre" :on="form.sale" @set="(on) => (form.sale = on)" />
     <label v-if="sale">
       Prix

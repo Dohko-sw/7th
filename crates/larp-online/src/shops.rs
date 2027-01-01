@@ -14,9 +14,11 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::collections::VecDeque;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use seventh_house::dealer;
+use seventh_house::loot::{Bag, Kit, Loot, Tool};
+use seventh_house::yas::{self, Buy, Gave, Seen, Sell, Ware};
 use seventh_proto::Look;
 use seventh_proto::phone::{Call, Says};
 use serde_json::{Value, json};
@@ -113,6 +115,10 @@ pub enum Give {
     Deposit(i64),
     /// The vehicle the player drives is in their name from then on: the server does it.
     Register,
+    /// What the fence sells, and so many of a kind that he buys (`None`: of every kind): the server
+    /// does both.
+    Ware(Ware),
+    Loot(Option<Loot>, u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -212,6 +218,19 @@ const PAINT: &[Line] = &[
     REPAIRS[0],
     Line { name: "Mettre ce véhicule à mon nom", price: dealer::REGISTER_PRICE, give: Give::Register },
 ];
+const fn ware(w: Ware) -> Line {
+    let sold = w.sold();
+    Line { name: sold.name, price: sold.price, give: Give::Ware(w) }
+}
+
+const BAGS: &[Line] = &[ware(Ware::Bag(Bag::Small)), ware(Ware::Bag(Bag::Sport)), ware(Ware::Bag(Bag::Large))];
+const TOOLS: &[Line] = &[
+    ware(Ware::Tool(Tool::Crowbar)),
+    ware(Ware::Tool(Tool::SnapGun)),
+    ware(Ware::Tool(Tool::KeyCloner)),
+    ware(Ware::Tool(Tool::Drill)),
+];
+
 const fn cash(name: &'static str, give: Give) -> Line {
     Line { name, price: 0, give }
 }
@@ -243,6 +262,8 @@ pub enum Pay {
     #[default]
     Cash,
     Card,
+    /// By the group, from its account: the only way for what one alone is not sold.
+    Crew,
 }
 
 /// What a page of a list is made of.
@@ -251,6 +272,8 @@ pub enum Stock {
     Lines(&'static [Line]),
     /// The pieces of a slot, at one price.
     Pieces(u8, i64),
+    /// What is in the player's bag.
+    Loot,
 }
 
 pub type Page = (&'static str, Stock);
@@ -275,6 +298,7 @@ fn sold(kind: Kind, man: bool) -> Vec<Page> {
         Kind::Bar => vec![("Carte", Lines(DRINKS))],
         Kind::Paint => vec![("Atelier", Lines(PAINT))],
         Kind::Garage => vec![("Atelier", Lines(REPAIRS))],
+        Kind::Fence => vec![("Sacs", Lines(BAGS)), ("Outils", Lines(TOOLS)), ("Vendre", Stock::Loot)],
         Kind::Barber if man => vec![("Coupes", Pieces(HAIR, 40)), ("Couleurs", Pieces(HAIR_COLOUR, 60)), ("Barbes", Pieces(BEARD, 25))],
         Kind::Barber => vec![("Coupes", Pieces(HAIR, 40)), ("Couleurs", Pieces(HAIR_COLOUR, 60))],
         Kind::Tattoo => vec![("Tatouages", Pieces(TATTOO, 150))],
@@ -327,6 +351,7 @@ fn can_pay(line: &Line, pay: Pay, d: &Desk) -> Result<(), String> {
     let (has, wher) = match pay {
         Pay::Cash => (d.money.ok_or("Ton argent n'est pas lisible : rien n'est vendu.")?, "en main"),
         Pay::Card => (d.bank.ok_or("Ta banque ne répond pas : paie en espèces.")?, "sur ton compte"),
+        Pay::Crew => (d.crew_bank().ok_or("Le compte du groupe ne répond pas.")?, "sur le compte du groupe"),
     };
     if has < line.price {
         return Err(format!("Il te manque {} {wher}.", dollars(line.price - has)));
@@ -391,6 +416,9 @@ pub struct Desk {
     pub paying: Option<Line>,
     pub pay: Pay,
     look: Look,
+    /// The player's bag and tools, and how the fence sees them, once he said it.
+    pub(crate) kit: Arc<Kit>,
+    pub(crate) fence: Option<Seen>,
     note: Option<Note>,
     pub busy: bool,
     wish: Option<(Line, Pay)>,
@@ -469,6 +497,39 @@ impl Desk {
         matches!(line.give, Give::Piece { item, .. } if wears(&self.look, item))
     }
 
+    /// What the player's group has, for who may spend it.
+    pub(crate) fn crew_bank(&self) -> Option<i64> {
+        self.fence.as_ref()?.crew.as_ref()?.bank
+    }
+
+    /// Why the fence does not sell them this, whatever they have to pay it with.
+    pub(crate) fn refused(&self, line: &Line) -> Option<String> {
+        let Give::Ware(ware) = line.give else { return None };
+        let Some(seen) = &self.fence else { return Some("Un instant…".into()) };
+        ware.refused(&self.kit, seen.level, seen.crew.as_ref())
+    }
+
+    /// What he would give for what is in the bag: for all of it, then for each kind.
+    fn loot(&self) -> Vec<Line> {
+        let (load, pays) = (&self.kit.load, self.fence.as_ref().map_or(100, |s| s.pays));
+        let pays = |price: i64| price * pays / 100;
+        let all = Line { name: "Tout vendre", price: pays(load.price()), give: Give::Loot(None, load.0.values().sum()) };
+        let kinds = load.0.iter().map(|(&l, &n)| Line { name: l.info().name, price: pays(l.info().price * i64::from(n)), give: Give::Loot(Some(l), n) });
+        Some(all).filter(|_| !load.is_empty()).into_iter().chain(kinds).collect()
+    }
+
+    /// The bag as it is now: what is shown of it follows.
+    fn carries(&mut self, kit: &Arc<Kit>, fence: Option<Seen>) {
+        if *self.kit == **kit && self.fence == fence {
+            return;
+        }
+        (self.kit, self.fence) = (kit.clone(), fence);
+        if self.open && matches!(self.pages.get(self.page), Some((_, Stock::Loot))) {
+            self.lines = self.loot();
+            self.focus = self.focus.min(self.lines.len().saturating_sub(1));
+        }
+    }
+
     pub(crate) fn say(&mut self, text: impl Into<String>, good: bool, now: u64) {
         self.note = Some(Note { text: text.into(), good, at: now });
     }
@@ -497,14 +558,15 @@ impl Desk {
             Some(Stock::Pieces(slot, price)) => wardrobe::pieces(slot, self.look.man)
                 .map(|p| Line { name: p.name, price, give: Give::Piece { slot, item: p.item } })
                 .collect(),
+            Some(Stock::Loot) => self.loot(),
             None => Vec::new(),
         };
     }
 
-    fn press(&mut self, key: u8, by: usize, first: bool) {
+    fn press(&mut self, key: u8, by: usize, first: bool, now: u64) {
         if let Some(line) = self.paying {
             match key {
-                vk::UP | vk::DOWN | vk::LEFT | vk::RIGHT if first => {
+                vk::UP | vk::DOWN | vk::LEFT | vk::RIGHT if first && self.pay != Pay::Crew => {
                     self.pay = if self.pay == Pay::Cash { Pay::Card } else { Pay::Cash };
                 }
                 vk::ENTER if first && !self.busy => (self.wish, self.paying) = (Some((line, self.pay)), None),
@@ -514,6 +576,9 @@ impl Desk {
             return;
         }
         let (n, pages) = (self.lines.len(), self.pages.len());
+        if let Some(why) = self.lines.get(self.focus).filter(|_| key == vk::ENTER).and_then(|l| self.refused(l)) {
+            return if first { self.say(format!("{why}."), false, now) };
+        }
         match key {
             vk::UP if self.focus == 0 && first => self.focus = n.saturating_sub(1),
             vk::UP => self.focus = self.focus.saturating_sub(by),
@@ -522,7 +587,11 @@ impl Desk {
             vk::LEFT if first && pages > 1 => self.turn_to((self.page + pages - 1) % pages),
             vk::RIGHT if first && pages > 1 => self.turn_to((self.page + 1) % pages),
             vk::ENTER if first && !self.busy && self.wish.is_none() => match self.lines.get(self.focus).copied() {
-                Some(line) if line.price > 0 => (self.paying, self.note) = (Some(line), None),
+                Some(line) if line.price > 0 && !matches!(line.give, Give::Loot(..)) => {
+                    let crew = matches!(line.give, Give::Ware(w) if w.sold().tier > 0);
+                    self.pay = if crew { Pay::Crew } else { Some(self.pay).filter(|p| *p != Pay::Crew).unwrap_or_default() };
+                    (self.paying, self.note) = (Some(line), None);
+                }
                 line => self.wish = line.map(|l| (l, Pay::Cash)),
             },
             vk::ESCAPE | vk::BACK if first => self.close(),
@@ -556,7 +625,7 @@ impl Desk {
 
     pub(crate) fn press_first(&mut self, key: u8, now: u64) {
         self.press = Some((key, now, now + REPEAT_AFTER_MS));
-        self.press(key, 1, true);
+        self.press(key, 1, true, now);
     }
 
     /// The key held on to.
@@ -566,7 +635,7 @@ impl Desk {
                 self.press = None;
             } else if now >= at {
                 self.press = Some((key, since, now + REPEAT_EVERY_MS));
-                self.press(key, if now.saturating_sub(since) > FASTER_AFTER_MS { 5 } else { 1 }, false);
+                self.press(key, if now.saturating_sub(since) > FASTER_AFTER_MS { 5 } else { 1 }, false, now);
             }
         }
     }
@@ -622,6 +691,10 @@ enum Errand {
     Withdraw(i64),
     Deposit(i64),
     Register(Pay),
+    /// How the fence sees the player, and what is asked of him.
+    See,
+    Ware(Line, Pay),
+    Loot(Option<Loot>),
 }
 
 /// The calls to the bank, one at a time.
@@ -630,6 +703,9 @@ struct Teller {
     count: u32,
     asked: Option<(u32, Errand, u64)>,
     balance: Option<i64>,
+    /// What the fence said last, and what he paid.
+    fence: Option<Seen>,
+    gave: i64,
     /// When the balance is asked for again.
     next: u64,
 }
@@ -647,7 +723,10 @@ impl Teller {
                 let r = dealer::Register { price: dealer::REGISTER_PRICE, card: pay == Pay::Card };
                 (dealer::REGISTER, json!(r))
             }
-            Errand::Pay(line) => {
+            Errand::See => (yas::SEE, json!({})),
+            Errand::Ware(Line { give: Give::Ware(what), .. }, pay) => (yas::BUY, json!(Buy { what, card: pay == Pay::Card })),
+            Errand::Loot(what) => (yas::SELL, json!(Sell { what })),
+            Errand::Ware(line, _) | Errand::Pay(line) => {
                 let what: String = format!("{}, {}", kind.label(), line.name).chars().take(MOST_WORDS).collect();
                 ("bank.pay", json!({ "amount": line.price, "what": what }))
             }
@@ -657,7 +736,7 @@ impl Teller {
 
     /// Something of the player's is under way.
     fn busy(&self) -> bool {
-        self.asked.is_some_and(|a| a.1 != Errand::Balance)
+        self.asked.is_some_and(|a| !matches!(a.1, Errand::Balance | Errand::See))
     }
 
     /// What became of the call: done, refused and why, or no answer.
@@ -666,7 +745,12 @@ impl Teller {
         let result = match said.iter().find(|s| s.number == number) {
             Some(s) if s.ok => {
                 let body: Option<Value> = serde_json::from_str(&s.body).ok();
-                self.balance = body.and_then(|b| b["money"].as_i64()).or(self.balance);
+                self.balance = body.as_ref().and_then(|b| b["money"].as_i64()).or(self.balance);
+                match errand {
+                    Errand::See | Errand::Ware(..) => self.fence = body.and_then(|b| serde_json::from_value(b).ok()),
+                    Errand::Loot(_) => self.gave = body.and_then(|b| serde_json::from_value(b).ok()).map_or(0, |g: Gave| g.paid),
+                    _ => {}
+                }
                 Ok(())
             }
             Some(s) => Err(s.body.clone()),
@@ -694,6 +778,9 @@ pub struct Shops {
     /// The last shop near by whose seller is not known, since when; 0: said.
     bare: Option<([f32; 3], u64)>,
     circles: Circles,
+    /// The fence's place, and what the player carries for him.
+    fence: Option<Point>,
+    kit: Arc<Kit>,
     teller: Teller,
     /// For the server.
     calls: Vec<Call>,
@@ -745,6 +832,7 @@ impl Shops {
             machines: std::mem::take(&mut self.machines),
             sellers: std::mem::take(&mut self.sellers),
             said: self.said,
+            fence: self.fence,
             circles,
             // An answer to an old call is not one to a new one.
             teller: Teller { count: self.teller.count, ..Teller::default() },
@@ -752,6 +840,27 @@ impl Shops {
         };
         if let Some(d) = desk().as_mut() {
             d.offer(None, Look::default());
+        }
+    }
+
+    /// The counter of a shop of this kind near there, once its seller was seen.
+    pub(crate) fn counter(&self, kind: Kind, at: [f32; 3]) -> Option<[f32; 3]> {
+        let of = |p: &&Point| p.kind == kind && p.stand.is_some() && flat(p.at, at) <= SAME_M;
+        self.points.iter().filter(of).min_by(|a, b| flat(a.at, at).total_cmp(&flat(b.at, at))).and_then(|p| p.stand)
+    }
+
+    /// Who stands where for the fence, and what the player has on them.
+    pub(crate) fn fence(&mut self, at: Option<[f32; 4]>, kit: &Arc<Kit>) {
+        let point = at.map(|[x, y, z, h]| {
+            let (sin, cos) = h.sin_cos();
+            Point { kind: Kind::Fence, at: [x, y, z], stand: Some([x - sin * yas::FRONT_M, y + cos * yas::FRONT_M, z]) }
+        });
+        if self.fence != point {
+            self.fence = point;
+            self.set_points();
+        }
+        if !Arc::ptr_eq(&self.kit, kit) {
+            self.kit = kit.clone();
         }
     }
 
@@ -849,8 +958,15 @@ impl Shops {
             tracing::info!("online: in the circle of the {kind:?}: our list offered");
         }
         d.offer(offered.then_some(kind), *body.look());
-        if offered && self.teller.asked.is_none() && (self.teller.balance.is_none() || d.open) && now >= self.teller.next {
-            let call = self.teller.ask(Errand::Balance, kind, now);
+        if kind == Kind::Fence {
+            d.carries(&self.kit, self.teller.fence.clone());
+        }
+        let (errand, knows) = match kind {
+            Kind::Fence => (Errand::See, self.teller.fence.is_some()),
+            _ => (Errand::Balance, self.teller.balance.is_some()),
+        };
+        if offered && self.teller.asked.is_none() && (!knows || d.open) && now >= self.teller.next {
+            let call = self.teller.ask(errand, kind, now);
             self.calls.push(call);
         }
         if offered && crate::showcase::has(kind) {
@@ -871,6 +987,15 @@ impl Shops {
                     let call = self.teller.ask(Errand::Register(pay), kind, now);
                     self.calls.push(call);
                 }),
+                Give::Ware(_) => can_pay(&line, pay, d).map(|()| {
+                    let call = self.teller.ask(Errand::Ware(line, pay), kind, now);
+                    self.calls.push(call);
+                }),
+                Give::Loot(what, _) => {
+                    let call = self.teller.ask(Errand::Loot(what), kind, now);
+                    self.calls.push(call);
+                    Ok(())
+                }
                 _ => self.sell(g, now, ped, body, &f, (line, pay), d).map(|sale| self.sale = Some(sale)),
             };
             match done {
@@ -884,6 +1009,7 @@ impl Shops {
     fn set_points(&mut self) {
         self.points = points(&self.spots, &self.machines, |k| !sold(k, true).is_empty());
         self.sellers.place(&mut self.points);
+        self.points.extend(self.fence);
     }
 
     /// The points that have their circle: never a shop's door. One whose seller is not known yet has
@@ -967,8 +1093,19 @@ impl Shops {
     fn banked(&mut self, g: &mut impl Game, now: u64, said: &VecDeque<Says>, d: &mut Desk) {
         let Some((errand, result)) = self.teller.answer(said, now) else { return };
         match (errand, result) {
-            (Errand::Balance, Ok(())) => {}
-            (Errand::Balance, Err(why)) => tracing::warn!("online: the bank did not say the balance: {why}"),
+            (Errand::Balance | Errand::See, Ok(())) => {}
+            (Errand::Ware(line, _), Ok(())) => d.say(format!("{} : {}", line.name, dollars(line.price)), true, now),
+            (Errand::Loot(_), Ok(())) => d.say(format!("Vendu : {} en main", dollars(self.teller.gave)), true, now),
+            (Errand::Ware(..) | Errand::Loot(_), Err(why)) => {
+                tracing::warn!("online: the fence says no: {why}");
+                let text = match why.strip_prefix(yas::WHY) {
+                    Some(why) => format!("{why}."),
+                    None if why == "no answer" => "Yasmani ne répond pas : regarde ton argent et ton sac.".into(),
+                    None => "Le serveur a refusé : réessaie dans quelques secondes.".into(),
+                };
+                d.say(text, false, now);
+            }
+            (Errand::Balance | Errand::See, Err(why)) => tracing::warn!("online: the bank did not say the balance: {why}"),
             (Errand::Pay(line), Ok(())) => {
                 tracing::info!("online: paid {} dollars by card", line.price);
                 d.say(format!("{} : {} par carte", line.name, dollars(line.price)), true, now);
@@ -1073,7 +1210,7 @@ impl Shops {
         can_pay(&line, pay, d)?;
         let mut wait = DONE_MS;
         let sign = match line.give {
-            Give::Withdraw(_) | Give::Deposit(_) | Give::Register => return Err(String::new()),
+            Give::Withdraw(_) | Give::Deposit(_) | Give::Register | Give::Ware(_) | Give::Loot(..) => return Err(String::new()),
             Give::Weapon { item, rounds } => {
                 if g.has_weapon(ped, item) {
                     return Err("Tu l'as déjà.".into());
@@ -1155,7 +1292,8 @@ impl Shops {
                 self.pay_cash(g, now, line.price);
                 d.say(format!("{} : {}", line.name, dollars(line.price)), true, now);
             }
-            Pay::Card => {
+            // What the game gives is never the group's to pay.
+            Pay::Card | Pay::Crew => {
                 let kind = d.kind().or(self.here.map(|h| h.kind)).unwrap_or(Kind::Grocery);
                 let call = self.teller.ask(Errand::Pay(line), kind, now);
                 self.calls.push(call);
@@ -1351,6 +1489,105 @@ pub(crate) mod tests {
         r.g.street.clear();
         r.pass(20_000);
         assert_eq!((r.d.kind(), r.s.circles.there()), (Some(Kind::Grocery), 1));
+    }
+
+    /// Someone in front of the fence, who sees them like this.
+    fn at_fence(kit: Kit, seen: &Seen) -> Run {
+        let mut r = Run::at(Kind::Guns);
+        r.s.sellers = Sellers::default();
+        r.g.spots.clear();
+        r.bank = None;
+        let [x, y, z] = SHOP;
+        r.s.fence(Some([x + 1.0, y - yas::FRONT_M, z, 0.0]), &Arc::new(kit));
+        r.pass(1_000);
+        assert_eq!((r.d.kind(), r.route()), (Some(Kind::Fence), yas::SEE));
+        r.says(true, json!(seen));
+        r
+    }
+
+    impl Run {
+        fn route(&self) -> &str {
+            &self.calls.last().unwrap().route
+        }
+
+        fn says(&mut self, ok: bool, body: Value) {
+            let number = self.calls.last().unwrap().number;
+            let body = body.as_str().map_or_else(|| body.to_string(), String::from);
+            self.said.push_back(Says { number, ok, body });
+            self.pass(250);
+        }
+    }
+
+    #[test]
+    fn the_fence_sells_to_whom_he_may_and_the_server_takes_the_money() {
+        let crew = |tier, bank| Some(yas::Crew { tier, bank });
+        let seen = Seen { money: 9_000, level: 5, pays: 100, crew: crew(1, Some(60_000)) };
+        let mut r = at_fence(Kit::default(), &seen);
+        r.pick_and("Pied-de-biche", Pay::Card);
+        r.pass(250);
+        let price = Tool::Crowbar.sold().price;
+        assert_eq!(r.calls.last().map(|c| (&*c.route, serde_json::from_str::<Buy>(&c.body).unwrap())), Some((yas::BUY, Buy { what: Ware::Tool(Tool::Crowbar), card: true })));
+        r.says(true, json!(Seen { money: 9_000 - price, ..seen.clone() }));
+        assert!(r.note().starts_with("Pied-de-biche") && r.d.bank == Some(9_000 - price) && r.g.money == Some(1_000), "{}", r.note());
+        // Neither asked for nor paid.
+        let asked = r.calls.len();
+        r.pick("Pistolet à crocheter");
+        assert_eq!(r.note(), "Niveau 25 requis.");
+        r.pick("Perceuse à coffre");
+        assert!(r.note().starts_with("Réservé aux groupes") && r.d.paying.is_none());
+        r.pick("Petit sac");
+        r.pass(250);
+        assert!(r.note().starts_with("Il te manque") && r.calls.len() == asked, "{}", r.note());
+        // A known group pays by itself: there is nothing to choose.
+        let mut r = at_fence(Kit::default(), &Seen { crew: crew(3, Some(60_000)), ..seen.clone() });
+        r.pick_and("Perceuse à coffre", Pay::Crew);
+        r.pass(250);
+        assert_eq!(r.route(), yas::BUY);
+        r.says(false, json!("yas: Pas assez d'argent sur le compte du groupe"));
+        assert_eq!(r.note(), "Pas assez d'argent sur le compte du groupe.");
+        let mut r = at_fence(Kit::default(), &Seen { crew: crew(3, None), ..seen });
+        r.pick("Perceuse à coffre");
+        assert!(r.note().contains("rôle") && r.d.paying.is_none());
+    }
+
+    #[test]
+    fn the_fence_buys_what_is_in_the_bag() {
+        use seventh_house::loot::Load;
+        let load = Load([(Loot::Bills, 4), (Loot::Gem, 2)].into());
+        let mut r = at_fence(Kit { bag: Some(Bag::Small), load, tools: vec![] }, &Seen { pays: 110, ..Seen::default() });
+        r.tap(E);
+        r.tap(vk::LEFT);
+        let lines: Vec<(&str, i64)> = r.d.lines().iter().map(|l| (l.name, l.price)).collect();
+        assert_eq!(lines, [("Tout vendre", 6_600), ("Billets marqués", 3_960), ("Pierres précieuses", 2_640)]);
+        r.tap(vk::DOWN);
+        r.tap(vk::DOWN);
+        r.tap(vk::ENTER);
+        assert!(r.d.paying.is_none(), "there is nothing to pay");
+        r.pass(250);
+        assert_eq!((r.route(), &*r.calls.last().unwrap().body), (yas::SELL, r#"{"what":"gem"}"#));
+        r.says(true, json!(Gave { paid: 2_640 }));
+        assert!(r.note().contains("2 640 $"), "{}", r.note());
+        // The bag follows, with the list open.
+        let kit = Kit { bag: Some(Bag::Small), load: Load([(Loot::Bills, 4)].into()), tools: vec![] };
+        let at = r.s.fence.map(|p| [p.at[0], p.at[1], p.at[2], 0.0]);
+        r.s.fence(at, &Arc::new(kit));
+        r.pass(250);
+        assert_eq!((r.d.lines().len(), r.d.focus), (2, 1));
+    }
+
+    /// The list of the fence on one of its pages, with something in the bag.
+    pub(crate) fn fenced(page: usize, focus: usize, tier: u8, level: u16) -> Desk {
+        let mut d = Desk::default();
+        d.offer(Some(Kind::Fence), Look::plain(JASON));
+        let load = seventh_house::loot::Load([(Loot::Bills, 4), (Loot::Jewel, 7), (Loot::Gem, 2), (Loot::Coke, 3)].into());
+        let kit = Kit { bag: Some(Bag::Small), load, tools: vec![(Tool::Crowbar, 11)] };
+        d.carries(&Arc::new(kit), Some(Seen { money: 84_000, level, pays: 110, crew: Some(yas::Crew { tier, bank: Some(61_000) }) }));
+        (d.money, d.bank) = (Some(3_450), Some(84_000));
+        d.poll(&[], &[E], true, 9_000);
+        d.poll(&[E], &[E], true, 9_000);
+        d.turn_to(page);
+        d.focus = focus;
+        d
     }
 
     #[test]

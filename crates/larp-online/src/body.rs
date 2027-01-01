@@ -69,6 +69,8 @@ pub struct Body {
     ways_lost: u32,
     /// How often it had lost its personality; `None`: it cannot be kept.
     minds_lost: Option<u32>,
+    /// The size of the bag their loot is in, 0 without one: on their back, and no part of the look.
+    sack: u8,
     /// When the player was last put back in it from a body that is neither, and how often.
     back_at: u64,
     back: u8,
@@ -103,6 +105,7 @@ impl Body {
             ways_at: 0,
             ways_lost: 0,
             minds_lost: Some(0),
+            sack: 0,
             back_at: 0,
             back: 0,
         }
@@ -115,10 +118,11 @@ impl Body {
             return;
         }
         self.trying = None;
+        let on = self.dressed(look);
         if let (Some(_), Some(d)) = (self.ours, &mut self.dresser)
-            && !needs_new(d.look(), &look)
+            && !needs_new(d.look(), &on)
         {
-            d.change(look);
+            d.change(on);
         } else if self.ours.is_some() {
             self.before = self.ours.take();
             self.dresser = None;
@@ -144,6 +148,21 @@ impl Body {
         self.new_look.take()
     }
 
+    fn dressed(&self, look: Look) -> Look {
+        look.with_sack(seventh_proto::wardrobe::sack(self.sack, look.man))
+    }
+
+    /// The bag their loot is in, as the others see it too: the server shows it to them.
+    pub fn carry(&mut self, sack: u8) {
+        if self.sack != sack {
+            self.sack = sack;
+            let on = self.dressed(self.look);
+            if let Some(d) = &mut self.dresser {
+                d.change(on);
+            }
+        }
+    }
+
     /// What the character looks like now.
     pub fn look(&self) -> &Look {
         &self.look
@@ -155,7 +174,12 @@ impl Body {
             && self.stage == Stage::Idle
             && self.ours.is_some()
             && look.allowed()
-            && self.dresser.as_ref().is_some_and(|d| d.done() && !needs_new(d.look(), look))
+            && self.dresser.as_ref().is_some_and(|d| d.done() && !needs_new(d.look(), &self.dressed(*look)))
+    }
+
+    /// Whether something is still being put on or taken off.
+    pub fn is_trying(&self) -> bool {
+        self.trying.is_some()
     }
 
     /// Something bought is put on; [`Body::tried`] then says whether it went on, and the look is
@@ -166,8 +190,9 @@ impl Body {
         }
         (self.trying, self.tried) = (Some(self.look), None);
         self.look = look;
+        let on = self.dressed(look);
         if let Some(d) = &mut self.dresser {
-            d.change(look);
+            d.change(on);
         }
         true
     }
@@ -183,8 +208,9 @@ impl Body {
         let refused = self.dresser.as_ref().is_none_or(|d| d.refused().any(changed));
         if refused {
             self.look = before;
+            let on = self.dressed(before);
             if let Some(d) = &mut self.dresser {
-                d.accept(before);
+                d.accept(on);
             }
         } else {
             self.new_look = Some(self.look);
@@ -198,13 +224,14 @@ impl Body {
             if clothes >= STORY_CLOTHES && now.saturating_sub(self.came) < STORY_CLOTHES_MS && self.redressed < STORY_CLOTHES_MOST {
                 self.redressed += 1;
                 tracing::info!("online: the game changed {clothes} clothes just after the body came: not kept, the character's put on again");
-                self.dresser = Some(Dresser::new(self.look));
+                self.dresser = Some(Dresser::new(self.dressed(self.look)));
                 self.keeper.restart();
                 return;
             }
             self.look = look;
+            let on = self.dressed(look);
             if let Some(d) = &mut self.dresser {
-                d.accept(look);
+                d.accept(on);
             }
             self.new_look = Some(look);
         }
@@ -217,7 +244,7 @@ impl Body {
 
     /// The bodies went with their world (a loading screen).
     pub fn world_gone(&mut self) {
-        *self = Body::new(self.look);
+        *self = Body { sack: self.sack, ..Body::new(self.look) };
     }
 
     /// Whether the player is in the character's body.
@@ -345,7 +372,7 @@ impl Body {
                     g.show_body(body);
                     self.ours = Some(body);
                     self.came = now;
-                    self.dresser = Some(Dresser::new(self.look));
+                    self.dresser = Some(Dresser::new(self.dressed(self.look)));
                     self.stage = Stage::Idle;
                     self.tries = 0;
                     self.keep_at = now;
@@ -447,6 +474,50 @@ mod tests {
             b.step(&mut g, 9_001 + t * 16, me);
         }
         assert!(b.changed() && g.player != Some(first));
+    }
+
+    #[test]
+    fn the_bag_for_loot_is_on_the_back_and_not_in_the_look() {
+        use seventh_proto::look::{BAG, Worn};
+        use seventh_proto::wardrobe::{self, LUCIA};
+        let mut g = FakeGame::in_world();
+        g.loaded_models.insert(LUCIA);
+        let mut b = Body::new(person(LUCIA));
+        let has = |g: &mut FakeGame, item: u32| {
+            let me = g.player.unwrap();
+            g.drawn(me).unwrap_or_default().iter().any(|d| d.item == item)
+        };
+        let mut now = 0;
+        let mut run = |g: &mut FakeGame, b: &mut Body| {
+            for _ in 0..200 {
+                now += 50;
+                let me = g.player.unwrap();
+                b.step(g, now, me);
+            }
+        };
+        let sack = |size| wardrobe::sack(size, false).unwrap();
+        for size in 1..=3 {
+            g.wearable.insert(sack(size), crate::dress::category_of(BAG));
+        }
+        let own = wardrobe::pieces(BAG, false).map(|p| p.item).find(|i| !wardrobe::is_sack(*i)).unwrap();
+        g.wearable.insert(own, crate::dress::category_of(BAG));
+        b.carry(1);
+        run(&mut g, &mut b);
+        assert!(b.changed() && has(&mut g, sack(1)));
+        let body = g.player;
+        b.carry(3);
+        run(&mut g, &mut b);
+        assert!(has(&mut g, sack(3)) && !has(&mut g, sack(1)));
+        assert_eq!((b.take_new_look(), b.look().worn[BAG as usize]), (None, None));
+        // The bag they chose is not replaced.
+        let mut look = *b.look();
+        look.wear(BAG, Some(Worn { item: own, variant: 0 }));
+        assert!(b.try_on(look));
+        run(&mut g, &mut b);
+        assert!(has(&mut g, own) && !has(&mut g, sack(3)) && b.take_new_look() == Some(look));
+        b.carry(0);
+        run(&mut g, &mut b);
+        assert!(has(&mut g, own) && g.player == body, "nobody was made again for it");
     }
 
     #[test]

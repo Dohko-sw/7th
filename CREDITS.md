@@ -2,7 +2,7 @@
 
 ## 7th: what this build is
 
-7th (0.9.9.6) is a fork of **Larp More Better 0.9.0 "Moonshot"** (upstream commit
+7th (0.9.9.7) is a fork of **Larp More Better 0.9.0 "Moonshot"** (upstream commit
 `033aa7c`, GPL-3.0-or-later), itself the chain of releases below. Every
 upstream credit stands; this section says only what 7th changed on top and
 what was gained, with the measurement behind each figure when there is one.
@@ -77,12 +77,21 @@ methods worked out by others, adapted here under GPL-3.0-or-later:
   (`crates/larp-online/src/bag.rs` and `things.rs`, after `mods/sixm/src/items.rs` and `bank.rs`,
   GPL-3.0), these after VISE and Kerosene (MIT); and that a mark in the inventory's wardrobe
   draws nothing on a body (`marks.rs`).
+- FasterMP also for how the story shows a race (`crates/larp-online/src/race.rs`, `race_paint.rs` and
+  `natives.rs`, after `mods/sixm/src/race.rs`, `mods/sixm/src/ui/race_hud.rs` and
+  `apps/sixm-server/resources/race`, GPL-3.0-or-later): the checkpoint and what it is given, the
+  place and the measures of the numbers.
 - The weapons' names (`crates/seventh-proto/src/weapons.tsv`): Menyoo DX12 (MIT, joeplenty),
   through ReVIved.
+- Trailers (`crates/larp-online/src/tow.rs`): VI:MP (`client/tow.h`, `client/towsync.h`,
+  GPL-3.0-or-later), modified: the game's calls that hook one on and off and tell what hangs behind a
+  truck, and that both are placed by their poses, going through each other, on the other screens.
 - FasterMP also for how the game counts a player out of its map and is told otherwise
   (`house/shapes/bounds.rs`, from its `stock_world.rs`).
 - FasterMP also for how a robbery is told (`deeds.rs`) and the numbers of the
   player's own actions (`natives.rs`).
+- FasterMP also for the call that raises the player's stars (`natives.rs`), and Kerosene (MIT, ACDevkit)
+  for which banks can be walked into (`crates/seventh-house/src/rob.rs`) and the ways of standing (`yas.rs`).
 - FasterMP also for shapes of our own in the game: a model under a key of ours filled with our
   corners while the game loads it, its collision and its picture (`crates/larp-online/src/house/shapes`,
   adapted from `mods/sixm/src/own_models`, GPL-3.0), and for how objects are placed and lights

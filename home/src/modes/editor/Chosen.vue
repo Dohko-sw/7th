@@ -5,7 +5,7 @@ import { computed } from 'vue'
 import { FLIGHTS, type Face, type Hole, type View } from '@/messages'
 import Slide from '@/parts/Slide.vue'
 import Switch from '@/parts/Switch.vue'
-import { act, byKey, favour, favourites, metres, set, stock, surface } from '@/store'
+import { act, byKey, favour, favourites, metres, set, stock, stores, surface } from '@/store'
 import { FLIGHT, LIGHTS, brush, hex, rgb } from './brush'
 import FlightDrawing from './Flight.vue'
 import Opening from './Opening.vue'
@@ -46,7 +46,7 @@ const about = computed(() => {
     case 'stair':
       return FLIGHT.find((f) => f.is === (it.value as { flight: string }).flight)?.label ?? ''
     case 'stash':
-      return 'Tous ouvrent le même stockage'
+      return stores.value || 'Tous ouvrent le même stockage'
     case 'entry':
       return 'Là où on se trouve en entrant'
     case 'item': {

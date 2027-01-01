@@ -172,7 +172,7 @@ struct Cell {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Coming {
+pub(crate) enum Coming {
     Waiting,
     Loading(u64),
     Making(u32),
@@ -946,7 +946,7 @@ fn even(plan: &Plan, storey: usize, under: bool) -> Vec<[i32; 3]> {
 }
 
 /// One object of the game's toward its place, `solid` or not.
-fn step(c: &mut Coming, model: u64, at: [f32; 3], turn: f32, solid: bool, now: u64, g: &mut dyn Game) {
+pub(crate) fn step(c: &mut Coming, model: u64, at: [f32; 3], turn: f32, solid: bool, now: u64, g: &mut dyn Game) {
     match *c {
         Coming::Loading(since) => {
             if !g.model_valid(model) || now.saturating_sub(since) >= LATE_MS {
@@ -972,7 +972,7 @@ fn step(c: &mut Coming, model: u64, at: [f32; 3], turn: f32, solid: bool, now: u
 }
 
 /// An object on its way out: whether it is gone. `None`: there was none.
-fn gone(g: &mut dyn Game, ticket: &mut Option<u32>, entity: &mut Option<Entity>) -> Option<bool> {
+pub(crate) fn gone(g: &mut dyn Game, ticket: &mut Option<u32>, entity: &mut Option<Entity>) -> Option<bool> {
     if let Some(t) = *ticket {
         match g.poll_ped(t) {
             PedTask::Waiting => return Some(false),

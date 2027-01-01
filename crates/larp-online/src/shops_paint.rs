@@ -15,8 +15,12 @@ const HINTS_H: f32 = 44.0;
 
 /// What the key that uses things does here.
 pub(crate) fn prompt(p: &mut Painter, key: u8, text: &str) {
+    prompt_at(p, key, text, p.full_h() * 0.84);
+}
+
+pub(crate) fn prompt_at(p: &mut Painter, key: u8, text: &str, cy: f32) {
     let tw = p.measure(text, look::ROW_ON, false);
-    let (x, cy) = ((p.full_w() - tw - look::press_width(p, key) - 10.0) * 0.5, p.full_h() * 0.84);
+    let x = (p.full_w() - tw - look::press_width(p, key) - 10.0) * 0.5;
     let kw = look::press(p, key, x, cy);
     look::outlined(p, text, x + kw + 10.0, cy + look::ROW.size * 0.36, look::ROW_ON, PAPER);
 }

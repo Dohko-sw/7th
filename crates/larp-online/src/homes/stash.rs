@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 
 use seventh_house::page::{Good, StashView};
+use seventh_house::sack::Where;
 use seventh_house::talk::{Laid, Moved, StashGet, StashNow, StashPage};
 use seventh_proto::names;
 use seventh_proto::things::Things;
@@ -177,6 +178,7 @@ impl Homes {
         }
         d.offer = None;
         // The last one's content is not shown for this one's.
+        self.open_loot(Where::Home(home), name.clone(), now, d);
         self.stash = Stash { home, name, outside, round: self.stash.round, ..Stash::default() };
         self.list_stash(now);
     }
@@ -189,6 +191,7 @@ impl Homes {
     }
 
     pub(super) fn shut_stash(&mut self) {
+        self.shut_loot();
         self.stash = Stash { round: self.stash.round.wrapping_add(1), ..Stash::default() };
     }
 

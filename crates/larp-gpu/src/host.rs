@@ -26285,6 +26285,13 @@ impl Host {
             }
             let hud = if streamline && whole && over.is_empty() && crate::ui_coverage::supported(format) {
                 crate::hudless::hud_of(texture)
+            } else if streamline
+                && whole
+                && crate::ui_coverage::supported(format)
+                && (crate::overlay::shown() || crate::overlay::ingame::will_draw())
+            {
+                // What we draw over the title's interface plane is in no alpha of the title's.
+                crate::hudless::plane_of(texture, [width, height])
             } else {
                 crate::hudless::Hud::Unknown
             };

@@ -34,6 +34,9 @@ const WIDE_M: f32 = 0.04;
 /// How wide a ring is drawn, for who walks and for a vehicle.
 const SMALL_M: f32 = 0.42;
 const CAR_M: f32 = 1.0;
+/// Wider than this it is drawn as wide as it is, and seen from farther away: one drives into it.
+const DRIVES_M: f32 = 5.0;
+const FARTHER: f32 = 3.0;
 /// The key works farther than this only at the points of vehicles.
 const WALKS_M: f32 = 1.5;
 /// How much of it covers the ground, and once one is there.
@@ -48,8 +51,11 @@ const PIECES: usize = 3;
 pub(crate) enum By {
     Shops,
     Homes,
+    Rob,
     /// While there is a game of it, no others are drawn.
     Heist,
+    /// The drop point of a delivery.
+    Haul,
 }
 
 /// A point: its middle on the ground, and how near one has to be.
@@ -118,7 +124,21 @@ fn far(a: [f32; 3], b: [f32; 3]) -> f32 {
 impl Ring {
     /// As it is drawn.
     fn radius(&self) -> f32 {
-        if self.wide > WALKS_M { CAR_M } else { SMALL_M }
+        match self.wide {
+            w if w > DRIVES_M => w,
+            w if w > WALKS_M => CAR_M,
+            _ => SMALL_M,
+        }
+    }
+
+    /// How many times farther, and how far from its middle the ground may be.
+    fn large(&self) -> (f32, f32) {
+        if self.wide > DRIVES_M { (FARTHER, 4.0 * STEP_M) } else { (1.0, STEP_M) }
+    }
+
+    /// From an eye, as if it were a small one.
+    fn off(&self, eye: [f32; 3]) -> f32 {
+        far(self.at, eye) / self.large().0
     }
 
     /// On the ring, at `i` parts of [`PARTS`] around it.
@@ -141,18 +161,18 @@ pub(crate) fn step(g: &mut impl Game, now: u64, feet: [f32; 3]) {
     let mut a = all();
     let ms = now.saturating_sub(std::mem::replace(&mut a.at, now)).min(100) as f32;
     let Some((eye, _)) = g.view() else { return };
-    let mut near: Vec<(f32, usize)> = a.rings.iter().enumerate().map(|(i, r)| (far(r.at, eye), i)).filter(|n| n.0 < FAR_M).collect();
+    let mut near: Vec<(f32, usize)> = a.rings.iter().enumerate().map(|(i, r)| (r.off(eye), i)).filter(|n| n.0 < FAR_M).collect();
     near.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut tests = TESTS;
     let mut measured = false;
     for (n, &(_, i)) in near.iter().enumerate() {
         let r = &mut a.rings[i];
         if r.ground.is_none() && !std::mem::replace(&mut measured, true) {
-            let wide = r.radius();
+            let (wide, step) = (r.radius(), r.large().1);
             r.ground = Some(std::array::from_fn(|k| {
                 let (s, c) = round(k as f32);
-                let from = [r.at[0] + wide * c, r.at[1] + wide * s, r.at[2] + STEP_M];
-                g.ground(from).filter(|z| (z - r.at[2]).abs() <= STEP_M).unwrap_or(r.at[2])
+                let from = [r.at[0] + wide * c, r.at[1] + wide * s, r.at[2] + step];
+                g.ground(from).filter(|z| (z - r.at[2]).abs() <= step).unwrap_or(r.at[2])
             }));
         }
         // The nearest gets half of what is left, so that every one of them has some.
@@ -201,7 +221,7 @@ pub(crate) fn paint(p: &mut Painter, cam: &CameraPose, w: f32, h: f32) {
         ((-0.3..=1.3).contains(&x) && (-0.3..=1.3).contains(&y)).then_some([x * w, y * h])
     };
     for r in &rings {
-        let whole = ((FAR_M - far(r.at, eye)) / (FAR_M - WHOLE_M)).clamp(0.0, 1.0);
+        let whole = ((FAR_M - r.off(eye)) / (FAR_M - WHOLE_M)).clamp(0.0, 1.0);
         if whole <= 0.0 || r.ground.is_none() {
             continue;
         }

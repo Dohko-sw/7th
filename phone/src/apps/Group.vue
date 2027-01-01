@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Archive, Crown, House, Landmark, Pencil, ShieldCheck, UserPlus } from 'lucide-vue-next'
+import { Archive, Crown, House, Landmark, Pencil, ShieldCheck, Tablet, UserPlus } from 'lucide-vue-next'
 import { SkyAppPage, SkyDialog, SkyDialogButton, SkyList, SkyListItem, SkyNavbar, SkyScrollArea, SkySheet } from '@/ui'
-import { ask } from '../host'
+import { ask, say } from '../host'
 import { dollars, flatHas } from '../format'
 import { go, loadCrew, may, state, type Base, type Flat, type Right } from '../store'
 import Avatar from './Avatar.vue'
@@ -150,6 +150,9 @@ if (state.group) void loadCrew().catch(() => {})
               </SkyListItem>
               <SkyListItem link link-component="button" title="Base" :subtitle="crew.base?.name ?? 'Choisir dans le catalogue'" @click="page = 'base'">
                 <template #media><span class="avatar"><House :size="20" /></span></template>
+              </SkyListItem>
+              <SkyListItem v-if="state.tablet" link link-component="button" title="Tablette" subtitle="Améliorations et raids" @click="say('ui.tablet')">
+                <template #media><span class="avatar"><Tablet :size="20" /></span></template>
               </SkyListItem>
               <SkyListItem v-if="may('chest')" link link-component="button" title="Coffre" :subtitle="stored || 'Vide'" @click="page = 'chest'">
                 <template #media><span class="avatar"><Archive :size="20" /></span></template>

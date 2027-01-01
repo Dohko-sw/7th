@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use seventh_house::heist;
+use seventh_house::loot::{self, Kit};
+use seventh_house::raid;
 use seventh_proto::condition::Condition;
 use seventh_proto::tdiff;
 use seventh_proto::client::Client;
@@ -106,7 +108,7 @@ pub struct Way {
 const WAY_LASTS_MS: u64 = 10_000;
 
 /// Someone else's entity, as the tick and the overlay see it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct RemoteView {
     pub net: u16,
     pub owner: u16,
@@ -126,6 +128,8 @@ pub struct RemoteView {
     /// Of a vehicle, once its owner's game said it.
     pub condition: Option<Condition>,
     pub paint: Option<[u32; 2]>,
+    /// The trailer behind a truck.
+    pub tow: Option<u16>,
     pub dead: bool,
     pub timeline: Timeline,
     /// Local time of the last pose sample received for it.
@@ -207,6 +211,24 @@ pub struct Shared {
     pub admin: VecDeque<(u64, Says)>,
     /// The game of the heist the player is in ([`crate::heist`]).
     pub heist: Option<crate::heist::Told>,
+    /// The race they are in ([`crate::race`]).
+    pub race: Option<crate::race::Told>,
+    /// The deliveries of loot ([`crate::haul`]).
+    pub haul: crate::haul::Told,
+    /// The place to rob the player is at, as it is now, and the answers about it, oldest first.
+    pub rob: Option<Arc<seventh_house::rob::Scene>>,
+    pub rob_said: VecDeque<Says>,
+    /// Where the fence stands ([`crate::yas`]).
+    pub fence: Option<[f32; 4]>,
+    /// The raid they are in, or on their base ([`crate::raid`]), and what the server says of their
+    /// group; None: an older one, which says nothing.
+    pub raid: Option<crate::raid::Told>,
+    pub crew: Option<seventh_house::raid::Crew>,
+    /// What it said to the group's tablet ([`crate::tablet`]), numbered from 1; of number 0:
+    /// something of the group changed.
+    pub tablet: VecDeque<(u64, Says)>,
+    /// The bag, the loot in it and the tools.
+    pub kit: Arc<Kit>,
     /// The answers to what it asked about the group.
     pub phone_done: VecDeque<Answer>,
     /// The last gains, oldest first (at most `NEWS_KEPT`).
@@ -268,12 +290,16 @@ pub const CALL_ADMIN: u32 = seventh_proto::phone::ADMIN;
 pub const ASK_PHONE: u32 = 0x6000_0000;
 /// The numbers of what is saved while playing start here.
 pub const ASK_SAVE: u32 = 0x8000_0000;
+/// From here on to those, the tablet's.
+pub const ASK_TABLET: u32 = 0x7000_0000;
 
 pub const CHAT_KEPT: usize = 64;
 pub const NEWS_KEPT: usize = 4;
 pub const NOTICES_KEPT: usize = 4;
 /// Past it nobody takes them.
 const PHONE_KEPT: usize = 64;
+/// A picture comes in pieces, one asked after the other.
+const TABLET_KEPT: usize = 24;
 const TELLER_KEPT: usize = 4;
 const ADMIN_KEPT: usize = 16;
 const HOMES_KEPT: usize = 128;
@@ -320,6 +346,15 @@ impl Shared {
             teller: VecDeque::new(),
             admin: VecDeque::new(),
             heist: None,
+            race: None,
+            haul: Default::default(),
+            rob: None,
+            rob_said: VecDeque::new(),
+            fence: None,
+            raid: None,
+            crew: None,
+            tablet: VecDeque::new(),
+            kit: Arc::default(),
             phone_done: VecDeque::new(),
             news: VecDeque::new(),
             party: None,
@@ -332,6 +367,14 @@ impl Shared {
             relays_bones: false,
             bones: Default::default(),
             fights: Default::default(),
+        }
+    }
+
+    pub(crate) fn hear_tablet(&mut self, says: Says) {
+        let seq = self.tablet.back().map_or(0, |s| s.0) + 1;
+        self.tablet.push_back((seq, says));
+        while self.tablet.len() > TABLET_KEPT {
+            self.tablet.pop_front();
         }
     }
 
@@ -594,6 +637,7 @@ impl Session {
                     way: self.ways.get(net).copied(),
                     condition: r.nodes.get(&NODE_CONDITION).and_then(|(_, d)| Condition::decode(d)),
                     paint: r.nodes.get(&seventh_proto::NODE_PAINT).and_then(|(_, d)| seventh_proto::read_paint(d)),
+                    tow: r.nodes.get(&seventh_proto::NODE_TOW).and_then(|(_, d)| seventh_proto::read_tow(d)),
                     dead,
                     timeline: r.timeline.clone(),
                     last_rx: self.last_rx.get(net).copied().unwrap_or(0),
@@ -620,6 +664,11 @@ impl Session {
             shared.places = Default::default();
             shared.things = None;
             shared.heist = None;
+            shared.race = None;
+            shared.haul = Default::default();
+            (shared.raid, shared.crew) = (None, None);
+            shared.kit = Arc::default();
+            (shared.rob, shared.rob_said, shared.fence) = Default::default();
         }
         if std::mem::take(&mut self.client.places_new) && shared.state.is_welcomed() {
             shared.places = Arc::new(self.client.whereabouts());
@@ -646,6 +695,13 @@ impl Session {
                             heist::PLAY => shared.heist = serde_json::from_str::<Option<heist::Play>>(&says.body).ok().flatten().map(|p| (Arc::new(p), now)),
                             // Whether money was taken is seen by what is left of it.
                             n if (heist::PLAY..=heist::PLAY + crate::heist::ASKS).contains(&n) => {}
+                            loot::KIT => shared.kit = Arc::new(serde_json::from_str(&says.body).unwrap_or_default()),
+                            _ if crate::yas::hear(&mut shared.fence, &says) => {}
+                            _ if crate::rob::hear(shared, &says) => {}
+                            _ if crate::race::hear(&mut shared.race, &says, now) => {}
+                            _ if crate::haul::hear(&mut shared.haul, &says, now) => {}
+                            n if (raid::TABLET..raid::END).contains(&n) => shared.hear_tablet(says),
+                            _ if crate::raid::hear(&mut shared.raid, &mut shared.crew, &says, now) => {}
                             _ => shared.hear_admin(says),
                         }
                     }
@@ -653,6 +709,9 @@ impl Session {
                     shared.teller.extend(bank);
                     while shared.teller.len() > TELLER_KEPT {
                         shared.teller.pop_front();
+                    }
+                    if page.iter().any(|s| s.number == 0 && s.body.contains(r#""push":"crew""#)) {
+                        shared.hear_tablet(Says { number: 0, ok: true, body: String::new() });
                     }
                     shared.phone.extend(page);
                     while shared.phone.len() > PHONE_KEPT {
@@ -727,6 +786,9 @@ impl Session {
         }
         if (ASK_SAVE..ASK_AGAIN).contains(&answer.ask) {
             shared.saved = Some(answer);
+        } else if (ASK_TABLET..ASK_SAVE).contains(&answer.ask) {
+            let (ok, body) = answer.result.map_or_else(|why| (false, why), |_| (true, "null".into()));
+            shared.hear_tablet(Says { number: answer.ask, ok, body });
         } else if (ASK_PHONE..ASK_SAVE).contains(&answer.ask) {
             shared.phone_done.push_back(answer);
         } else if (ASK_PANEL..ASK_PHONE).contains(&answer.ask) {
@@ -1127,10 +1189,12 @@ mod tests {
         s.publish(&mut sh, 123, on.clone());
         assert_eq!(sh.admin.iter().map(|a| (a.0, a.1.number)).collect::<Vec<_>>(), [(1, CALL_ADMIN), (2, ASK_PHONE - 1)]);
         assert_eq!(sh.teller.iter().map(|a| a.number).collect::<Vec<_>>(), [CALL_TELLER + 1]);
-        let play = serde_json::to_string(&crate::heist::tests::play(heist::Team::Attack)).unwrap();
+        let play = serde_json::to_string(&crate::heist::tests::play(0)).unwrap();
+        send(&mut s, &mut seq, KIND_PHONE_SAYS, &Says { number: loot::KIT, ok: true, body: r#"{"bag":"sport","load":{"bills":4},"tools":[["drill",2]]}"#.into() }.encode());
         send(&mut s, &mut seq, KIND_PHONE_SAYS, &Says { number: heist::PLAY, ok: true, body: play }.encode());
         s.publish(&mut sh, 124, on.clone());
         assert!(crate::heist::on(&sh).is_some_and(|t| t.0.money == 60_000 && t.1 == 124));
+        assert_eq!((sh.kit.room_left(), sh.kit.uses(loot::Tool::Drill)), (26 * loot::KG, 2));
         send(&mut s, &mut seq, KIND_PHONE_SAYS, &Says { number: heist::PLAY, ok: true, body: "null".into() }.encode());
         s.publish(&mut sh, 125, on.clone());
         assert!(sh.heist.is_none());
@@ -1188,7 +1252,7 @@ mod tests {
         for (net, kind) in [(1u16, ENTITY_PLAYER), (2, ENTITY_PLAYER), (3, seventh_proto::ENTITY_VEHICLE)] {
             sh.remotes.insert(
                 net,
-                RemoteView { net, owner: net, kind, name: String::new(), look: None, level: None, manner: Manner::default(), model: None, seat: None, way: None, condition: None, paint: None, dead: false, timeline: Timeline::default(), last_rx: 0 },
+                RemoteView { net, owner: net, kind, name: String::new(), look: None, level: None, manner: Manner::default(), model: None, seat: None, way: None, condition: None, paint: None, tow: None, dead: false, timeline: Timeline::default(), last_rx: 0 },
             );
         }
         assert_eq!(sh.players_online(), 3, "two came in since the last answer; a car is nobody");

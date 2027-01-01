@@ -66,7 +66,7 @@ fn a_map_is_drawn_kept_changed_and_deleted() {
     r.page(3, save("  "));
     assert!(r.out.is_empty() && r.told().contains("le nom a de"));
     // The page of a base has nothing to do with it.
-    r.page(4, FromPage::HomeSave { id: 0, shell: 7, name: "X".into(), about: String::new(), price: 1, here: false, base: true, tier: None, rent: None, sale: None });
+    r.page(4, FromPage::HomeSave { id: 0, shell: 7, name: "X".into(), about: String::new(), price: 1, here: false, base: true, tier: None, rent: None, sale: None, block: None });
     assert!(r.out.is_empty());
     // Far away the body follows the camera.
     desk().hands.held = vec![b'Z'];
@@ -148,6 +148,8 @@ fn the_largest_map_fits_a_call() {
         zone: (0..*talk::CORNERS.end()).map(far).collect(),
         attack: start,
         defence: start,
+        more: vec![start; *heist::STARTS.end() - 2],
+        points: (0..*heist::POINTS.end()).map(far).collect(),
         loot: (0..*heist::LOOTS.end()).map(far).collect(),
         outs: (0..*heist::OUTS.end()).map(far).collect(),
         money: *heist::MONEY.end(),

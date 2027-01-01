@@ -10,10 +10,14 @@ use std::sync::{Mutex, MutexGuard};
 /// The furniture one uses.
 mod act;
 mod arena;
+mod drops;
+mod track;
+mod bay;
 mod guards;
 mod stands;
 mod locks;
 mod stash;
+mod loot;
 
 /// The desk is one for the whole program, and so is the picture without anything of ours.
 pub(super) static ONE: Mutex<()> = Mutex::new(());
@@ -24,6 +28,8 @@ struct Run {
     net: Shared,
     now: u64,
     out: Vec<Call>,
+    /// The vehicles the server knows.
+    nets: Vec<(Entity, u16)>,
     _one: MutexGuard<'static, ()>,
 }
 
@@ -36,7 +42,7 @@ impl Run {
         let mut net = Shared::new("Ana");
         net.state = ConnState::Welcomed { id: 1 };
         let h = Homes { scene: Some(fake().0), ..Homes::default() };
-        let mut r = Run { g: FakeGame::in_world(), h, net, now: 1_000, out: Vec::new(), _one: one };
+        let mut r = Run { g: FakeGame::in_world(), h, net, now: 1_000, out: Vec::new(), nets: Vec::new(), _one: one };
         r.frame();
         let hello = r.call(talk::HELLO);
         r.answer(&hello, &Hello { admin });
@@ -52,6 +58,8 @@ impl Run {
         let ped = self.g.player.unwrap();
         self.h.hear(&mut self.g, self.now, &self.net);
         let mut out = Vec::new();
+        let nets = &self.nets;
+        self.h.find_boot(&mut self.g, self.now, ped, |car| nets.iter().find(|n| n.0 == car).map(|n| n.1));
         self.h.frame(&mut self.g, self.now, ped, &self.net, true, &mut out);
         self.out.extend(out.into_iter().filter_map(|o| if let Outgoing::Home(c) = o { Some(c) } else { None }));
     }
@@ -64,8 +72,11 @@ impl Run {
         let start = std::time::Instant::now();
         while !is(self) {
             self.frame();
-            assert!(start.elapsed().as_secs() < 60, "{what}: {:?}", self.h.step);
-            std::thread::sleep(std::time::Duration::from_micros(200));
+            assert!(start.elapsed().as_secs() < 20, "{what}: {:?} {:?}", self.h.step, self.h.bay);
+            // The walls are worked out on a thread of their own, slowly in a test: the game's clock
+            // does not run ahead of them.
+            let waits = matches!(self.h.step, Step::Coming { .. });
+            std::thread::sleep(std::time::Duration::from_micros(if waits { 5_000 } else { 200 }));
         }
     }
 
@@ -108,7 +119,7 @@ impl Run {
 }
 
 fn home(owner: Owner) -> Home {
-    Home { id: 4, shell: 7, door: [1.0, 0.0, 9.0, 0.5], name: "Loft".into(), about: "Calme.".into(), price: 5_000, owner, tier: 1, rent: 0, rent_only: false, rented: false, photo: 0, key: false, keys: vec![], base: false, group: None, mine: false, site: None, unlocked: false, doors: vec![], bolts: false, flats: vec![], of: 0 }
+    Home { id: 4, shell: 7, door: [1.0, 0.0, 9.0, 0.5], name: "Loft".into(), about: "Calme.".into(), price: 5_000, owner, tier: 1, rent: 0, rent_only: false, rented: false, photo: 0, key: false, keys: vec![], base: false, group: None, mine: false, site: None, unlocked: false, doors: vec![], bolts: false, flats: vec![], of: 0, block: None, unit: 0, who: None, bay: 0 }
 }
 
 #[test]
@@ -531,7 +542,7 @@ fn a_home_is_put_where_the_administrator_stands() {
     let mut r = Run::new(true);
     r.page(2, FromPage::ShellPlace { id: 9 });
     assert_eq!(desk().mode(), Mode::HomeEdit);
-    r.page(3, FromPage::HomeSave { id: 0, shell: 9, name: "Loft".into(), about: String::new(), price: 10, here: false, base: false, tier: None, rent: None, sale: None });
+    r.page(3, FromPage::HomeSave { id: 0, shell: 9, name: "Loft".into(), about: String::new(), price: 10, here: false, base: false, tier: None, rent: None, sale: None, block: None });
     let put = r.call(talk::HOME_PUT);
     let edit: HomeEdit = serde_json::from_str(&put.body).unwrap();
     assert_eq!((edit.id, edit.shell, edit.door[2]), (0, 9, 9.0), "the ground under them");
@@ -651,9 +662,9 @@ fn a_base_is_drawn_from_above_and_the_administrator_is_back_where_they_stood() {
     assert_eq!(desk().mode(), Mode::Bases);
     let shells = r.call(talk::SHELLS);
     r.answer(&shells, &vec![ShellCard { id: 7, name: "Dock".into(), rev: 1, homes: 0 }]);
-    r.page(1, FromPage::SiteNew { shell: None, house: false });
+    r.page(1, FromPage::SiteNew { shell: None, house: false, block: false });
     assert!(desk().mode() == Mode::Site && r.g.shot.is_some() && r.told().contains("\"push\":\"site\""));
-    let save = FromPage::HomeSave { id: 0, shell: 7, name: "Le Dock".into(), about: String::new(), price: 5_000, here: false, base: true, tier: None, rent: None, sale: None };
+    let save = FromPage::HomeSave { id: 0, shell: 7, name: "Le Dock".into(), about: String::new(), price: 5_000, here: false, base: true, tier: None, rent: None, sale: None, block: None };
     r.page(2, save.clone());
     assert!(r.out.is_empty() && r.told().contains("entrée"));
     r.page(0, FromPage::SiteDo(seventh_house::edit::YardDo::Step { step: seventh_house::edit::YardStep::Door }));
@@ -686,7 +697,7 @@ fn a_house_of_the_map_starts_with_its_grounds_and_picks_its_doors() {
     let [x, y, _] = r.g.coords[&me];
     let door = |id: u64, dx: f32| crate::natives::MapDoor { id, at: [x + dx, y, 9.0], flags: 0 };
     r.g.map_doors = vec![door(1, 2.0), door(2, 90.0)];
-    r.page(1, FromPage::SiteNew { shell: None, house: true });
+    r.page(1, FromPage::SiteNew { shell: None, house: true, block: false });
     assert_eq!(r.h.works.as_ref().unwrap().yard.step_now(), YardStep::Zone);
     let told = r.told();
     assert!(told.contains("\"shell\":0") && told.contains("\"base\":false"), "{told}");
@@ -695,7 +706,7 @@ fn a_house_of_the_map_starts_with_its_grounds_and_picks_its_doors() {
     r.h.works.as_mut().unwrap().yard = seventh_house::edit::Yard::new(at, Some(at), &talk::Site { zone, ..Default::default() });
     r.frames(80);
     r.page(0, FromPage::SiteDo(YardDo::All));
-    let save = FromPage::HomeSave { id: 0, shell: 0, name: "Villa".into(), about: String::new(), price: 5_000, here: false, base: false, tier: None, rent: Some(90), sale: Some(false) };
+    let save = FromPage::HomeSave { id: 0, shell: 0, name: "Villa".into(), about: String::new(), price: 5_000, here: false, base: false, tier: None, rent: Some(90), sale: Some(false), block: None };
     r.page(2, save);
     let edit: HomeEdit = serde_json::from_str(&r.call(talk::HOME_PUT).body).unwrap();
     assert_eq!((edit.shell, edit.rent, edit.sale), (talk::NO_SHELL, Some(90), Some(false)));
@@ -708,10 +719,10 @@ fn a_house_one_walks_into_is_kept_without_a_door_and_offered_at_its_own() {
     r.g.ground = Some(9.0);
     let me = r.g.player.unwrap();
     let [x, y, z] = r.g.coords[&me];
-    r.page(1, FromPage::SiteNew { shell: None, house: true });
+    r.page(1, FromPage::SiteNew { shell: None, house: true, block: false });
     let zone = [[-6.0, -6.0], [6.0, -6.0], [6.0, 6.0], [-6.0, 6.0]].map(|c| [x + c[0], y + c[1], 9.0]).to_vec();
     r.h.works.as_mut().unwrap().yard = seventh_house::edit::Yard::new([x, y, 9.0, 0.0], None, &talk::Site { zone: zone.clone(), ..Default::default() });
-    let save = |shell| FromPage::HomeSave { id: 0, shell, name: "Villa".into(), about: String::new(), price: 5_000, here: false, base: false, tier: None, rent: None, sale: Some(true) };
+    let save = |shell| FromPage::HomeSave { id: 0, shell, name: "Villa".into(), about: String::new(), price: 5_000, here: false, base: false, tier: None, rent: None, sale: Some(true), block: None };
     r.page(2, save(7));
     assert!(r.out.is_empty() && r.told().contains("a besoin d'une porte"), "an interior of ours has a way in");
     r.page(3, save(0));
@@ -750,11 +761,11 @@ fn a_home_is_given_a_garage_and_parking_places_from_the_list() {
     let shells = r.call(talk::SHELLS);
     r.answer(&shells, &vec![ShellCard { id: 7, name: "Dock".into(), rev: 1, homes: 0 }]);
     let told = r.told();
-    assert!(told.contains("\"base\":false,\"zone\":false,\"garage\":false,\"spots\":0"), "the home too: {told}");
-    assert!(told.contains("\"base\":true,\"zone\":true,\"garage\":true,\"spots\":0"));
+    assert!(told.contains("\"base\":false,\"kinds\":0,\"zone\":false,\"garage\":false,\"spots\":0"), "the home too: {told}");
+    assert!(told.contains("\"base\":true,\"kinds\":0,\"zone\":true,\"garage\":true,\"spots\":0"));
     r.page(1, FromPage::SiteOpen { id: 4 });
     assert!(desk().mode() == Mode::Site && r.told().contains("\"step\":\"garage\""));
-    let save = FromPage::HomeSave { id: 4, shell: 7, name: "Loft".into(), about: "Calme.".into(), price: 5_000, here: false, base: false, tier: None, rent: None, sale: None };
+    let save = FromPage::HomeSave { id: 4, shell: 7, name: "Loft".into(), about: "Calme.".into(), price: 5_000, here: false, base: false, tier: None, rent: None, sale: None, block: None };
     arena::step(&mut r, YardStep::Spots);
     for x in [-6.0, -3.0, -4.0] {
         arena::click(&mut r, x, 6.0);
@@ -822,7 +833,7 @@ fn the_largest_outside_fits_a_call() {
         flats: flats.collect(),
     });
     let (name, about) = ("é".repeat(talk::MOST_NAME), "é".repeat(talk::MOST_ABOUT));
-    let edit = HomeEdit { id: i64::MAX, shell: i64::MAX, door: far, name, about, price: 50_000_000, base: Some(true), tier: Some(3), site, rent: None, sale: None };
+    let edit = HomeEdit { id: i64::MAX, shell: i64::MAX, door: far, name, about, price: 50_000_000, base: Some(true), tier: Some(3), site, rent: None, sale: None, block: None };
     let long = calls::json(&edit).len();
     assert!(long <= seventh_proto::phone::MOST_CALL, "{long}");
 }
@@ -831,7 +842,7 @@ fn the_largest_outside_fits_a_call() {
 fn drawing_a_base_ends_with_the_right_to() {
     let mut r = Run::new(true);
     r.g.ground = Some(9.0);
-    r.page(1, FromPage::SiteNew { shell: None, house: false });
+    r.page(1, FromPage::SiteNew { shell: None, house: false, block: false });
     assert!(r.h.works.is_some());
     r.push(&Push::Admin(false));
     r.frames(2);

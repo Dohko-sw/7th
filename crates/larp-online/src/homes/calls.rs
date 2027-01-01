@@ -47,8 +47,15 @@ pub(super) enum For {
     PhotoKept { n: u32 },
     /// The vehicles of a home's garage; one put away, one out, one given up.
     Garage { home: i64 },
-    Parked { car: crate::natives::Entity },
+    /// `enters`: the garage is an interior, and the player goes in with it.
+    Parked { car: crate::natives::Entity, enters: bool },
     Fetched { n: u32 },
+    /// One that leaves the garage the player is in.
+    Driven { home: i64 },
+    /// On foot to the garage of a flat, or from one of its interiors to the other.
+    Went,
+    /// Who is at home in a building.
+    There { home: i64 },
     Scrapped { n: u32, home: i64 },
     /// The photos of the catalogue's objects and of the dealer's vehicles: which there are, one, and
     /// one sent.
@@ -61,10 +68,18 @@ pub(super) enum For {
     Stash { round: u32, first: bool },
     /// Something laid in a storage or taken from it.
     Moved { n: u32 },
+    /// The loot of a storage or of a boot, and some of it moved.
+    Loot { round: u32 },
+    LootMoved { n: u32 },
     /// The maps of the activities; one kept, one deleted: all of them come back.
     Arenas,
     ArenaKept { n: u32 },
     ArenaGone { n: u32 },
+    Tracks,
+    TrackKept { n: u32 },
+    TrackGone { n: u32 },
+    /// The drop points of the deliveries, whatever was done to them.
+    Drops { n: u32 },
 }
 
 impl For {
@@ -87,8 +102,13 @@ impl For {
             | For::PhotoKept { n }
             | For::ArenaKept { n }
             | For::ArenaGone { n }
+            | For::TrackKept { n }
+            | For::TrackGone { n }
+            | For::Drops { n }
+            | For::LootMoved { n }
             | For::Moved { n } => Some(*n).filter(|n| *n != 0),
-            For::Hello | For::Shells | For::Edit | For::Leave | For::Inside { .. } | For::Photo { .. } | For::Arenas => None,
+            For::Loot { .. } | For::Driven { .. } | For::Went | For::There { .. } => None,
+            For::Hello | For::Shells | For::Edit | For::Leave | For::Inside { .. } | For::Photo { .. } | For::Arenas | For::Tracks => None,
             For::Pictures | For::CarPictures | For::GoodsPictures | For::Picture { .. } | For::PictureKept { .. } | For::Garage { .. } | For::Parked { .. } | For::Stash { .. } => None,
         }
     }

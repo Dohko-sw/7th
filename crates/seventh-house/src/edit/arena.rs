@@ -1,11 +1,12 @@
 //! The map of an activity ([`Arena`]), drawn from above with the tool of the bases ([`super::yard`]):
-//! its zone, where each team starts, the places of the money and the ways out.
+//! its zone, where each team starts, the places of the money, the ways out and the points to hold.
+//! Which activities are played on it follows from what it has.
 
 use serde::{Deserialize, Serialize};
 
 use super::overlay::Tint;
 use super::yard::{sentence, Form, Kind, Step, Yard};
-use crate::heist::{Arena, LOOTS, OUTS};
+use crate::heist::{Arena, LOOTS, OUTS, POINTS, Playable, STARTS};
 
 /// Each team starts in rows around its place, as wide as this.
 const TEAM: Form = Form::Ring(220.0);
@@ -17,11 +18,15 @@ const DEFENCE: usize = 0;
 const ATTACK: usize = 1;
 const LOOT: usize = 2;
 const OUT: usize = 3;
-const KINDS: [Kind; 4] = [
+const MORE: usize = 4;
+const POINT: usize = 5;
+const KINDS: [Kind; 6] = [
     Kind { step: Step::Defence, name: "Défenseurs", most: 1, form: TEAM, arrow: TEAM_ARROW, turns: true, towards: false, roofs: true, ink: INK },
     Kind { step: Step::Attack, name: "Attaquants", most: 1, form: TEAM, arrow: TEAM_ARROW, turns: true, towards: false, roofs: true, ink: INK },
     Kind { step: Step::Loot, name: "Argent", most: *LOOTS.end(), form: Form::Ring(80.0), arrow: None, turns: false, towards: false, roofs: true, ink: INK },
     Kind { step: Step::Outs, name: "Sortie", most: *OUTS.end(), form: Form::Ring(120.0), arrow: None, turns: false, towards: false, roofs: true, ink: INK },
+    Kind { step: Step::More, name: "Départ", most: *STARTS.end() - 2, form: TEAM, arrow: TEAM_ARROW, turns: true, towards: false, roofs: true, ink: INK },
+    Kind { step: Step::Points, name: "Point", most: *POINTS.end(), form: Form::Ring(crate::heist::HOLD_M as f64 * 100.0), arrow: None, turns: false, towards: false, roofs: true, ink: INK },
 ];
 
 /// What the page shows of it.
@@ -37,6 +42,10 @@ pub struct View {
     pub attack: bool,
     pub loot: usize,
     pub outs: usize,
+    pub more: usize,
+    pub points: usize,
+    /// What can be played on it as it is, and what the others lack.
+    pub plays: Vec<Playable>,
     pub undo: bool,
     pub redo: bool,
     pub dirty: bool,
@@ -52,7 +61,7 @@ impl Yard {
         let Some(a) = known else { return Yard::with(at, &KINDS, &[], vec![vec![]; KINDS.len()]) };
         let points = |all: &[[f32; 3]]| all.iter().map(|p| [p[0], p[1], p[2], 0.0]).collect();
         let from = a.zone.first().map_or(at, |c| [c[0], c[1], c[2], at[3]]);
-        let mut y = Yard::with(from, &KINDS, &a.zone, vec![vec![a.defence], vec![a.attack], points(&a.loot), points(&a.outs)]);
+        let mut y = Yard::with(from, &KINDS, &a.zone, vec![vec![a.defence], vec![a.attack], points(&a.loot), points(&a.outs), a.more.clone(), points(&a.points)]);
         y.command(super::YardDo::Centre);
         y
     }
@@ -61,7 +70,7 @@ impl Yard {
     pub fn arena(&self) -> Arena {
         let points = |kind| self.places(kind).iter().map(|p| [p[0], p[1], p[2]]).collect();
         let start = |kind| self.places(kind).pop().unwrap_or_default();
-        Arena { zone: self.zone(), defence: start(DEFENCE), attack: start(ATTACK), loot: points(LOOT), outs: points(OUT), ..Arena::default() }
+        Arena { zone: self.zone(), defence: start(DEFENCE), attack: start(ATTACK), loot: points(LOOT), outs: points(OUT), more: self.places(MORE), points: points(POINT), ..Arena::default() }
     }
 
     /// Why the map cannot be played as it is drawn.
@@ -72,7 +81,11 @@ impl Yard {
             _ if !self.now.closed => self.not_closed(),
             _ if !has(DEFENCE) => Some("Il manque le départ des défenseurs.".into()),
             _ if !has(ATTACK) => Some("Il manque le départ des attaquants.".into()),
-            _ => self.arena().check_places().err().map(|why| sentence(&why)),
+            _ => {
+                let a = self.arena();
+                let none = || Some("Ajoute un tas d'argent et une sortie, ou d'autres départs.".to_string()).filter(|_| a.playable().iter().all(|p| p.teams == 0));
+                a.check_places().err().map(|why| sentence(&why)).or_else(none)
+            }
         }
     }
 
@@ -87,6 +100,9 @@ impl Yard {
             attack: n(ATTACK) > 0,
             loot: n(LOOT),
             outs: n(OUT),
+            more: n(MORE),
+            points: n(POINT),
+            plays: self.arena().playable(),
             undo: self.may_undo(),
             redo: self.may_redo(),
             dirty: self.is_dirty(),
@@ -137,12 +153,24 @@ mod tests {
         missing(&h, "attaquants");
         to(&mut h, Step::Attack);
         h.click(1_000.0, -509.0);
-        missing(&h, "points d'argent");
+        // Two starts are enough for two teams that fight.
+        let plays = |h: &Hands, name: &str| h.0.arena_view().plays.into_iter().find(|p| p.name == name).unwrap();
+        assert!(h.0.arena_refused().is_none() && plays(&h, "Affrontement").teams == 2);
+        assert_eq!(plays(&h, "Braquage").lacks.as_deref(), Some("Il manque un tas d'argent"));
         to(&mut h, Step::Loot);
         h.click(992.0, -500.0);
-        missing(&h, "sorties");
+        assert_eq!(plays(&h, "Braquage").lacks.as_deref(), Some("Il manque une sortie"));
         to(&mut h, Step::Outs);
         h.click(985.0, -500.0);
+        assert!(plays(&h, "Braquage").teams == 2 && plays(&h, "Le magot").lacks.as_deref() == Some("Il manque 2 départs"));
+        to(&mut h, Step::More);
+        h.click(1_003.0, -506.0);
+        h.click(990.0, -492.0);
+        let labels: Vec<String> = h.0.overlay().labels.into_iter().map(|l| l.text).collect();
+        assert!(labels.contains(&"Départ 4".into()), "{labels:?}");
+        to(&mut h, Step::Points);
+        h.click(1_000.0, -498.0);
+        assert_eq!((plays(&h, "Le magot").teams, plays(&h, "Contrôle").teams), (1, 4), "{:?}", h.0.arena());
         let a = h.0.arena();
         assert_eq!((h.0.arena_refused(), a.zone.len(), a.loot.len(), a.outs.len()), (None, 4, 1, 1));
         assert!((a.defence[3] - std::f32::consts::FRAC_PI_2).abs() < 0.03, "to the west: {:?}", a.defence);
@@ -150,12 +178,14 @@ mod tests {
         let v = h.0.arena_view();
         assert!(v.closed && v.defence && v.attack && v.dirty && v.area == 720, "{v:?}");
         // A way out far from the line is refused.
+        to(&mut h, Step::Outs);
         h.drag([985.0, -500.0], [965.0, -500.0]);
         missing(&h, "au bord");
 
         let again = Yard::for_arena([0.0; 4], Some(&a));
         assert!(!again.arena_view().dirty && again.arena_refused().is_none());
         let b = again.arena();
+        assert!(b.more == a.more && a.more.len() == 2 && is(b.points[0], a.points[0]));
         assert!(is(b.loot[0], a.loot[0]) && is(b.zone[2], a.zone[2]) && (b.defence[3] - a.defence[3]).abs() < 1e-4);
     }
 

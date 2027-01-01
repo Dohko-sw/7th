@@ -152,7 +152,7 @@ mod tests {
             model: None,
             seat: None,
             way: None,
-            condition: None, paint: None,
+            condition: None, paint: None, tow: None,
             dead: false,
             timeline: Default::default(),
             last_rx: 0,

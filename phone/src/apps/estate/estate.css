@@ -168,3 +168,146 @@
 .estate .fields input:focus {
   box-shadow: 0 0 0 2px #7cc4ff;
 }
+
+/* A building, its interiors and its garages. */
+.estate .option.on {
+  border-color: #dce9f8;
+  background: #a9c6e833;
+  box-shadow: inset 0 0 0 1px #dce9f8;
+}
+.estate .option:not(.on) .face {
+  background: #ffffff1f;
+  color: #fff;
+}
+.estate .ad .mark {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 12px 0 9px;
+  border-radius: 10px;
+  background: #f1f6fc;
+  color: #12305f;
+  font-size: 14px;
+  font-weight: 700;
+}
+.estate .mark svg {
+  width: 17px;
+  height: 17px;
+}
+.estate .step {
+  justify-content: flex-start;
+  gap: 10px;
+  padding-top: 12px;
+  font-size: 18px;
+}
+.estate .step i {
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: #f1f6fc;
+  color: #0b1119;
+  font-size: 15px;
+  font-style: normal;
+  font-weight: 700;
+}
+.estate .all {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+}
+.estate .option .grow > b {
+  font-size: 16px;
+  white-space: normal;
+}
+.estate .see {
+  flex: none;
+  height: 38px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 14px;
+  border-radius: 13px;
+  background: #ffffff24;
+  font-size: 14px;
+  font-weight: 600;
+}
+.estate .see svg {
+  width: 17px;
+  height: 17px;
+}
+.estate .kind {
+  display: grid;
+  padding: 8px;
+}
+.estate .plan {
+  flex: none;
+  width: 142px;
+  display: block;
+  padding: 7px;
+  border-radius: 12px;
+  background: linear-gradient(160deg, #1b3a66, #0d1829);
+}
+.estate .plan svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.estate .plan line {
+  stroke: #cfe2ff;
+  stroke-linecap: square;
+}
+.estate .kind .under {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 2px 0 6px;
+}
+.estate .kind strong {
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+}
+.estate .bay {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 13px;
+  text-align: left;
+}
+.estate .bay .all {
+  flex: 1;
+  min-width: 0;
+}
+.estate .foot .due {
+  grid-template-columns: auto 1fr;
+  grid-auto-flow: row;
+  align-items: center;
+  gap: 18px;
+}
+.estate .due strong {
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+}
+.estate .bill {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  font-size: 15px;
+}
+.estate .bill > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+.estate .bill b {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}

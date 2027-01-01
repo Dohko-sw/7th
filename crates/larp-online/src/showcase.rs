@@ -22,7 +22,7 @@ const ZOOM_NOTCH: f32 = 0.2;
 /// The shops whose list is shown so.
 pub(crate) fn has(kind: Kind) -> bool {
     use Kind::*;
-    matches!(kind, Guns | Grocery | Fuel | Liquor | Food | Bar | Barber | Tattoo | Clothes)
+    matches!(kind, Guns | Grocery | Fuel | Liquor | Food | Bar | Barber | Tattoo | Clothes | Fence)
 }
 
 /// What the pointer is on.
@@ -87,7 +87,8 @@ pub(crate) fn good(line: &Line) -> Option<Good> {
     match line.give {
         Give::Weapon { item, .. } => Some(Good::Weapon(item)),
         Give::Rounds(_) => Good::article("Munitions"),
-        Give::Heal(_) => Good::article(line.name),
+        Give::Heal(_) | Give::Ware(_) | Give::Loot(Some(_), _) => Good::article(line.name),
+        Give::Loot(None, _) => Good::article("Sac de sport"),
         Give::Piece { item, .. } => Some(Good::Piece(item)),
         _ => None,
     }

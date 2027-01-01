@@ -859,6 +859,10 @@ pub(crate) mod fake {
         pub(crate) spared: BTreeSet<Entity>,
         pub(crate) stills: u32,
         pub(crate) waypoint: Option<[f32; 2]>,
+        /// The race checkpoints that are there, with their flag; or the game has none to give.
+        pub(crate) checkpoints: BTreeMap<i32, ([f32; 3], bool)>,
+        pub(crate) no_checkpoints: bool,
+        pub(crate) kept_aboard: u32,
         pub(crate) map_up: bool,
         pub(crate) map_wish: bool,
         pub(crate) maps_opened: u32,
@@ -973,6 +977,8 @@ pub(crate) mod fake {
         pub(crate) spins: BTreeMap<Entity, f32>,
         pub(crate) no_spin: bool,
         pub(crate) woken: Vec<(Entity, f32)>,
+        /// What each truck pulls.
+        pub(crate) hitched: BTreeMap<Entity, Entity>,
         pub(crate) through: BTreeSet<(Entity, Entity)>,
         pub(crate) seated_fast: BTreeSet<Entity>,
         pub(crate) whole: BTreeSet<Entity>,
@@ -1170,6 +1176,9 @@ pub(crate) mod fake {
             self.log.push(format!("jump {ped:?}"));
         }
         fn start_vehicle(&mut self, model: u64, pos: [f32; 3], _heading: f32) -> Option<u32> {
+            if self.refused_models.contains(&model) {
+                return None;
+            }
             self.next_handle += 1;
             let e = [self.next_handle, 0];
             self.add_vehicle(e, model, pos);
@@ -1202,6 +1211,19 @@ pub(crate) mod fake {
         }
         fn wake(&mut self, vehicle: Entity, speed: f32) {
             self.woken.push((vehicle, speed));
+        }
+        fn trailer_of(&mut self, truck: Entity) -> Option<Entity> {
+            self.hitched.get(&truck).copied()
+        }
+        fn hitch(&mut self, truck: Entity, trailer: Entity, reach: f32) {
+            let far = |g: &Self| Some((0..3).map(|k| (g.coords[&truck][k] - g.coords[&trailer][k]).powi(2)).sum::<f32>().sqrt());
+            // The hitch is this far behind the middle of one, and ahead of the other's.
+            if far(self).is_some_and(|m| m <= reach + 9.0) {
+                self.hitched.entry(truck).or_insert(trailer);
+            }
+        }
+        fn unhitch(&mut self, truck: Entity) {
+            self.hitched.remove(&truck);
         }
         fn pass_through(&mut self, a: Entity, b: Entity, on: bool) {
             if on {
@@ -1343,6 +1365,9 @@ pub(crate) mod fake {
         }
         fn allow_wanted(&mut self) {
             self.log.push("police".into());
+        }
+        fn raise_wanted(&mut self, _ped: Entity, stars: u8) {
+            self.facts.stars = self.facts.stars.max(stars);
         }
         fn facts(&mut self, _player_ped: Entity) -> crate::deeds::Facts {
             self.facts
@@ -1683,6 +1708,26 @@ pub(crate) mod fake {
         }
         fn keep_still(&mut self) {
             self.stills += 1;
+        }
+        fn set_waypoint(&mut self, at: [f32; 2]) {
+            self.waypoint = Some(at);
+        }
+        fn clear_waypoint(&mut self) {
+            self.waypoint = None;
+        }
+        fn keep_aboard(&mut self) {
+            self.kept_aboard += 1;
+        }
+        fn checkpoint(&mut self, at: [f32; 3], finish: bool) -> Option<i32> {
+            if self.no_checkpoints {
+                return None;
+            }
+            self.next_handle += 1;
+            self.checkpoints.insert(self.next_handle as i32, (at, finish));
+            Some(self.next_handle as i32)
+        }
+        fn remove_checkpoint(&mut self, marker: i32) {
+            self.checkpoints.remove(&marker);
         }
         fn waypoint(&mut self) -> Option<[f32; 2]> {
             self.waypoint

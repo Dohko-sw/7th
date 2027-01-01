@@ -17,13 +17,18 @@ fn varied(seed: u64, least: i32, most: i32) -> impl Fn(u64) -> Size {
     }
 }
 
+/// Those one is offered, and the garages of the buildings.
+fn all() -> impl Iterator<Item = &'static Model> {
+    MODELS.into_iter().chain(garages::ALL)
+}
+
 fn floors() -> impl Iterator<Item = (&'static Model, usize)> {
-    MODELS.iter().flat_map(|m| (0..m.storeys()).map(move |n| (*m, n)))
+    all().flat_map(|m| (0..m.storeys()).map(move |n| (m, n)))
 }
 
 #[test]
 fn each_can_be_kept_and_its_rooms_wear_what_they_should() {
-    for m in MODELS {
+    for m in all() {
         let p = m.plan(Size::guess_of);
         assert_eq!(p.check(), Ok(()), "{}", m.key);
         assert_eq!(Plan::read(&p.write()), Ok(p.clone()), "{}", m.key);
@@ -36,7 +41,8 @@ fn each_can_be_kept_and_its_rooms_wear_what_they_should() {
             assert!(s.rooms.iter().all(|r| rooms.iter().filter(|c| c.has(r.at.map(f64::from))).count() == 1), "{} {n}", m.key);
             assert_eq!(s.openings.len(), f.gaps.len(), "{} {n}: an opening is on no wall", m.key);
             let all = f.rooms.iter().flat_map(|r| [r.walls, r.floor, r.ceiling].into_iter().chain(r.but.iter().map(|b| b.1)).chain(r.rugs.iter().map(|g| g.1)));
-            for name in all.chain([f.steps]) {
+            let leaves = f.gaps.iter().filter_map(|g| g.leaf);
+            for name in all.chain(leaves).chain([f.steps]) {
                 assert_eq!(crate::finish::get(finish(name)).name, name, "{} {n}", m.key);
             }
         }
@@ -82,7 +88,7 @@ fn every_piece_is_in_the_catalogue_and_finds_its_place() {
 fn whatever_the_true_sizes_nothing_is_in_a_wall_a_door_or_another_piece() {
     for (seed, least, most) in [(1, 75, 125), (2, 75, 125), (3, 55, 80), (4, 110, 160)] {
         let size = varied(seed, least, most);
-        for m in MODELS {
+        for m in all() {
             let p = m.plan(&size);
             assert_eq!(p.check(), Ok(()), "{} {seed}", m.key);
             for n in 0..p.storeys() {
@@ -164,6 +170,80 @@ fn one_can_sit_sleep_and_wash_in_each() {
     }
 }
 
+/// A vehicle on its place: the largest, 2.4 m by 6.
+fn parked([x, y, heading]: [i32; 3]) -> Rect {
+    let b = Body { at: [f64::from(x), f64::from(y)], z: 0.0, turn: f64::from(heading), size: Size { min: [-120, -300, 0], max: [120, 300, 150] } };
+    Rect::of(&b)
+}
+
+/// How far two rectangles are from each other along x.
+fn beside(a: &Rect, b: &Rect) -> i32 {
+    (a.low[0] - b.high[0]).max(b.low[0] - a.high[0])
+}
+
+/// The plan of a garage is never laid out again with the true sizes: it has to do with any.
+#[test]
+fn vehicles_have_their_place_in_each_garage_and_one_walks_around_them() {
+    for (n, m) in garages::ALL.into_iter().enumerate() {
+        let (p, places) = (garages::plan(n), garages::places(n));
+        let bay = &crate::block::BAYS[n];
+        assert_eq!((m.name, places.len()), (bay.name, bay.places));
+        assert!(p.stashes.is_empty() && p.storeys() == 1 && !MODELS.iter().any(|o| o.key == m.key));
+        let cars: Vec<Rect> = places.iter().map(|q| parked(*q)).collect();
+        let walls = m.floors[0].walls();
+        let room = m.floors[0].inside(&m.floors[0].rooms[0].parts[0], &walls);
+        let entry = Rect::at(p.entry, 100);
+        for (i, c) in cars.iter().enumerate() {
+            assert!(places[i][2].rem_euclid(180) == 0, "the sides are to the east and to the west");
+            assert!(room.holds(c) && c.low[0] - room.low[0] >= 90 && room.high[0] - c.high[0] >= 90, "{} {i}: {c:?} in {room:?}", m.key);
+            assert!(c.low[1] - room.low[1] >= 150 && room.high[1] - c.high[1] >= 150, "{} {i}", m.key);
+            assert!(!c.meets(&entry), "{} {i}", m.key);
+            assert!(cars[..i].iter().all(|o| beside(o, c) >= 110), "{} {i}", m.key);
+            // In front of its own door.
+            let door = m.floors[0].gaps.iter().find(|g| g.kind == Hole::Door && g.at[0] == places[i][0]).unwrap();
+            assert!(door.wide > c.long(0) && door.at[1] < c.low[1] && places[i][2] == 180, "{} {i}", m.key);
+        }
+        // No way out but the one the game gives: what fills the doors is as solid as the wall.
+        let solids: Vec<crate::shape::Solid> = crate::shape::build(&p).parts.into_iter().flat_map(|q| q.solids).collect();
+        for g in m.floors[0].gaps {
+            assert!(g.kind != Hole::Arch && g.swing.is_none(), "{}", m.key);
+            if g.kind == Hole::Door {
+                assert_eq!(g.at[1], m.floors[0].rooms[0].parts[0].at[1], "to the south, where boxes are not turned");
+                for x in [g.at[0] - g.wide / 2 + 5, g.at[0], g.at[0] + g.wide / 2 - 5] {
+                    let q = [x as f32 / 100.0, g.at[1] as f32 / 100.0, 1.0];
+                    assert!(solids.iter().any(|b| b.turn.abs() < 0.01 && (0..3).all(|i| (q[i] - b.centre[i]).abs() <= b.half[i])), "{} {x}", m.key);
+                }
+            }
+        }
+        let way = m.way(0, &walls);
+        let whole = Rect::around(&walls.iter().flat_map(|w| [w.a, w.b]).map(|q| q.map(f64::from)).collect::<Vec<_>>());
+        for (seed, least, most) in [(0, 75, 75), (0, 100, 100), (0, 125, 125), (7, 75, 125), (8, 75, 125)] {
+            let size = varied(seed, least, most);
+            let bodies: Vec<(Body, &str)> = p.items.iter().map(|i| {
+                let b = Body { at: [f64::from(i.at[0]), f64::from(i.at[1])], z: f64::from(i.at[2]), turn: f64::from(i.turn), size: size(i.model) };
+                (b, catalogue::find(i.model).unwrap().model)
+            }).collect();
+            for (i, (a, name)) in bodies.iter().enumerate() {
+                let r = Rect::of(a);
+                // A little into the wall at its back, and never through it.
+                assert!(Rect::area([room.low[0] - 12, room.low[1] - 12, room.high[0] + 12, room.high[1] + 12]).holds(&r), "{}: {name} {most}", m.key);
+                assert!(a.bottom() > OVER || !cars.iter().any(|c| c.meets(&r)), "{}: {name} {most} on a place", m.key);
+                let met = bodies[..i].iter().find(|(b, _)| a.bottom() < b.top() && b.bottom() < a.top() && Rect::of(b).meets(&r));
+                assert!(met.is_none(), "{} {most}: {name} and {}", m.key, met.unwrap().1);
+            }
+            // Where one stands to get in, on both sides.
+            let mut to = way.to.clone();
+            to.extend(cars.iter().flat_map(|c| [c.low[0] - 55, c.high[0] + 55].map(|x| [x, (c.low[1] + c.high[1]) / 2])));
+            let solid: Vec<Rect> = way.solid.iter().chain(&cars).copied().collect();
+            let blocks: Vec<Block> = bodies.iter().enumerate().filter(|(_, (b, _))| b.bottom() < OVER && b.top() > LOW).map(|(k, (b, name))| {
+                Block { piece: k, rect: Rect::of(b), used: act::is_used(key(name)) }
+            }).collect();
+            let walk = Walk::new(whole, &solid, way.from, to);
+            assert_eq!(walk.in_the_way(&blocks, bodies.len()).map(|k| bodies[k].1), None, "{} {most}", m.key);
+        }
+    }
+}
+
 /// `LARP_READY=<folder>`: the plans and the boxes, to draw them.
 #[test]
 fn they_are_written_down_to_be_looked_at() {
@@ -194,6 +274,11 @@ fn they_are_written_down_to_be_looked_at() {
             let r = Rect::of(&b);
             writeln!(out, "item|{}|{}|{}|{}|{}|{}|{}", r.low[0], r.low[1], r.high[0], r.high[1], i.turn, i.at[2], &catalogue::find(i.model).unwrap().model[8..]).unwrap();
         }
+        for c in garages::ALL.iter().position(|g| g.key == m.key).into_iter().flat_map(garages::places) {
+            let r = parked(*c);
+            writeln!(out, "car|{}|{}|{}|{}|{}", r.low[0], r.low[1], r.high[0], r.high[1], c[2]).unwrap();
+        }
+        writeln!(out, "entry|{}|{}|{}", m.entry[0], m.entry[1], m.facing).unwrap();
         writeln!(out, "left|{left:?}").unwrap();
         std::fs::write(std::path::Path::new(&to).join(format!("{}-{n}.txt", m.key)), out).unwrap();
     }

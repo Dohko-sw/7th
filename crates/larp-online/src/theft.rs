@@ -61,6 +61,18 @@ impl Theft {
         }
     }
 
+    /// Whether a car asks for more than a hand on its door.
+    pub fn is_locked(&self, g: &mut impl Game, car: Entity) -> bool {
+        !self.shut.contains(&car) && (self.opened.contains_key(&car) || g.door_lock(car).is_some_and(|l| !matches!(l, NONE | UNLOCKED)))
+    }
+
+    /// Its lock is done for: it stays open, boot and all.
+    pub fn force(&mut self, g: &mut impl Game, car: Entity) {
+        self.opened.remove(&car);
+        g.set_door_lock(car, UNLOCKED);
+        free_key(g, car);
+    }
+
     /// Everything as it was, for what is not the street.
     pub fn clear(&mut self, g: &mut impl Game) {
         for (car, lock) in std::mem::take(&mut self.opened) {
@@ -143,13 +155,18 @@ fn free_key(g: &mut impl Game, car: Entity) -> bool {
 
 /// Near enough to the car's doors, and not behind it, where its boot is.
 fn beside(c: &Near, at: [f32; 3]) -> bool {
-    let d = [at[0] - c.pos[0], at[1] - c.pos[1], at[2] - c.pos[2]];
-    if d.iter().map(|v| v * v).sum::<f32>() > REACH_M * REACH_M {
-        return false;
-    }
+    within(c, at, REACH_M) && !behind(c, at)
+}
+
+pub(crate) fn within(c: &Near, at: [f32; 3], reach: f32) -> bool {
+    (0..3).map(|k| (at[k] - c.pos[k]).powi(2)).sum::<f32>() <= reach * reach
+}
+
+pub(crate) fn behind(c: &Near, at: [f32; 3]) -> bool {
+    let d = [at[0] - c.pos[0], at[1] - c.pos[1]];
     let (sin, cos) = c.heading.to_radians().sin_cos();
     let (ahead, aside) = (-d[0] * sin + d[1] * cos, d[0] * cos + d[1] * sin);
-    !(ahead < -BEHIND_M && aside.abs() < ASIDE_M)
+    ahead < -BEHIND_M && aside.abs() < ASIDE_M
 }
 
 #[cfg(test)]
@@ -188,6 +205,22 @@ mod tests {
         g.locks.insert(CAR, 4);
         t.step(&mut g, 1_000, ME, [1.6, 0.0, 0.0]);
         assert_eq!(g.locks[&CAR], 1, "the title locked it again");
+    }
+
+    #[test]
+    fn a_forced_car_stays_open_all_around() {
+        let (mut g, mut t) = parked();
+        t.step(&mut g, 0, ME, [0.0, -3.0, 0.0]);
+        assert!(t.is_locked(&mut g, CAR));
+        t.force(&mut g, CAR);
+        for (i, at) in [[0.0, -3.0, 0.0], [-1.6, 0.0, 0.0], [0.0, -3.0, 0.0], [0.0, -30.0, 0.0]].into_iter().enumerate() {
+            t.step(&mut g, 200 * i as u64 + 200, ME, at);
+            assert_eq!(g.locks[&CAR], 1);
+        }
+        assert!(!t.is_locked(&mut g, CAR) && g.keyed.is_empty());
+        t.shut.insert(CAR);
+        g.locks.insert(CAR, 2);
+        assert!(!t.is_locked(&mut g, CAR), "one on its parking place is not to be forced");
     }
 
     #[test]

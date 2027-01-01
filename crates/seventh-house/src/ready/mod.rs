@@ -9,6 +9,8 @@
 
 mod bases;
 mod flat;
+pub(crate) mod garages;
+mod hotel;
 mod houses;
 #[cfg(test)]
 mod tests;
@@ -45,9 +47,12 @@ pub struct Model {
 }
 
 /// From the most modest home to the largest base.
-pub static MODELS: [&Model; 10] = [
+pub static MODELS: [&Model; 13] = [
     &houses::MODEST,
     &flat::FLAT,
+    &hotel::MOTEL,
+    &hotel::HOTEL,
+    &hotel::SUITE,
     &houses::FAMILY,
     &houses::MODERN,
     &houses::VILLA,

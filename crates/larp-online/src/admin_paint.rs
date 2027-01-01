@@ -22,7 +22,8 @@ fn mark_of(row: Row) -> Option<Mark> {
         Row::Open(Page::Kick(_)) | Row::Do(_, Deed::Kick) => Mark::Door,
         Row::Open(Page::BanFor(_) | Page::Bans) | Row::Do(_, Deed::Ban(_)) => Mark::Lock,
         Row::Power(Order::Fly) => Mark::Up,
-        Row::Power(Order::Waypoint) | Row::Homes(Wish::Bases) => Mark::Pin,
+        Row::Power(Order::Waypoint) | Row::Homes(Wish::Bases) | Row::Fence | Row::Spot(..) => Mark::Pin,
+        Row::Open(Page::Crimes) => Mark::Lock,
         Row::Power(Order::Ghost) => Mark::Eye,
         Row::Power(Order::Heal) | Row::Do(_, Deed::Heal) => Mark::Cross,
         Row::Power(Order::Repair) => Mark::Tool,
@@ -37,6 +38,7 @@ fn mark_of(row: Row) -> Option<Mark> {
         Row::Homes(Wish::Goods | Wish::Clothes) => Mark::Eye,
         Row::Open(Page::Money) => Mark::Star,
         Row::Open(Page::Items) => Mark::Tool,
+        Row::Open(Page::Kit) => Mark::Bag,
         Row::Open(Page::Cars) => Mark::Car,
         Row::Open(Page::Film) | Row::Film(Cut::Hide) => Mark::Eye,
         Row::Film(Cut::Point) => Mark::Pin,
@@ -44,7 +46,7 @@ fn mark_of(row: Row) -> Option<Mark> {
         Row::Film(Cut::Play) => Mark::Walk,
         Row::Open(Page::Lasts) => Mark::Hold,
         Row::Open(Page::Hours | Page::Skies) => Mark::Star,
-        Row::Open(_) | Row::Film(_) | Row::Unban(_) | Row::Bank | Row::Gift(_) | Row::Item(_) | Row::Vehicle(_) | Row::Power(Order::Give(_) | Order::Spawn(_)) | Row::Nothing(_) => return None,
+        Row::Open(_) | Row::Film(_) | Row::Unban(_) | Row::Bank | Row::Gift(_) | Row::Kit(_) | Row::Item(_) | Row::Vehicle(_) | Row::Power(Order::Give(_) | Order::Spawn(_)) | Row::Nothing(_) => return None,
     })
 }
 
@@ -139,6 +141,7 @@ mod tests {
         shot("me", Page::Me, 1, &|a| (a.known.shown.god, a.known.shown.ghost) = (true, true));
         shot("car", Page::Car, 2, &nothing);
         shot("money", Page::Money, 2, &nothing);
+        shot("kit", Page::Kit, 3, &nothing);
         let typed = |page: Page, text: &'static str| {
             move |a: &mut Panel| {
                 a.look_for(page, text);

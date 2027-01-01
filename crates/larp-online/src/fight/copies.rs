@@ -153,6 +153,7 @@ impl Copies {
         let Some(at) = g.coords(me) else { return };
         self.bodies.retain(|id, _| net.remotes.get(id).is_some_and(|r| whom(*id, r.kind)));
         let heist = crate::heist::on(net).map(|t| &*t.0);
+        let races = crate::race::on(net).is_some();
         let mates: Vec<u16> = net.party.iter().filter_map(|p| p.group.as_ref()).flat_map(|g| &g.members).map(|m| m.net).collect();
         for (&id, r) in net.remotes.iter().filter(|(id, r)| whom(**id, r.kind)) {
             let copy = peds.get(id).filter(|p| p.stands() && !r.dead).and_then(|p| Some((p.ped?, p.passives)));
@@ -168,8 +169,8 @@ impl Copies {
             let Some(it) = g.coords(ped) else { continue };
             let far = apart(at, it);
             // The game's own rule for a friend: aim and blows pass them by.
-            // In a heist the teams are what counts, not the group.
-            if heist.map_or_else(|| mates.contains(&id), |p| crate::heist::is_mate(p, id)) {
+            // In a heist the teams are what counts, not the group; in a race nobody is hurt.
+            if races || heist.map_or_else(|| mates.contains(&id), |p| crate::heist::is_mate(p, id)) {
                 if b.full.is_some() {
                     g.make_passive(ped);
                     *b = fresh;

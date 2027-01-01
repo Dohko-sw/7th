@@ -75,6 +75,12 @@ pub fn known_name(model: u64) -> Option<&'static str> {
     known().get(&model).map(String::as_str)
 }
 
+/// Its category as the players read it, if anything says so.
+pub fn class_of(model: u64) -> Option<&'static str> {
+    static ALL: OnceLock<HashMap<u64, &'static str>> = OnceLock::new();
+    ALL.get_or_init(|| all().into_iter().map(|(m, _, c)| (m, c)).collect()).get(&model).copied()
+}
+
 /// Every one there is, once: its model, its name and its category as the players read them.
 pub fn all() -> Vec<(u64, &'static str, &'static str)> {
     let class = |c: &str| CLASSES.iter().chain(&OTHERS).find(|x| x.0 == c).map_or("Véhicule", |x| x.1);

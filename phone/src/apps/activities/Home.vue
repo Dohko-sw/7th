@@ -1,10 +1,15 @@
 <script setup lang="ts">
-import { Plus, Swords, UsersRound, Zap } from 'lucide-vue-next'
+import { ref } from 'vue'
+import { ChevronDown, Plus, UsersRound, Zap } from 'lucide-vue-next'
 import { dollars } from '../../format'
-import { state } from '../../store'
+import { state, type Kind } from '../../store'
 import Face from '../bank/Face.vue'
-import { count, enter, free, mine, noMaps, open } from './activities'
+import { count, enter, mayMake, mine, noMaps, open, teamsOf } from './activities'
+import { KINDS } from './kinds'
 import Mine from './Mine.vue'
+
+/** The one that is unfolded. */
+const on = ref<Kind | null>(null)
 </script>
 
 <template>
@@ -17,20 +22,30 @@ import Mine from './Mine.vue'
       <span v-else>{{ state.lobby ? 'Aucune partie pour le moment' : ' ' }}</span>
     </div>
     <nav class="ways">
-      <button class="main" :disabled="!free" @click="enter('quick')"><i><Zap /></i>Jouer</button>
-      <button :disabled="!free || !state.group" @click="open({ kind: 'make', group: true })">
+      <button class="main" :disabled="!mayMake" @click="enter('quick', { kind: null })"><i><Zap /></i>Jouer</button>
+      <button :disabled="!mayMake || !state.group" @click="open({ kind: 'make', group: true })">
         <i><UsersRound /></i>Avec mon groupe<small v-if="!state.group">Pas de groupe</small>
       </button>
-      <button :disabled="!free" @click="open({ kind: 'make', group: false })"><i><Plus /></i>Créer un salon</button>
+      <button :disabled="!mayMake" @click="open({ kind: 'make', group: false })"><i><Plus /></i>Créer un salon</button>
     </nav>
     <p v-if="mine" class="empty">Quitte ton salon pour en changer.</p>
     <p v-else-if="noMaps" class="empty">{{ noMaps }}</p>
-    <div class="white about">
-      <div>
-        <Face :icon="Swords" />
-        <span class="grow"><b>Braquage</b><small>De 1 contre 1 à 6 contre 6</small></span>
+    <h2>Choisis ton activité</h2>
+    <div v-for="k in KINDS" :key="k.is" class="white kind" :class="{ on: on === k.is }">
+      <button class="line" :disabled="!teamsOf(k.is)" :aria-expanded="on === k.is" @click="on = on === k.is ? null : k.is">
+        <Face :icon="k.icon" />
+        <span class="grow"
+          ><b>{{ k.name }}</b
+          ><small>{{ state.lobby && !teamsOf(k.is) ? (k.is === 'race' ? "En attente d'un circuit" : "En attente d'une map") : k.about }}</small></span
+        >
+        <ChevronDown />
+      </button>
+      <div v-if="on === k.is && teamsOf(k.is)">
+        <p>{{ k.how }}</p>
+        <button class="black" :disabled="!mayMake" @click="enter('quick', { kind: k.is })">Jouer</button>
+        <button class="black pale" :disabled="!mayMake" @click="open({ kind: 'make', group: false, what: k.is })">Créer un salon</button>
       </div>
-      <p>Les attaquants volent l'argent de la base, les défenseurs les en empêchent.</p>
     </div>
+    <p class="note">Armes et gilet sont prêtés, les mêmes pour tous. Aucune arme en course.</p>
   </div>
 </template>

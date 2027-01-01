@@ -1,11 +1,12 @@
 <script setup lang="ts">
 // The picture of a thing one owns: weapons in outline by their kind, a line drawing for the rest.
-import { BriefcaseMedical, CreditCard, FileText, Gem, KeyRound, Package, PawPrint, Pill, Utensils, Wrench, type LucideIcon } from 'lucide-vue-next'
+import { Banknote, BriefcaseMedical, CreditCard, FileText, FlaskConical, Gem, KeyRound, Leaf, Package, PawPrint, Pill, Utensils, Watch, Wrench, type LucideIcon } from 'lucide-vue-next'
 
 defineProps<{ kind: string }>()
 
 const ICONS: Record<string, LucideIcon> = {
   food: Utensils, care: BriefcaseMedical, drug: Pill, tool: Wrench, gem: Gem, paper: FileText, card: CreditCard, hunt: PawPrint, story: KeyRound,
+  cash: Banknote, watch: Watch, weed: Leaf, powder: FlaskConical,
 }
 const PISTOL = 'M17 9h31v2.500h1v4H32l-1.500 6h-6L22 27h-8.500l3-12L15 11z'
 /** On 64 by 32. */
@@ -20,6 +21,7 @@ const ARMS: Record<string, string> = {
   shotgun: 'M1 14l15-4l3-1h43v2.500H50V15H33v-1.500h-7L22 17l-7 1L1 23z',
   heavy: 'M3 10h38l3-3h5v14h-5l-3-3H30l-2 8h-5l1-8h-6l-2 6h-5l1-6H3z',
   thrown: 'M27 9V5h9l6 4v9h-2.500V11L36 9q6 3 6 9.500Q42 28 32 28t-10-9.500Q22 12 27 9z',
+  gold: 'M22 6h20l4 8H18zM12 17h18l4 9H8zM34 17h18l4 9H38z',
   blade: 'M4 19l16-2v-3h3v3l37-6q-6 9-17 10H23v2.500h-3V22L5 24q-3-2-1-5z',
   blunt: 'M4 24q-2-2 0-4l24-8q12-5 28-6q5 2 3 7q-14 6-27 7L7 26z',
 }

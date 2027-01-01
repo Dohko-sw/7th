@@ -132,7 +132,7 @@ fn a_storage_over_a_server() {
     assert_eq!(raw(&p.shared, &p.tx, 900_001, talk::PUT, &put).unwrap()["id"], 1);
     desk().hear(&serde_json::to_string(&Said { n: 0, what: FromPage::ShellPlace { id: 1 } }).unwrap(), &mut 0);
     p.until("the form", &mut |_| desk().mode() == Mode::HomeEdit);
-    p.page(2, FromPage::HomeSave { id: 0, shell: 1, name: "Le Phare".into(), about: String::new(), price: 500, here: true, base: false, tier: None, rent: None, sale: None }).unwrap();
+    p.page(2, FromPage::HomeSave { id: 0, shell: 1, name: "Le Phare".into(), about: String::new(), price: 500, here: true, base: false, tier: None, rent: None, sale: None, block: None }).unwrap();
     let door = p.g.coords[&p.g.player.unwrap()];
     p.until("for sale", &mut |_| desk().offer.is_some());
     p.page(3, FromPage::HomeBuy { id: 1, card: true }).unwrap();
@@ -214,7 +214,8 @@ fn a_storage_over_a_server() {
     assert_eq!(p.sees(), Some((3, 0, 0)));
     p.put(16, json!({ "item": KIT, "n": 3 })).unwrap();
     p.until("all of it in", &mut |p| p.kits() == 0 && p.sees() == Some((0, 3, 0)));
-    assert!(raw(&p.shared, &p.tx, 900_003, talk::HOME_DELETE, &Id { id: 1 }).is_err(), "never with what is in it");
+    raw(&p.shared, &p.tx, 900_003, talk::HOME_DELETE, &Id { id: 1 }).expect("an administrator deletes any home");
+    p.until("put out of it", &mut |p| !void(p));
     for tx in [&p.tx, &tx] {
         tx.send(Outgoing::Bye).unwrap();
     }

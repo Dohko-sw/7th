@@ -22,8 +22,10 @@ const LEVEL: f64 = 220.0;
 const POST: f64 = 220.0;
 /// How high the post of a door of the world is.
 const DOOR_CM: f64 = 200.0;
+/// The posts of a gate.
+const GATE: f64 = 320.0;
 /// Over the ground, for a line to be seen on it.
-const OVER: f64 = 12.0;
+pub(super) const OVER: f64 = 12.0;
 /// What is so near the pointer is taken, in parts of the camera's distance.
 const TAKES: f64 = 0.018;
 /// Pulled further than this from where it was put, a thing turns to the pointer.
@@ -63,8 +65,15 @@ pub enum Step {
     /// A map's: where each team starts, the money, the ways out, and the page's own.
     Defence,
     Attack,
+    /// The other starts: of a third and a fourth team, and of who plays alone.
+    More,
     Loot,
     Outs,
+    /// The places to hold.
+    Points,
+    /// A track's: where the cars start, and what they drive through, in its order.
+    Start,
+    Gates,
     Settings,
 }
 
@@ -92,6 +101,8 @@ pub(super) enum Form {
     Ring(f64),
     /// Wide and long.
     Block([f64; 2]),
+    /// So long, and as wide as each says by itself.
+    Bar(f64),
 }
 
 const DOOR: usize = 0;
@@ -135,6 +146,10 @@ pub enum Do {
     Turn { by: i32 },
     Centre,
     Top { on: bool },
+    /// A track comes back to its start, or ends at its last gate.
+    Round { on: bool },
+    /// The gate picked, in metres more.
+    Widen { by: i32 },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -180,10 +195,12 @@ pub struct FlatView {
 /// A place on the ground and a turn, in centimetres and degrees.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Spot {
-    at: [f64; 3],
-    turn: f64,
+    pub(super) at: [f64; 3],
+    pub(super) turn: f64,
     /// The flat it is of; 0: none.
     flat: u8,
+    /// Of a gate; 0: as its kind is.
+    pub(super) wide: f64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -196,6 +213,8 @@ pub(super) struct Drawn {
     doors: Vec<(Leaf, u8)>,
     /// The number of each flat, and its interior.
     flats: Vec<(u8, i64)>,
+    /// Of a track: whether it comes back to its start.
+    pub(super) round: bool,
 }
 
 /// What the pointer has.
@@ -239,6 +258,11 @@ fn flat(q: [f64; 3]) -> P {
     [q[0], q[1]]
 }
 
+/// The turn of who goes from one to the other, in degrees.
+pub(super) fn turn_of(from: [f64; 3], to: [f64; 3]) -> f64 {
+    (from[0] - to[0]).atan2(to[1] - from[1]).to_degrees()
+}
+
 /// Why something is refused, as a sentence.
 pub(super) fn sentence(why: &str) -> String {
     let mut c = why.chars();
@@ -254,6 +278,10 @@ impl Kind {
             Form::Block([w, l]) => {
                 let ahead = geo::turned([0.0, 1.0], s.turn);
                 geo::dot(to, ahead).abs() <= l * 0.5 && geo::cross(to, ahead).abs() <= w * 0.5
+            }
+            Form::Bar(l) => {
+                let ahead = geo::turned([0.0, 1.0], s.turn);
+                geo::dot(to, ahead).abs() <= l * 0.5 && geo::cross(to, ahead).abs() <= s.wide * 0.5
             }
         }
     }
@@ -284,7 +312,7 @@ impl Yard {
         let ways = site.flats.iter().filter_map(|f| Some((WAY, f.way?, f.n)));
         let chests = site.flats.iter().filter_map(|f| Some((CHEST, level(f.chest?), f.n)));
         for (kind, p, flat) in ways.chain(chests).chain(site.chests.iter().map(|c| (CHEST, level(*c), 0))) {
-            let s = Spot { at: y.of_world([p[0], p[1], p[2]]), turn: f64::from(p[3]).to_degrees(), flat };
+            let s = Spot { at: y.of_world([p[0], p[1], p[2]]), turn: f64::from(p[3]).to_degrees(), flat, wide: 0.0 };
             y.now.spots[kind].push(s);
         }
         y.know(&site.doors);
@@ -313,7 +341,7 @@ impl Yard {
             last: Pointer::default(),
             follows: 0.0,
         };
-        let spot = |p: [f32; 4]| Spot { at: y.of_world([p[0], p[1], p[2]]), turn: f64::from(p[3]).to_degrees(), flat: 0 };
+        let spot = |p: [f32; 4]| Spot { at: y.of_world([p[0], p[1], p[2]]), turn: f64::from(p[3]).to_degrees(), flat: 0, wide: 0.0 };
         y.now = Drawn {
             zone: zone.iter().map(|c| y.of_world(*c)).collect(),
             closed: !zone.is_empty(),
@@ -328,7 +356,7 @@ impl Yard {
         [0, 1, 2].map(|k| (f64::from(q[k]) - self.origin[k]) * 100.0)
     }
 
-    fn world(&self, q: [f64; 3]) -> [f32; 3] {
+    pub(super) fn world(&self, q: [f64; 3]) -> [f32; 3] {
         [0, 1, 2].map(|k| (self.origin[k] + q[k] * 0.01) as f32)
     }
 
@@ -407,13 +435,13 @@ impl Yard {
     }
 
     /// Whether the things of this kind are each of a flat, or of none.
-    fn is_shared(kind: usize) -> bool {
-        matches!(kind, WAY | CHEST)
+    fn is_shared(&self, kind: usize) -> bool {
+        matches!(self.kinds[kind].step, Step::Way | Step::Chest)
     }
 
     /// Whether this one is for what is being placed: those of the other flats stay as they are.
     fn is_of_step(&self, kind: usize, s: &Spot) -> bool {
-        !Self::is_shared(kind) || s.flat == self.flat
+        !self.is_shared(kind) || s.flat == self.flat
     }
 
     /// Doors of the world that are loaded, whether on the grounds or not.
@@ -534,6 +562,15 @@ impl Yard {
         self.kinds.iter().position(|k| k.step == self.step)
     }
 
+    pub(super) fn has_step(&self, step: Step) -> bool {
+        self.kinds.iter().any(|k| k.step == step)
+    }
+
+    /// The one chosen at this step, if it is the one being placed.
+    pub(super) fn picked_of(&self, step: Step) -> Option<usize> {
+        if self.step == step { self.picked() } else { None }
+    }
+
     /// The one a command is for: the one chosen, else the last.
     fn picked(&self) -> Option<usize> {
         let Some(k) = self.kind() else {
@@ -571,6 +608,7 @@ impl Yard {
         let step = self.step;
         let picked = self.picked();
         let own = self.flat;
+        let shared = kind.is_some_and(|k| self.is_shared(k));
         match what {
             Do::Step { step } => (self.step, self.chosen, self.flat) = (step, None, 0),
             Do::Of { flat, step } => {
@@ -625,7 +663,7 @@ impl Yard {
                 });
             }
             Do::Clear => self.change(|d| match kind {
-                Some(k) => d.spots[k].retain(|s| Self::is_shared(k) && s.flat != own),
+                Some(k) => d.spots[k].retain(|s| shared && s.flat != own),
                 None if step == Step::Doors => d.doors.retain(|p| p.1 != own),
                 None if step == Step::Zone => (d.zone, d.closed) = (vec![], false),
                 None => {}
@@ -654,6 +692,15 @@ impl Yard {
                 self.camera.go(to);
             }
             Do::Top { on } => self.camera.from_top(on),
+            Do::Round { on } => self.change(|d| d.round = on),
+            Do::Widen { by } => {
+                if let (Some(k), Some(i)) = (kind.filter(|k| matches!(self.kinds[*k].form, Form::Bar(_))), picked) {
+                    self.change(|d| {
+                        let s = &mut d.spots[k][i];
+                        s.wide = super::track::wide(s.wide + f64::from(by) * 100.0);
+                    });
+                }
+            }
         }
     }
 
@@ -795,6 +842,9 @@ impl Yard {
         if pressed {
             self.press(q);
         }
+        // A gate has a turn of its own already: it takes a pull, not a shaken hand.
+        let bar = self.kind().is_some_and(|k| matches!(self.kinds[k].form, Form::Bar(_)));
+        let turns = if bar { TURNS.max(self.camera.distance() * TAKES * 2.0) } else { TURNS };
         match self.held {
             Some(Held::Corner(i)) => self.now.zone[i] = q,
             Some(Held::Spot(i, _)) => {
@@ -805,7 +855,7 @@ impl Yard {
             Some(Held::Turning(i)) => {
                 if let Some(s) = self.held_spot(i) {
                     let to = geo::sub(flat(q), flat(s.at));
-                    if geo::len(to) > TURNS {
+                    if geo::len(to) > turns {
                         s.turn = (-to[0]).atan2(to[1]).to_degrees();
                     }
                 }
@@ -821,7 +871,7 @@ impl Yard {
         }
     }
 
-    fn near(&self, a: [f64; 3], b: [f64; 3]) -> bool {
+    pub(super) fn near(&self, a: [f64; 3], b: [f64; 3]) -> bool {
         geo::far(flat(a), flat(b)) <= (self.camera.distance() * TAKES).max(35.0)
     }
 
@@ -830,17 +880,17 @@ impl Yard {
         self.chosen = None;
         if let Some(k) = self.kind() {
             let kind = &self.kinds[k];
-            let turn = self.put_turn(k);
+            let (mut turn, wide, side) = (self.turn_at(k, q), self.put_wide(k), self.between(k, q));
             let all = &self.now.spots[k];
             let far = |s: &Spot| geo::far(flat(s.at), flat(q));
-            let of = if Self::is_shared(k) { self.flat } else { 0 };
+            let of = if self.is_shared(k) { self.flat } else { 0 };
             let taken = (0..all.len()).filter(|&i| self.is_of_step(k, &all[i])).filter(|&i| self.near(all[i].at, q) || kind.most > 1 && kind.holds(&all[i], q));
             let taken = taken.min_by(|a, b| far(&all[*a]).total_cmp(&far(&all[*b])));
-            let room = match k {
+            let room = match kind.step {
                 // One in all for a flat: the one there is goes there.
-                WAY | CHEST if of != 0 => true,
-                CHEST => all.iter().filter(|s| s.flat == 0).count() < MOST_CHESTS,
-                WAY => false,
+                Step::Way | Step::Chest if of != 0 => true,
+                Step::Chest => all.iter().filter(|s| s.flat == 0).count() < MOST_CHESTS,
+                Step::Way => false,
                 _ => all.len() < kind.most,
             };
             let all = &mut self.now.spots[k];
@@ -855,8 +905,10 @@ impl Yard {
                 if of != 0 {
                     all.retain(|s| s.flat != of);
                 }
-                let i = all.len();
-                all.push(Spot { at: q, turn, flat: of });
+                // On the way between two gates: one more there.
+                let i = side.map_or(all.len(), |s| s.0);
+                turn = side.map_or(turn, |s| s.1);
+                all.insert(i, Spot { at: q, turn, flat: of, wide });
                 self.held = Some(if kind.turns { Held::Turning(i) } else { Held::Spot(i, [0.0; 3]) });
                 self.chosen = (kind.most > 1).then_some(i);
             }
@@ -965,11 +1017,14 @@ impl Yard {
         let ghost = on.zip(self.hover).filter(|(k, at)| {
             let (all, kind) = (&self.now.spots[*k], &self.kinds[*k]);
             let over = kind.most > 1 && all.iter().any(|s| self.is_of_step(*k, s) && (self.near(s.at, *at) || kind.holds(s, *at)));
-            let most = if *k == CHEST && self.flat == 0 { MOST_CHESTS } else if self.flat != 0 { 1 } else { kind.most };
+            let most = if kind.step == Step::Chest && self.flat == 0 { MOST_CHESTS } else if self.flat != 0 { 1 } else { kind.most };
             let has = all.iter().filter(|s| self.is_of_step(*k, s)).count();
             self.held.is_none() && has < most && !over
         });
-        let ghost = ghost.map(|(k, at)| (k, None, Spot { at, turn: self.put_turn(k), flat: self.flat }));
+        let ghost = ghost.map(|(k, at)| {
+            let turn = self.between(k, at).map_or_else(|| self.turn_at(k, at), |s| s.1);
+            (k, None, Spot { at, turn, flat: self.flat, wide: self.put_wide(k) })
+        });
         let placed = self.now.spots.iter().enumerate().flat_map(|(k, all)| all.iter().enumerate().map(move |(i, s)| (k, Some(i), *s)));
         for (k, i, s) in placed.chain(ghost) {
             let kind = &self.kinds[k];
@@ -982,13 +1037,21 @@ impl Yard {
             };
             let ahead = geo::turned([0.0, 1.0], s.turn);
             let right = geo::mul(geo::left(ahead), -1.0);
+            let q0 = |x: f64| geo::add(flat(s.at), geo::mul(right, x));
             let q = |x: f64, y: f64| {
-                let c = geo::add(flat(s.at), geo::add(geo::mul(right, x), geo::mul(ahead, y)));
+                let c = geo::add(q0(x), geo::mul(ahead, y));
                 up([c[0], c[1], s.at[2]], OVER)
             };
             let shape: Vec<[f32; 3]> = match kind.form {
                 Form::Block(size) => {
                     let [w, l] = size.map(|v| v * 0.5);
+                    vec![q(-w, -l), q(w, -l), q(w, l), q(-w, l)]
+                }
+                Form::Bar(l) => {
+                    let (w, l) = (s.wide * 0.5, l * 0.5);
+                    for x in [-w, w] {
+                        line(q(x, 0.0), up([q0(x)[0], q0(x)[1], s.at[2]], GATE), tint, 5.0);
+                    }
                     vec![q(-w, -l), q(w, -l), q(w, l), q(-w, l)]
                 }
                 Form::Ring(r) => (0..28).map(|k| f64::from(k) * std::f64::consts::TAU / 28.0).map(|a| q(a.cos() * r, a.sin() * r)).collect(),
@@ -1003,8 +1066,14 @@ impl Yard {
             if let Some(i) = i {
                 let text = if s.flat != 0 {
                     format!("{} · Appart {}", kind.name, s.flat)
-                } else if k == CHEST {
+                } else if kind.step == Step::Chest {
                     "Stockage commun".into()
+                } else if kind.step == Step::Gates {
+                    let last = !self.now.round && i + 1 == self.now.spots[k].len();
+                    if last { "Arrivée".into() } else { format!("{}", i + 1) }
+                } else if kind.step == Step::More {
+                    // After the first two, which have a step each.
+                    format!("{} {}", kind.name, i + 3)
                 } else if kind.most > 1 { format!("{} {}", kind.name, i + 1) } else { kind.name.into() };
                 // Behind the arrow, for it to be seen.
                 let at = if matches!(kind.form, Form::Block(_)) { q(0.0, -60.0) } else { up(s.at, 170.0) };
@@ -1012,7 +1081,16 @@ impl Yard {
             }
         }
         (o.fills, o.labels) = (fills, labels);
+        if self.is_track() {
+            self.way_over(&mut o);
+        }
         o
+    }
+
+    /// As [`Yard::put_turn`]; a gate there looks away from what is before it.
+    fn turn_at(&self, kind: usize, at: [f64; 3]) -> f64 {
+        let before = matches!(self.kinds[kind].form, Form::Bar(_)).then(|| self.before_last()).flatten();
+        before.map_or_else(|| self.put_turn(kind), |from| turn_of(from, at))
     }
 
     /// How one more of these is turned when it is put down: as the last one, for a row of them.

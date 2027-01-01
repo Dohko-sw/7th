@@ -95,9 +95,10 @@ impl Own {
     pub(super) fn take(&mut self, g: &mut impl Game, now: u64, ped: Entity, (name, by): (&str, Option<Entity>), hit: &Hit) {
         let safe = self.back.is_some_and(|at| now.saturating_sub(at) < SAFE_MS);
         let Some((had, _)) = g.health_of(ped).filter(|h| h.0 > 0 && !self.dead && !safe && !g.is_dead(ped)) else { return };
-        let damage = hit.damage as i32;
+        // The vest lent in an activity is ours: the game knows nothing of it, but plays the hit.
+        let damage = crate::heist::through(hit.damage as i32);
         let worn = g.armour(ped);
-        g.hurt(ped, damage, by, hit.weapon);
+        g.hurt(ped, damage.max(1), by, hit.weapon);
         let is = g.health_of(ped).map_or(had, |h| h.0);
         let left = if worn - g.armour(ped) < 1.0 {
             (had - damage).max(0)

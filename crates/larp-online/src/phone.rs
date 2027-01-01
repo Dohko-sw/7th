@@ -16,6 +16,7 @@ use larp_phone::{Heard, Phone, Tell};
 use serde_json::{Value, json};
 use seventh_house::dealer;
 use seventh_proto::MAX_NAME;
+use seventh_house::raid::Crew;
 use seventh_proto::group::{MOST_MEMBERS, Party};
 use seventh_proto::phone::{Call, MOST_CALL};
 use seventh_proto::roster::{Ask, GroupAsk};
@@ -223,6 +224,11 @@ impl Hand {
                 self.set_open(false);
                 return None;
             }
+            "ui.tablet" => {
+                self.set_open(false);
+                crate::tablet::open();
+                return None;
+            }
             dealer::WAY => {
                 let at = data["at"].as_array().and_then(|a| Some([a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32]));
                 if let Some(to) = at.filter(|p| p.iter().all(|c| c.abs() < 20_000.0)) {
@@ -338,7 +344,7 @@ impl Hand {
             }
         }
         if let (Some(me), Some(party)) = (self.who, &sh.party) {
-            let group = group_json(me, party).to_string();
+            let group = group_json(me, party, sh.crew).to_string();
             if self.group.as_ref() != Some(&group) {
                 self.out.push(Tell::Say(group.clone()));
                 self.group = Some(group);
@@ -353,7 +359,7 @@ impl Hand {
     }
 }
 
-fn group_ask(what: &str, data: &Value) -> Option<GroupAsk> {
+pub(crate) fn group_ask(what: &str, data: &Value) -> Option<GroupAsk> {
     let name = || Some(data["name"].as_str()?.trim().to_string()).filter(|n| !n.is_empty() && n.len() <= 4 * MAX_NAME);
     let id = || data["id"].as_i64();
     Some(match what {
@@ -368,14 +374,15 @@ fn group_ask(what: &str, data: &Value) -> Option<GroupAsk> {
     })
 }
 
-fn group_json(me: i64, party: &Party) -> Value {
+/// `crew`: what the server says of the group; an older one says nothing.
+pub(crate) fn group_json(me: i64, party: &Party, crew: Option<Crew>) -> Value {
     let group = party.group.as_ref().map(|g| {
         let members: Vec<Value> =
             g.members.iter().map(|m| json!({ "id": m.id, "name": m.name, "level": m.level, "online": m.net != 0 })).collect();
         json!({ "id": g.id, "name": g.name, "chief": g.chief, "members": members, "invited": g.invited })
     });
     let invites: Vec<Value> = party.invites.iter().map(|i| json!({ "id": i.group, "name": i.name, "from": i.from })).collect();
-    json!({ "push": "group", "me": me, "group": group, "invites": invites, "most": MOST_MEMBERS })
+    json!({ "push": "group", "me": me, "group": group, "invites": invites, "most": crew.map_or(MOST_MEMBERS, |c| c.most.into()), "tablet": crew.is_some_and(|c| c.base != 0) })
 }
 
 /// Something for the page, when somebody plays.
@@ -394,6 +401,13 @@ pub(crate) fn lacks(ids: Vec<String>) {
 
 pub(crate) fn open() {
     hand().set_open(true);
+}
+
+/// On one of its applications.
+pub(crate) fn open_on(app: &str) {
+    let mut h = hand();
+    h.set_open(true);
+    h.say(json!({ "push": "goto", "app": app }));
 }
 
 pub(crate) fn close() {

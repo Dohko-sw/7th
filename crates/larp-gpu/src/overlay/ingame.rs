@@ -360,6 +360,11 @@ pub fn is_open() -> bool {
     OPEN.load(Acquire)
 }
 
+/// Whether [`record`] has something to draw over the picture of this present.
+pub(crate) fn will_draw() -> bool {
+    INSTALLED.load(Acquire) && !BENCH.load(Relaxed) && (WANTED.load(Acquire) || prewarm_pending())
+}
+
 /// Routes one input event through the shell; `None` when the overlay is not
 /// usable and the event belongs to the game.
 pub fn route(ev: InputEvent) -> Option<Routed> {

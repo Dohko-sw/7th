@@ -39,6 +39,7 @@ mod swing;
 #[cfg(test)]
 mod tests;
 mod walls;
+mod track;
 mod yard;
 
 use std::collections::VecDeque;
@@ -54,6 +55,7 @@ pub use overlay::{Fill, Label, Line, Overlay, Tint};
 use pick::Scene;
 pub use ray::Ray;
 pub use arena::View as ArenaView;
+pub use track::View as TrackView;
 pub use yard::{Do as YardDo, Step as YardStep, View as YardView, Yard, GARAGE_RING_M};
 
 use crate::page::{Do, Face, Set, Tool, Walls};

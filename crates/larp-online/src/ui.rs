@@ -435,8 +435,15 @@ pub fn on_keys(d: Down) -> Keys {
     // Nor through a door in full flight.
     let nothing_open = may_phone() && !crate::phone::is_open() && !hub_open() && !crate::admin::is_open() && !fly;
     // The money of a heist, when nothing else of the city is there; a door goes before a shop.
-    let money = crate::heist::hand().act(held_act, act.first().copied().unwrap_or(b'E'), free && nothing_open, now);
-    let door = money | crate::homes::page::act(held_act, act.first().copied().unwrap_or(b'E'), free && nothing_open);
+    let money = crate::heist::hand().act(held_act, act.first().copied().unwrap_or(b'E'), free && nothing_open, now)
+        | crate::race::hand().act(held_act, act.first().copied().unwrap_or(b'E'), free && nothing_open, now)
+        | crate::haul::hand().act(held_act, act.first().copied().unwrap_or(b'E'), free && nothing_open, now)
+        | crate::rob::hand().act(held_act, act.first().copied().unwrap_or(b'E'), free && nothing_open);
+    // Held before another group's base it begins a raid; what a press does there comes after it.
+    let (raid, held_act) = crate::raid::hand().act(held_act, act.first().copied().unwrap_or(b'E'), free && nothing_open && !money, now);
+    let bell = crate::homes::page::pad_offers() & crate::pad::UP != 0;
+    crate::raid::hand().defend(down.iter().any(|k| [crate::homes::page::KEY_OPEN, crate::pad::YES].contains(k)), free && nothing_open && !bell, now);
+    let door = money | raid | crate::homes::page::act(held_act, act.first().copied().unwrap_or(b'E'), free && nothing_open);
     crate::homes::page::at_bell(down, free && nothing_open);
     let shop = shop_keys(&d, free && !door, now);
     let closed = crate::phone::just_closed() | crate::homes::page::just_closed() | crate::showcase::just_closed();
@@ -447,7 +454,7 @@ pub fn on_keys(d: Down) -> Keys {
     }
     let may = free && nothing_open;
     let uses = if (shop.act || door) && may { crate::pad::LEFT } else { 0 };
-    let offered = uses | if may { crate::homes::page::pad_offers() } else { 0 };
+    let offered = uses | if may { crate::homes::page::pad_offers() | if crate::raid::hand().defends { crate::pad::UP } else { 0 } } else { 0 };
     let pad = hands.ours(panel.panel || shop.panel, offered);
     Keys { all, map, back, menu: true, admin: crate::homes::is_admin(), fly, panel: panel.panel || held, act: shop.act || door && held_act, pad }
 }
@@ -600,6 +607,12 @@ fn corner(p: &mut Painter, text: &str, color: Rgba) {
     look::outlined(p, text, look::LEFT + 17.0, y, look::HINT, look::PAPER);
 }
 
+/// Whether the chat and the badge show. Both are where the settings panel (`behind`) has its own
+/// keys written, and this is drawn over it.
+fn beside_the_map(behind: bool, bare: bool, typing: bool) -> [bool; 2] {
+    [!behind && (!bare || typing), !behind && !bare]
+}
+
 /// The chat over the game's map, or beside the panel (`x`); `input`: the line being typed.
 fn talk(p: &mut Painter, x: f32, rows: &[(String, String)], input: Option<&str>) {
     let mut y = look::above_map(p) - 14.0;
@@ -636,12 +649,13 @@ pub fn paint(p: &mut Painter, behind: bool) {
         return crate::homes::paint_goods(p);
     }
     let now = crate::now_ms();
-    let ((text, color), chat_rows, tags, who, news, notices, heist) = {
+    let ((text, color), chat_rows, tags, who, news, notices, heist, race, haul, raid) = {
         let mut sh = shared.lock().unwrap_or_else(|e| e.into_inner());
         crate::shops::told(&mut sh.chat);
         let server_now = sh.server_now(now);
         let mates: Vec<u16> = sh.party.iter().filter_map(|p| p.group.as_ref()).flat_map(|g| &g.members).map(|m| m.net).collect();
         let heist = crate::heist::on(&sh).cloned();
+        let race = crate::race::on(&sh).map(|t| (t.clone(), server_now));
         let tags: Vec<(String, [f32; 3], bool)> = sh
             .remotes
             .values()
@@ -660,7 +674,7 @@ pub fn paint(p: &mut Painter, behind: bool) {
         let badge = badge(&sh.state, sh.rtt_ms, sh.players_online(), sh.count.map(|c| c.1), sh.socket_error.as_deref());
         let notices: Vec<(String, u64)> = sh.notices.iter().cloned().collect();
         let news: Vec<News> = sh.news.iter().copied().collect();
-        (badge, chat_lines(&sh.chat, now), tags, sh.playing.as_ref().map(|c| (c.id, c.xp)), news, notices, heist)
+        (badge, chat_lines(&sh.chat, now), tags, sh.playing.as_ref().map(|c| (c.id, c.xp)), news, notices, heist, race, sh.haul.now.clone(), crate::raid::on(&sh).cloned())
     };
     let my_pos = crate::my_position();
     p.set_screen_origin();
@@ -707,23 +721,48 @@ pub fn paint(p: &mut Painter, behind: bool) {
             crate::heist_paint::paint(p, cam.as_ref(), my_pos, dead, told, now);
         }
         p.set_opacity(1.0);
-    } else if let Some(v) = crate::rank::meter().step(now, who) {
+    } else if let Some((told, server_now)) = &race {
+        if !behind && !map_shows() {
+            crate::race_paint::paint(p, cam.as_ref(), told, *server_now, now);
+        }
+        p.set_opacity(1.0);
+    } else if let Some(told) = &raid {
+        if !behind && !map_shows() {
+            crate::raid_paint::paint(p, cam.as_ref(), my_pos, false, told, now);
+        }
+        p.set_opacity(1.0);
+    } else if let Some(v) = crate::rank::meter().step(now, who)
+        && !behind
+    {
         crate::rank::paint(p, &v, &news, now);
+    }
+    if !bare && !behind && !map_shows() && heist.is_none() && race.is_none() {
+        if let Some(n) = &haul {
+            crate::haul_paint::paint(p, my_pos, n, now);
+        }
+        crate::haul_paint::heap(p, now);
     }
     let panel = !behind && (hub_open() || crate::admin::is_open());
     let x = if panel { look::BESIDE } else { look::LEFT };
-    if !bare || chat_open {
+    let [said, told] = beside_the_map(behind, bare, chat_open);
+    if said {
         talk(p, x, &chat_rows, chat_open.then_some(input.as_str()));
     }
-    if !bare {
+    if told {
         corner(p, &text, color);
     }
 
     if behind {
         return;
     }
+    if !bare && !map_shows() && heist.is_none() && race.is_none() {
+        crate::raid_paint::offer(p, now);
+    }
     if let Some(d) = crate::shops::desk().as_mut().filter(|d| !map_shows() && (!bare || d.open)) {
         crate::shops_paint::paint(p, d, now);
+    }
+    if !bare && !map_shows() && !crate::shops::is_open() {
+        crate::rob_paint::paint(p, now);
     }
     if let Some(a) = crate::admin::panel().as_mut() {
         if !map_shows() && !bare {
@@ -910,6 +949,16 @@ pub(crate) mod tests {
         let (x, _) = world_to_screen(&cam, [10.0, 10.0, 0.0]).unwrap();
         assert!((x - 0.75).abs() < 1e-5, "{x}");
         assert!(world_to_screen(&cam, [0.0, -10.0, 0.0]).is_none(), "behind the camera");
+    }
+
+    #[test]
+    fn nothing_is_written_over_the_settings_panel() {
+        for (bare, typing) in [(false, false), (false, true), (true, false), (true, true)] {
+            assert_eq!(beside_the_map(true, bare, typing), [false, false], "{bare} {typing}");
+        }
+        assert_eq!(beside_the_map(false, false, false), [true, true]);
+        assert_eq!(beside_the_map(false, true, true), [true, false], "typing with the interface hidden");
+        assert_eq!(beside_the_map(false, true, false), [false, false]);
     }
 
     #[test]

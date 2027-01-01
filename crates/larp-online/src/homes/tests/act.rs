@@ -76,7 +76,7 @@ fn other(r: &mut Run, net: u16, at: [f32; 3]) {
         model: None,
         seat: None,
         way: None,
-        condition: None, paint: None,
+        condition: None, paint: None, tow: None,
         dead: false,
         timeline,
         last_rx: 0,

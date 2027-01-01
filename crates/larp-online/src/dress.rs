@@ -2,14 +2,19 @@
 //! what it replaces comes off. In that order, nobody is ever undressed for a piece that does not
 //! come. One change every few frames; every change is asynchronous and proved by reading what the
 //! ped is drawn with.
+//!
+//! Clothes can come off with nothing in their place ([`seventh_proto::look::comes_off`]): then the
+//! plain underwear of the body goes on first, if none is seen, and only once it shows does the piece
+//! come off. Who cannot wear it stays dressed: nobody is ever shown nude.
 
 use std::collections::BTreeSet;
 use std::sync::{LazyLock, Mutex};
 
 use seventh_proto::look::{
     BAG, BEARD, BOTTOM, DRESS, GLASSES, GLOVES, HAIR, HAIR_COLOUR, HAT, JACKET, MASK, SHIRT, SHOES, SLOTS, TATTOO,
-    TATTOOS, TOP, UNDERWEAR, WATCH, is_tattoo,
+    TATTOOS, TOP, UNDERWEAR, WATCH, comes_off, is_tattoo,
 };
+use seventh_proto::wardrobe;
 use seventh_proto::Look;
 use seventh_proto::look::Worn;
 
@@ -43,6 +48,8 @@ struct Groups {
     dress: Vec<u32>,
     uppers: Vec<u32>,
     lowers: Vec<u32>,
+    bras: Vec<u32>,
+    undies: Vec<u32>,
 }
 
 /// The categories of what each slot holds, each with its "alt" and "proxy" versions.
@@ -57,6 +64,10 @@ static GROUPS: LazyLock<Groups> = LazyLock::new(|| {
     set(HAT, &["hats", "helmets", "haircaps", "bandanas"]);
     set(GLASSES, &["shades", "goggles"]);
     set(MASK, &["masks"]);
+    set(TOP, &["tshirts", "tanktops"]);
+    set(SHIRT, &["shirts", "sweatshirts"]);
+    set(DRESS, &["dress", "costume"]);
+    set(BOTTOM, &["pants", "shorts", "skirts"]);
     set(JACKET, &["jackets", "hoodies", "vests", "coats", "gilets"]);
     set(SHOES, &["shoes", "boots"]);
     set(GLOVES, &["gloves"]);
@@ -64,12 +75,20 @@ static GROUPS: LazyLock<Groups> = LazyLock::new(|| {
     set(BAG, &["backpacks", "handbags", "dufflebags", "slings"]);
     slots[BAG as usize].push(DUFFEL);
     Groups {
+        dress: slots[DRESS as usize].clone(),
+        uppers: [&slots[TOP as usize][..], &slots[SHIRT as usize]].concat(),
+        lowers: slots[BOTTOM as usize].clone(),
+        bras: of(&["bras"]),
+        undies: of(&["undies"]),
         slots,
-        dress: of(&["dress", "costume"]),
-        uppers: of(&["tshirts", "tanktops", "shirts", "sweatshirts"]),
-        lowers: of(&["pants", "shorts", "skirts"]),
     }
 });
+
+/// The slot of a drawn piece: the wardrobe's, else its category's.
+pub(crate) fn slot_of(d: &Drawn) -> Option<u8> {
+    let known = wardrobe::piece(d.item).map(|p| p.slot);
+    known.or_else(|| (0..SLOTS as u8).find(|&s| GROUPS.slots[s as usize].contains(&d.category)))
+}
 
 #[cfg(test)]
 pub(crate) fn category_of(slot: u8) -> u32 {
@@ -82,12 +101,13 @@ pub const fn covers_body(slot: u8) -> bool {
 }
 
 /// Whether going from `now` to `want` takes a new ped: another person, or something chosen that
-/// goes back to how the person came. A tattoo not chosen any more comes off by itself.
+/// goes back to how the person came. A tattoo not chosen any more comes off by itself, and so does
+/// the bag of someone who no longer has one.
 pub fn needs_new(now: &Look, want: &Look) -> bool {
     now.body() != want.body()
         || now.model != want.model
         || (want.preset != 0 && now.preset != want.preset)
-        || (0..SLOTS).any(|s| now.worn[s].is_some() && want.worn[s].is_none() && !is_tattoo(s as u8))
+        || (0..SLOTS).any(|s| now.worn[s].is_some_and(|w| !wardrobe::is_sack(w.item)) && want.worn[s].is_none() && !is_tattoo(s as u8))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,6 +146,11 @@ pub struct Dresser {
     /// The hair, its colour and the beard the look was last made whole with.
     built: Option<[Option<Worn>; 3]>,
     broken: bool,
+    /// The plain underwear being put on, since when, and what does not go on this person.
+    plain: Option<(u32, u32)>,
+    unfit: Vec<u32>,
+    /// What of it is on because of us.
+    under: Vec<u32>,
 }
 
 /// Times a tattoo still there is asked off.
@@ -144,6 +169,9 @@ impl Dresser {
             build: Build::No,
             built: None,
             broken: false,
+            plain: None,
+            unfit: Vec::new(),
+            under: Vec::new(),
         }
     }
 
@@ -175,7 +203,8 @@ impl Dresser {
             }
         }
         let tattoos = TATTOO as usize..(TATTOO + TATTOOS) as usize;
-        for w in self.look.worn[tattoos].iter().flatten() {
+        let sack = self.look.worn[BAG as usize].filter(|w| wardrobe::is_sack(w.item) && look.worn[BAG as usize].is_none());
+        for w in self.look.worn[tattoos].iter().flatten().chain(&sack) {
             if !self.off.iter().any(|o| o.0 == w.item) {
                 self.off.push((w.item, OFF_ASKS));
             }
@@ -186,7 +215,8 @@ impl Dresser {
 
     /// The person already wears this: nothing to do for it.
     pub fn accept(&mut self, look: Look) {
-        *self = Dresser { slots: [State::Worn; SLOTS], done: true, built: Some(hair(&look)), ..Dresser::new(look) };
+        let under = std::mem::take(&mut self.under);
+        *self = Dresser { slots: [State::Worn; SLOTS], done: true, built: Some(hair(&look)), under, ..Dresser::new(look) };
     }
 
     /// Once a frame.
@@ -203,7 +233,7 @@ impl Dresser {
         }
         let look = self.look;
         self.off.retain(|o| o.1 > 0 && !look.worn.iter().flatten().any(|w| w.item == o.0));
-        if self.off.is_empty() && self.look.worn.iter().all(Option::is_none) {
+        if self.off.is_empty() && self.under.is_empty() && self.look.worn.iter().all(Option::is_none) {
             self.done = true;
             return;
         }
@@ -225,6 +255,7 @@ impl Dresser {
                 return;
             }
         }
+        self.no_longer_under(&drawn);
         let settled = !(0..SLOTS).any(|s| self.look.worn[s].is_some() && !matches!(self.slots[s], State::Worn | State::Refused));
         self.done = settled && self.off.is_empty() && !self.build(g, ped, drawn);
     }
@@ -307,6 +338,9 @@ impl Dresser {
         let on = |exact: bool| {
             drawn.iter().any(|d| d.item == w.item && (!exact || w.variant == 0 || d.state == 0 || d.state == w.variant))
         };
+        if w.item == 0 && (comes_off(slot) || slot == JACKET) {
+            return self.undress(g, ped, drawn, slot);
+        }
         match self.slots[i] {
             State::Worn | State::Refused => false,
             State::Todo if w.item == 0 => {
@@ -331,6 +365,77 @@ impl Dresser {
                 false
             }
         }
+    }
+
+    /// A piece with nothing in its place: once what stays covers the body.
+    fn undress(&mut self, g: &mut impl Game, ped: Entity, drawn: &[Drawn], slot: u8) -> bool {
+        let i = slot as usize;
+        if matches!(self.slots[i], State::Worn | State::Refused) {
+            return false;
+        }
+        if self.plain.is_some_and(|(item, _)| drawn.iter().any(|d| d.item == item)) {
+            self.plain = None;
+        }
+        let cats = &GROUPS.slots[i];
+        let goes = |d: &Drawn| cats.contains(&d.category) && !self.chosen(d.item);
+        let stays: Vec<Drawn> = drawn.iter().filter(|d| !goes(d)).copied().collect();
+        if let Some(upper) = uncovered(self.look.man, &stays) {
+            return match self.plain {
+                Some((item, at)) => {
+                    if self.tick.wrapping_sub(at) >= LANDS_WITHIN {
+                        self.unfit.push(item);
+                        self.plain = None;
+                    }
+                    false
+                }
+                None => {
+                    let next = wardrobe::plain(self.look.man, upper).iter().find(|i| !self.unfit.contains(i)).filter(|_| has_body(drawn));
+                    let Some(&item) = next else {
+                        self.slots[i] = State::Refused;
+                        return false;
+                    };
+                    if !g.put_on(ped, item, 0) {
+                        self.unfit.push(item);
+                        return false;
+                    }
+                    (self.plain, self.under) = (Some((item, self.tick)), self.under.iter().copied().chain([item]).collect());
+                    true
+                }
+            };
+        }
+        if stays.len() == drawn.len() {
+            self.slots[i] = State::Worn;
+            return false;
+        }
+        match self.slots[i] {
+            State::Asked { at } => {
+                if self.tick.wrapping_sub(at) >= LANDS_WITHIN {
+                    self.slots[i] = State::Refused;
+                }
+                false
+            }
+            _ => {
+                let asked = g.take_off(ped, cats, true);
+                self.slots[i] = if asked { State::Asked { at: self.tick } } else { State::Refused };
+                asked
+            }
+        }
+    }
+
+    /// Dressed again: the underwear we put on comes off, unless it was chosen since.
+    fn no_longer_under(&mut self, drawn: &[Drawn]) {
+        let bare = [TOP, SHIRT, JACKET, DRESS, BOTTOM].iter().any(|&s| self.look.is_bare(s) && self.slots[s as usize] != State::Refused);
+        let (man, look) = (self.look.man, self.look);
+        let off = &mut self.off;
+        self.under.retain(|&item| {
+            let chosen = look.worn.iter().flatten().any(|w| w.item == item);
+            let others: Vec<Drawn> = drawn.iter().filter(|d| d.item != item).copied().collect();
+            let needed = bare && uncovered(man, &others).is_some();
+            if !chosen && !needed {
+                off.push((item, OFF_ASKS));
+            }
+            needed
+        });
     }
 
     /// The piece shows: what it replaces comes off.
@@ -383,6 +488,19 @@ impl Dresser {
         }
         off
     }
+}
+
+/// What of a body nothing covers: true for the upper part. A jacket alone covers nobody.
+fn uncovered(man: bool, drawn: &[Drawn]) -> Option<bool> {
+    let g = &*GROUPS;
+    let any = |cats: [&[u32]; 3], upper: bool| {
+        let plain = wardrobe::plain(man, upper);
+        drawn.iter().any(|d| plain.contains(&d.item) || cats.iter().any(|c| c.contains(&d.category)))
+    };
+    if !man && !any([&g.uppers, &g.dress, &g.bras], true) {
+        return Some(true);
+    }
+    (!any([&g.lowers, &g.dress, &g.undies], false)).then_some(false)
 }
 
 /// What a whole build is for.
@@ -478,6 +596,86 @@ mod tests {
         dr.change(look(&[(DRESS, 30, 0)]));
         run(&mut dr, &mut g);
         assert_eq!(worn(&g), vec![30]);
+    }
+
+    /// What the wardrobe's plain pieces are to the game.
+    fn underwear(g: &mut FakeGame) {
+        for man in [false, true] {
+            g.wearable.extend(wardrobe::plain(man, true).iter().map(|&i| (i, joaat("", "bras"))));
+            g.wearable.extend(wardrobe::plain(man, false).iter().map(|&i| (i, joaat("", "undies"))));
+        }
+    }
+
+    fn off(l: &Look, slots: &[u8]) -> Look {
+        let mut l = *l;
+        slots.iter().for_each(|&s| l.wear(s, Some(Worn::default())));
+        l
+    }
+
+    /// Runs, and never once sees them without something above and below.
+    fn decently(dr: &mut Dresser, g: &mut FakeGame, man: bool) {
+        for _ in 0..3_000 {
+            dr.step(g, PED);
+            assert_eq!(uncovered(man, &g.drawn[&PED]), None, "{:?}", g.drawn[&PED]);
+        }
+        assert!(dr.done());
+    }
+
+    #[test]
+    fn with_everything_off_the_plain_underwear_shows_and_goes_when_dressed_again() {
+        for man in [false, true] {
+            let mut g = someone(&[d(10, "shirts"), d(11, "pants"), d(12, "jackets"), d(13, "shoes")]);
+            g.drawn.get_mut(&PED).unwrap().retain(|d| d.item != 3);
+            underwear(&mut g);
+            g.wearable.extend([(20, joaat("", "shirts")), (21, joaat("", "pants"))]);
+            let came = Look { man, ..Look::default() };
+            let mut dr = Dresser::new(came);
+            dr.change(off(&came, &[TOP, SHIRT, JACKET, DRESS, BOTTOM, SHOES]));
+            decently(&mut dr, &mut g, man);
+            let mut plain: Vec<u32> = [true, false].iter().filter_map(|&u| wardrobe::plain(man, u).first()).copied().collect();
+            plain.sort_unstable();
+            assert_eq!((worn(&g), dr.refused().count()), (plain, 0));
+            let mut back = *dr.look();
+            back.wear(SHIRT, Some(Worn { item: 20, variant: 0 }));
+            back.wear(BOTTOM, Some(Worn { item: 21, variant: 0 }));
+            assert!(!needs_new(dr.look(), &back));
+            dr.change(back);
+            decently(&mut dr, &mut g, man);
+            assert_eq!(worn(&g), vec![20, 21]);
+        }
+    }
+
+    #[test]
+    fn who_cannot_wear_underwear_stays_dressed() {
+        // None of the plain pieces shows on this one.
+        let mut g = someone(&[d(10, "dress")]);
+        g.drawn.get_mut(&PED).unwrap().retain(|d| d.item != 3);
+        underwear(&mut g);
+        g.never_lands.extend(wardrobe::plain(false, false));
+        let mut dr = Dresser::new(off(&Look::default(), &[DRESS]));
+        decently(&mut dr, &mut g, false);
+        assert!(worn(&g).contains(&10) && dr.refused().eq([DRESS]));
+        // And this one's clothes are their body.
+        let mut g = FakeGame::in_world();
+        g.drawn.insert(PED, vec![d(10, "tshirts"), d(11, "pants")]);
+        underwear(&mut g);
+        let mut dr = Dresser::new(off(&Look::default(), &[TOP]));
+        decently(&mut dr, &mut g, false);
+        assert_eq!((worn(&g), dr.refused().collect::<Vec<_>>()), (vec![10, 11], vec![TOP]));
+    }
+
+    #[test]
+    fn a_sack_is_put_down_without_another_person() {
+        let item = wardrobe::sack(2, false).unwrap();
+        let mut g = someone(&[d(10, "shirts"), d(11, "pants")]);
+        g.wearable.insert(item, DUFFEL);
+        let came = Look::default();
+        let mut dr = Dresser::new(came.with_sack(Some(item)));
+        run(&mut dr, &mut g);
+        assert!(worn(&g).contains(&item) && !needs_new(dr.look(), &came));
+        dr.change(came);
+        run(&mut dr, &mut g);
+        assert_eq!(worn(&g), vec![10, 11]);
     }
 
     #[test]

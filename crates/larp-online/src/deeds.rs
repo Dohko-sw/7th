@@ -25,6 +25,8 @@ const IN_PLACE_M: f32 = 35.0;
 const IN_PLACE_HEIGHT_M: f32 = 12.0;
 const AWAY_M: f32 = 60.0;
 const ROBBERY_MS: u64 = 900_000;
+/// The alarm of a place that is broken open rings this long after: the police may come by then.
+const ALARM_MS: u64 = 1_500;
 /// After the last threat, the police come to a robbery no more.
 const POLICE_MS: u64 = 120_000;
 
@@ -79,6 +81,8 @@ pub struct Deeds {
     robbery: Option<Robbing>,
     /// The chase is that of a robbery.
     hunted: bool,
+    /// The stars that an alarm brings, and when.
+    rings: Option<(u8, u64)>,
 }
 
 fn target(kind: Kind) -> Option<Target> {
@@ -119,6 +123,33 @@ impl Deeds {
         self.hunted
     }
 
+    /// Something was broken open there or taken, worth so much ([`crate::rob`]): as much a robbery
+    /// as a weapon held at someone. `stars`: what its alarm brings.
+    pub(crate) fn loots(&mut self, g: &mut impl Game, now: u64, pos: [f32; 3], worth: i64, stars: Option<u8>) {
+        let robs = |k| matches!(k, Kind::Bank | Kind::Jeweller | Kind::Pawn);
+        let Some((place, kind, at)) = place_near(pos, IN_PLACE_M, robs) else { return };
+        let Some(target) = target(kind) else { return };
+        let was = self.robbery.filter(|r| r.place as usize == place);
+        let mut r = was.unwrap_or(Robbing {
+            place: place as u16,
+            target,
+            at,
+            since: now,
+            threat_ms: 0,
+            threat_at: now,
+            stars: 0,
+            alarm: false,
+            money: g.money(),
+            haul: 0,
+        });
+        (r.threat_ms, r.threat_at) = (r.threat_ms.max(THREAT_MS), now);
+        r.haul += worth;
+        self.robbery = Some(r);
+        if let Some(stars) = stars {
+            self.rings = Some((stars, now + ALARM_MS));
+        }
+    }
+
     /// Once a frame in freeroam, in the character's body: what was just done.
     pub fn step(&mut self, g: &mut impl Game, now: u64, ped: Entity) -> Vec<Deed> {
         if self.who != Some(ped) {
@@ -156,6 +187,11 @@ impl Deeds {
         let hunted = robs || self.hunted && self.chase.is_some();
         if hunted != std::mem::replace(&mut self.hunted, hunted) {
             tracing::info!("online: the police {}", if hunted { "may come: a robbery" } else { "come no more" });
+        }
+        if self.hunted
+            && let Some((stars, _)) = self.rings.take_if(|r| now >= r.1)
+        {
+            g.raise_wanted(ped, stars);
         }
         for d in &out {
             tracing::info!("online: done: {d:?}");
@@ -307,6 +343,29 @@ mod tests {
             .find_map(|(i, (k, p))| (k == kind).then_some((i, k, p)))
             .unwrap();
         (i as u16, at)
+    }
+
+    #[test]
+    fn what_is_taken_with_a_bag_is_a_robbery_and_its_alarm_rings_once() {
+        let mut r = Run::new();
+        let (place, at) = a_place(Kind::Jeweller);
+        r.go(at);
+        r.pass(500);
+        assert!(!r.d.police());
+        r.d.loots(&mut r.g, r.now, at, 0, Some(2));
+        r.pass(300);
+        assert!(r.d.police() && r.g.facts.stars == 0, "they may come before they are called");
+        r.pass(2_000);
+        assert_eq!(r.g.facts.stars, 2);
+        r.d.loots(&mut r.g, r.now, at, 3_000, None);
+        r.d.loots(&mut r.g, r.now, at, 1_500, None);
+        r.go([at[0] + 90.0, at[1], at[2]]);
+        r.pass(1_000);
+        assert_eq!(r.done, [Deed::Robbed { target: Target::Jeweller, place, haul: 4_500 }]);
+        assert!(r.d.police(), "until the chase is over");
+        r.g.facts.stars = 0;
+        r.pass(3_000);
+        assert!(!r.d.police());
     }
 
     #[test]

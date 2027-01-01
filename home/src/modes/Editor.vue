@@ -6,7 +6,7 @@ import { ask, say } from '@/host'
 import { MOST_NAME, type View, type Walls } from '@/messages'
 import Choice from '@/parts/Choice.vue'
 import Switch from '@/parts/Switch.vue'
-import { act, attempt, controls, name, offered, onLeave, question, setKept, studio, tell } from '@/store'
+import { act, attempt, controls, name, offered, onLeave, question, setKept, stores, studio, tell } from '@/store'
 import Chosen from './editor/Chosen.vue'
 import Controls from './editor/Controls.vue'
 import Shelf from './editor/Shelf.vue'
@@ -61,6 +61,8 @@ const WALLS: { is: Walls; label: string; title: string }[] = [
   { is: 'cut', label: 'Coupés', title: "Les murs qui cachent l'intérieur sont baissés" },
   { is: 'down', label: 'Bas', title: 'Tous les murs baissés' },
 ]
+/** What the storage point in hand will take, before it is placed. */
+const holds = computed(() => (props.view.tool.kind === 'stash' ? stores.value : ''))
 const GRID = [50, 25, 10, 0].map((is) => ({ is, label: is ? `${is} cm` : 'Libre' }))
 </script>
 
@@ -93,8 +95,8 @@ const GRID = [50, 25, 10, 0].map((is) => ({ is, label: is ? `${is} cm` : 'Libre'
   </div>
 
   <Transition name="pop">
-    <p v-if="view.refused || view.measure" class="measure" :class="{ bad: view.refused }">
-      <SquareDashed v-if="view.refused" size="1.25rem" />{{ view.refused ?? view.measure }}
+    <p v-if="view.refused || view.measure || holds" class="measure" :class="{ bad: view.refused }">
+      <SquareDashed v-if="view.refused" size="1.25rem" />{{ view.refused ?? (view.measure || holds) }}
     </p>
   </Transition>
 

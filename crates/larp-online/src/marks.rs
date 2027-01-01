@@ -7,18 +7,24 @@
 //! So a mark that changes is read here as what the player wants, and done on the body the way the
 //! shops do it: then it is the character's look, which the server keeps and every other game
 //! shows. The marks as they are when a body is new are the start, not a wish.
+//!
+//! Hats, glasses and masks are done here; what is clothing goes to [`crate::wear`], which also
+//! knows what to put under it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use seventh_proto::look::{BAG, GLASSES, GLOVES, HAT, MASK, SLOTS, WATCH, Worn};
+use seventh_proto::look::{GLASSES, HAT, MASK, SLOTS, Worn};
 use seventh_proto::wardrobe;
 
 use crate::bag::{Bag, Piece};
 use crate::body::Body;
 use crate::natives::{Entity, Game};
+use crate::wear::{CLOTHES, Wish as Wear};
 
 /// What goes on and off alone.
-const LOOSE: [u8; 6] = [HAT, GLASSES, MASK, GLOVES, WATCH, BAG];
+const LOOSE: [u8; 3] = [HAT, GLASSES, MASK];
+/// So many clothes changed at once are the game's own doing, which dresses a story character.
+const STORY_CLOTHES: usize = 3;
 /// A wish the body has no time for is dropped after so long.
 const WISH_MS: u64 = 10_000;
 const CHECK_MS: u64 = 2_000;
@@ -45,9 +51,15 @@ pub struct Marks {
     /// Taken off: looked at again then, and whether the piece itself was taken off since.
     check: Option<(u8, u64, bool)>,
     said: u32,
+    /// What the menu wants of the clothes, for [`crate::wear`].
+    clothes: Vec<Wear>,
 }
 
 impl Marks {
+    pub fn take_clothes(&mut self) -> std::vec::Drain<'_, Wear> {
+        self.clothes.drain(..)
+    }
+
     /// Not in the character's body.
     pub fn off(&mut self) {
         *self = Marks { said: self.said, ..Marks::default() };
@@ -126,6 +138,27 @@ impl Marks {
             self.wishes.retain(|w| w.slot != slot);
             self.wishes.push(Wish { slot, want, until: now + WISH_MS });
         }
+        let on = |m: &BTreeMap<u32, Piece>, slot: u8| m.values().find(|p| p.worn && in_slot(p.item) == Some(slot)).map(|p| p.item);
+        let changed = CLOTHES.map(|s| (s, on(&was, s), on(&is, s))).into_iter().filter(|c| c.1 != c.2);
+        let wishes: Vec<Wear> = changed
+            .filter_map(|(slot, before, after)| match after {
+                None => before.map(|item| Wear::Off(slot, item)),
+                // The entry may be another than the piece that came off.
+                Some(_) if before.is_none() && body.look().is_bare(slot) => Some(Wear::On(slot)),
+                Some(item) => Some(Wear::Put(slot, Worn { item, variant: 0 })),
+            })
+            .collect();
+        if !wishes.is_empty() && wishes.len() < STORY_CLOTHES {
+            let drawn = g.drawn(ped).unwrap_or_default();
+            let shows = |item: u32| drawn.iter().any(|d| d.item == item);
+            // What is as the menu says already, or was replaced by something a shop sold, is no wish.
+            let wanted = |w: &Wear| match *w {
+                Wear::Put(_, p) => !shows(p.item),
+                Wear::Off(slot, item) => shows(item) || body.look().worn[slot as usize].is_none_or(|w| w.item == item),
+                _ => true,
+            };
+            self.clothes.extend(wishes.into_iter().filter(wanted));
+        }
         self.last = Some(is);
     }
 
@@ -177,8 +210,12 @@ impl Marks {
     }
 }
 
+fn in_slot(item: u32) -> Option<u8> {
+    wardrobe::piece(item).map(|p| p.slot)
+}
+
 fn loose(item: u32) -> Option<u8> {
-    wardrobe::piece(item).map(|p| p.slot).filter(|s| LOOSE.contains(s))
+    in_slot(item).filter(|s| LOOSE.contains(s))
 }
 
 #[cfg(test)]

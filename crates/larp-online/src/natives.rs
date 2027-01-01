@@ -159,10 +159,17 @@ pub mod id {
     /// `()` -> bool: the player put a point on the map; and where, its height not known.
     pub const IS_WAYPOINT_ACTIVE: Id = id(0x3954_A11B_DFD4_E440, "IS_WAYPOINT_ACTIVE", 0);
     pub const SET_NEW_WAYPOINT_AT_COORD: Id = id(0x43D5_F41A_ED04_7FF0, "_SET_NEW_WAYPOINT_AT_COORD", 4);
+    pub const SET_WAYPOINT_OFF: Id = id(0xFDF2_CBC6_0573_BE17, "SET_WAYPOINT_OFF", 0);
+    pub const CREATE_MARKER: Id = id(0x3EE3_A8ED_B00C_611A, "_CREATE_MARKER", 1);
+    pub const REMOVE_MARKER: Id = id(0xAD5D_E3C4_D6CD_6A2C, "_REMOVE_MARKER", 1);
     pub const GET_WAYPOINT_COORDS: Id = id(0x3C08_78C4_D64C_F2F8, "_GET_WAYPOINT_COORDS", 0);
     /// `(v)`
     pub const REQUEST_COLLISION_AT_COORD: Id = id(0x9D5F_CC36_F5C8_DF0E, "REQUEST_COLLISION_AT_COORD", 2);
     /// `(vehicle, b, i, b)`
+    /// What a truck pulls (VI:MP, `client/towsync.h`, GPL-3.0-or-later).
+    pub const GET_VEHICLE_TRAILER_VEHICLE: Id = id(0x613C_F8BE_3079_85DC, "GET_VEHICLE_TRAILER_VEHICLE", 3);
+    pub const ATTACH_VEHICLE_TO_TRAILER: Id = id(0x7423_906E_9A96_3923, "ATTACH_VEHICLE_TO_TRAILER", 5);
+    pub const DETACH_VEHICLE_FROM_TRAILER: Id = id(0xC2AA_01AE_8644_5C34, "DETACH_VEHICLE_FROM_TRAILER", 2);
     pub const SET_VEHICLE_ON_GROUND_PROPERLY: Id = id(0xFE1F_80AD_8D9C_CCDA, "SET_VEHICLE_ON_GROUND_PROPERLY", 5);
     pub const SET_ENTITY_LOD_DIST: Id = id(0x5837_8840_A04B_F80F, "SET_ENTITY_LOD_DIST", 3);
     pub const IS_ENTITY_VISIBLE: Id = id(0x805B_FB35_0036_9134, "IS_ENTITY_VISIBLE", 2);
@@ -299,6 +306,8 @@ pub mod id {
     pub const SET_PED_BRAWLING_STYLE: Id = id(0xD773_2A92_7457_C33B, "_SET_PED_BRAWLING_STYLE", 3);
     /// `(ped)` -> i
     pub const GET_PLAYER_WANTED_LEVEL: Id = id(0xF674_0262_543A_CD06, "GET_PLAYER_WANTED_LEVEL", 2);
+    /// The name is FasterMP's (GPL-3.0): the stars go up to so many, never down.
+    pub const RAISE_PLAYER_WANTED_LEVEL: Id = id(0x88C9_7E5E_37D8_2C5F, "RAISE_PLAYER_WANTED_LEVEL", 3);
     pub const IS_PED_BEING_ARRESTED: Id = id(0xBA01_2977_6F5F_60C5, "IS_PED_BEING_ARRESTED", 2);
     pub const IS_PED_CUFFED: Id = id(0x436E_F97A_8B1A_A64C, "IS_PED_CUFFED", 2);
     pub const GET_ENTITY_HEALTH: Id = id(0x158C_3F08_7DC9_7878, "GET_ENTITY_HEALTH", 2);
@@ -620,8 +629,43 @@ const STILL: [u32; 15] = [
     crate::clothes::joaat("input_", "veh_exit"),
 ];
 
+/// What a racer must not do at the wheel.
+const ABOARD: [u32; 4] = [
+    crate::clothes::joaat("input_", "veh_exit"),
+    crate::clothes::joaat("input_", "enter"),
+    crate::clothes::joaat("input_", "attack"),
+    crate::clothes::joaat("input_", "aim"),
+];
+
+/// A race checkpoint as `_CREATE_MARKER` takes it: a pointer to its type's table, whose third word
+/// is the type, then the place and three switches (the finish flag; no trigger of its own: the
+/// server says who passed; the beam of light). The game reads the place with an aligned load, so
+/// the whole starts eight bytes past a multiple of sixteen. Found by FasterMP (GPL-3.0,
+/// `mods/sixm/src/script_markers.rs`), which this follows.
+#[repr(C, align(16))]
+struct Marker([u8; Marker::SIZE + 8]);
+
+impl Marker {
+    const SIZE: usize = 0x70;
+    const CHECKPOINT: u64 = 0xE13A_804E_0E7E_7522;
+
+    fn checkpoint(table: &[u64; 3], at: [f32; 3], finish: bool) -> Marker {
+        let mut m = Marker([0; Marker::SIZE + 8]);
+        let it = &mut m.0[8..];
+        it[..8].copy_from_slice(&(table.as_ptr() as u64).to_le_bytes());
+        for (i, v) in at.iter().enumerate() {
+            it[8 + i * 4..][..4].copy_from_slice(&v.to_le_bytes());
+        }
+        (it[0x18], it[0x19], it[0x1A]) = (finish as u8, 1, 1);
+        m
+    }
+}
+
 /// Every command, for the check at install.
-pub const ALL: [Id; 269] = [
+pub const ALL: [Id; 276] = [
+    id::CREATE_MARKER,
+    id::REMOVE_MARKER,
+    id::SET_WAYPOINT_OFF,
     id::GET_CURRENT_PED_WEAPON_ENTITY_INDEX,
     id::GET_WEAPON_OBJECT_FROM_PED,
     id::GET_WEAPON_PARTS,
@@ -644,6 +688,9 @@ pub const ALL: [Id; 269] = [
     id::GET_WAYPOINT_COORDS,
     id::REQUEST_COLLISION_AT_COORD,
     id::SET_VEHICLE_ON_GROUND_PROPERLY,
+    id::GET_VEHICLE_TRAILER_VEHICLE,
+    id::ATTACH_VEHICLE_TO_TRAILER,
+    id::DETACH_VEHICLE_FROM_TRAILER,
     id::TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD,
     id::CREATE_OBJECT,
     id::DELETE_OBJECT,
@@ -844,6 +891,7 @@ pub const ALL: [Id; 269] = [
     id::GET_PED_BRAWLING_STYLE,
     id::SET_PED_BRAWLING_STYLE,
     id::GET_PLAYER_WANTED_LEVEL,
+    id::RAISE_PLAYER_WANTED_LEVEL,
     id::IS_PED_BEING_ARRESTED,
     id::IS_PED_CUFFED,
     id::GET_ENTITY_HEALTH,
@@ -1089,6 +1137,8 @@ pub trait Game {
     fn no_wanted(&mut self, player_ped: Entity);
     /// The police may come after the player, as in the game.
     fn allow_wanted(&mut self);
+    /// The police are after them, with this many stars at least.
+    fn raise_wanted(&mut self, _ped: Entity, _stars: u8) {}
     fn facts(&mut self, player_ped: Entity) -> Facts;
     /// The game's own places with a service, those known so far.
     fn spots(&mut self) -> Vec<Spot>;
@@ -1284,8 +1334,24 @@ pub trait Game {
     fn set_waypoint(&mut self, _at: [f32; 2]) {}
     /// The ground there is wanted.
     fn want_ground(&mut self, _at: [f32; 3]) {}
+    /// Takes the point off the map.
+    fn clear_waypoint(&mut self) {}
+    /// For this frame the player neither gets out of what they drive nor fights from it.
+    fn keep_aboard(&mut self) {}
+    /// The story's own race checkpoint, the last one with its flag; `None`: it cannot be made.
+    fn checkpoint(&mut self, _at: [f32; 3], _finish: bool) -> Option<i32> {
+        None
+    }
+    fn remove_checkpoint(&mut self, _marker: i32) {}
     /// Back on its wheels where it is.
     fn upright(&mut self, _vehicle: Entity) {}
+    /// What hangs behind a truck.
+    fn trailer_of(&mut self, _truck: Entity) -> Option<Entity> {
+        None
+    }
+    /// Hooks a trailer behind a truck that has none, when its hitch is no further than `reach`.
+    fn hitch(&mut self, _truck: Entity, _trailer: Entity, _reach: f32) {}
+    fn unhitch(&mut self, _truck: Entity) {}
     /// Invincible, no ragdoll, no reactions, a mission entity, visible.
     fn make_passive(&mut self, ped: Entity);
     fn delete_ped(&mut self, ped: Entity);
@@ -2075,6 +2141,10 @@ impl Game for GameNatives {
         let _ = self.call(&id::SET_MAX_WANTED_LEVEL, &[6]);
     }
 
+    fn raise_wanted(&mut self, ped: Entity, stars: u8) {
+        let _ = self.call(&id::RAISE_PLAYER_WANTED_LEVEL, &e2(ped, &[stars.into()]));
+    }
+
     fn facts(&mut self, ped: Entity) -> Facts {
         let int = |r: Option<[u64; 4]>| r.map(|r| r[0] as i32);
         let stars = int(self.call(&id::GET_PLAYER_WANTED_LEVEL, &ped)).unwrap_or(0).clamp(0, 6) as u8;
@@ -2680,8 +2750,51 @@ impl Game for GameNatives {
         let _ = self.call(&id::SET_NEW_WAYPOINT_AT_COORD, &[f32_cell(at[0]), f32_cell(at[1]), f32_cell(0.0), 0]);
     }
 
+    fn clear_waypoint(&mut self) {
+        // As [`Game::set_waypoint`].
+        let Some(_none) = self.title.no_script() else { return };
+        let _ = self.call(&id::SET_WAYPOINT_OFF, &[]);
+    }
+
+    fn keep_aboard(&mut self) {
+        for action in ABOARD {
+            let _ = self.call(&id::DISABLE_CONTROL_ACTION, &[0, action as u64, 0]);
+        }
+    }
+
+    fn checkpoint(&mut self, at: [f32; 3], finish: bool) -> Option<i32> {
+        let table = [0, 0, Marker::CHECKPOINT];
+        let mut m = Marker::checkpoint(&table, at, finish);
+        let made = self.call(&id::CREATE_MARKER, &[m.0[8..].as_mut_ptr() as u64]).map(|r| r[0] as i32);
+        // Read through its address until here.
+        std::hint::black_box((&table, &m));
+        made.filter(|h| *h != 0)
+    }
+
+    fn remove_checkpoint(&mut self, marker: i32) {
+        let _ = self.call(&id::REMOVE_MARKER, &[marker as u32 as u64]);
+    }
+
     fn want_ground(&mut self, at: [f32; 3]) {
         let _ = self.call(&id::REQUEST_COLLISION_AT_COORD, &vector_cells(at));
+    }
+
+    fn trailer_of(&mut self, truck: Entity) -> Option<Entity> {
+        #[repr(C, align(16))]
+        struct Out([u64; 2]);
+        let mut out = Out([0; 2]);
+        let has = self.bool(&id::GET_VEHICLE_TRAILER_VEHICLE, &e2(truck, &[out.0.as_mut_ptr() as u64]))?;
+        // SAFETY: written by the command just called, through the address it was given.
+        let e = unsafe { std::ptr::read_volatile(&raw const out.0) };
+        Self::entity_of([e[0], e[1], 0, 0]).filter(|_| has)
+    }
+
+    fn hitch(&mut self, truck: Entity, trailer: Entity, reach: f32) {
+        let _ = self.call(&id::ATTACH_VEHICLE_TO_TRAILER, &e2(truck, &[trailer[0], trailer[1], f32_cell(reach)]));
+    }
+
+    fn unhitch(&mut self, truck: Entity) {
+        let _ = self.call(&id::DETACH_VEHICLE_FROM_TRAILER, &e2(truck, &[]));
     }
 
     fn upright(&mut self, vehicle: Entity) {
@@ -3138,10 +3251,23 @@ mod tests {
         assert_eq!(id::GET_IS_LOADING_SCREEN_ACTIVE.hash, larp_weather::game::id::GET_IS_LOADING_SCREEN_ACTIVE);
         assert_eq!(id::IS_SCREEN_FADED_OUT.hash, larp_weather::game::id::IS_SCREEN_FADED_OUT);
         assert_eq!(id::GET_GAME_TIMER.hash, larp_weather::game::id::GET_GAME_TIMER);
-        assert_eq!(ALL.len(), 269);
+        assert_eq!(ALL.len(), 276);
         assert_eq!(PHONE_ACTION, crate::clothes::joaat("input_", "phone"));
         // As FasterMP has seen them work: jump, enter, attack, aim, strike, grapple.
         assert_eq!(STILL[4..10], [0xD9D0_E1C0, 0xCEFD_9220, 0x07CE_1E61, 0xF84F_A74F, 0xB2F3_77E8, 0x2277_FAE9]);
+    }
+
+    #[test]
+    fn a_checkpoint_is_laid_out_as_the_game_reads_it() {
+        let table = [0, 0, Marker::CHECKPOINT];
+        let m = Marker::checkpoint(&table, [1.0, 2.0, 3.0], true);
+        let it = &m.0[8..];
+        assert_eq!((it.as_ptr() as usize % 16, it.len()), (8, Marker::SIZE));
+        assert_eq!(it[..8], (table.as_ptr() as u64).to_le_bytes());
+        assert_eq!(it[8..20], [1.0f32, 2.0, 3.0].map(f32::to_le_bytes).concat());
+        assert_eq!((&it[0x14..0x18], &it[0x18..0x1B]), (&[0; 4][..], &[1, 1, 1][..]));
+        assert_eq!(Marker::checkpoint(&table, [0.0; 3], false).0[8 + 0x18], 0);
+        assert!(it[0x1B..].iter().all(|b| *b == 0), "the rest as the game has it");
     }
 
     #[test]

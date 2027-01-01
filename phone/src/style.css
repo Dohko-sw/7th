@@ -212,6 +212,9 @@ ol {
 .tile-estate {
   background: linear-gradient(160deg, #5aa2ff, #123a86);
 }
+.tile-haul {
+  background: linear-gradient(160deg, #33415c, #0d1626);
+}
 
 /* The applications. */
 .apps {

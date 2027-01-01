@@ -107,10 +107,47 @@ pub fn piece(item: u32) -> Option<&'static Piece> {
     l.items.get(&item).map(|&i| &l.pieces[i])
 }
 
+/// The plain underwear of a woman, above and below, and of a man, below: what is under whatever is
+/// taken off. The second of each is for a body the first does not go on.
+const PLAIN: [[u32; 2]; 3] = [[0x7C21_D194, 0xA9A9_44AF], [0xAFEA_D15F, 0xCFA2_D15F], [0x4F17_7835, 0x8B5C_736E]];
+
+/// What is plain on the upper part of a body, or the lower one. A man's chest needs none.
+pub const fn plain(man: bool, upper: bool) -> &'static [u32] {
+    match (man, upper) {
+        (true, true) => &[],
+        (false, true) => &PLAIN[0],
+        (false, false) => &PLAIN[1],
+        (true, false) => &PLAIN[2],
+    }
+}
+
+/// What the bags for loot look like on the back, a woman's then a man's, the smallest first.
+const SACKS: [[u32; 2]; 3] = [[0x1CB4_EF9C, 0x23A7_D962], [0x00E7_5D4A; 2], [0x02AB_3BFE; 2]];
+
+/// That of a size, from 1 (`seventh_house::loot::Bag`).
+pub fn sack(size: u8, man: bool) -> Option<u32> {
+    SACKS.get(usize::from(size).checked_sub(1)?).map(|s| s[usize::from(man)])
+}
+
+pub fn is_sack(item: u32) -> bool {
+    SACKS.iter().flatten().any(|s| *s == item)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::look;
+
+    #[test]
+    fn the_underwear_and_the_sacks_are_in_the_wardrobe() {
+        let has = |item: u32, slot: u8, man: bool| piece(item).is_some_and(|p| p.slot == slot && p.fits(man));
+        for man in [false, true] {
+            let plain: Vec<u32> = [true, false].iter().flat_map(|&upper| plain(man, upper)).copied().collect();
+            assert!(plain.iter().all(|&i| has(i, look::UNDERWEAR, man)) && plain.len() == if man { 2 } else { 4 });
+            assert!((1..=3).all(|n| sack(n, man).is_some_and(|i| has(i, look::BAG, man) && is_sack(i))));
+        }
+        assert_eq!((sack(0, true), sack(4, true), is_sack(0)), (None, None, false));
+    }
 
     #[test]
     fn the_lists_read_and_nothing_is_there_twice() {

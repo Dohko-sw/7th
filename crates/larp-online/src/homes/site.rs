@@ -1,4 +1,4 @@
-//! The outside of a base or a home, or the map of an activity ([`super::arena`]), drawn by an administrator
+//! The outside of a base or a home, or the map of an activity or a track ([`super::arena`]), drawn by an administrator
 //! over the world itself: the camera goes where it is told from above, and the body follows it
 //! unseen, for the world to be there. The drawing is [`seventh_house::edit::Yard`]'s, the windows
 //! the page's.
@@ -6,7 +6,8 @@
 use std::sync::Arc;
 
 use seventh_house::edit::{Pointer, Yard, YardDo, YardStep};
-use seventh_house::page::{ArenaSays, BaseSays, HomeForm, Mode, Push as Tells};
+use seventh_house::block::Block;
+use seventh_house::page::{ArenaSays, BaseSays, BaySays, HomeForm, Mode, Push as Tells, TrackSays};
 use seventh_house::talk::{self, Leaf, Owner, Site};
 
 use super::calls::For;
@@ -22,10 +23,31 @@ const FOLLOWS_EVERY_MS: u64 = 250;
 const DOORS_M: f32 = 120.0;
 const DOORS_EVERY_MS: u64 = 1_000;
 
+/// What is drawn.
+#[derive(Clone)]
+pub(super) enum Of {
+    /// The outside of a base or a home.
+    Home,
+    /// The map of an activity.
+    Map(ArenaSays),
+    /// The track of a race.
+    Track(TrackSays),
+}
+
+impl Of {
+    /// Told to the page before what is drawn of it.
+    pub fn tells(&self) -> Option<Tells> {
+        match self {
+            Of::Home => None,
+            Of::Map(arena) => Some(Tells::Arena { arena: arena.clone() }),
+            Of::Track(track) => Some(Tells::Track { track: track.clone() }),
+        }
+    }
+}
+
 pub(super) struct Works {
     pub yard: Yard,
-    /// The map it is; `None`: the outside of a base or a home.
-    pub arena: Option<ArenaSays>,
+    pub of: Of,
     /// Where the administrator stood, and is brought back to.
     from: [f32; 4],
     body: [f32; 3],
@@ -38,7 +60,11 @@ pub(super) struct Works {
 
 impl Works {
     fn says(&self) -> Tells {
-        if self.arena.is_some() { Tells::Drawn { view: self.yard.arena_view() } } else { Tells::Site { view: self.yard.view() } }
+        match self.of {
+            Of::Home => Tells::Site { view: self.yard.view() },
+            Of::Map(_) => Tells::Drawn { view: self.yard.arena_view() },
+            Of::Track(_) => Tells::Traced { view: self.yard.track_view() },
+        }
     }
 }
 
@@ -48,10 +74,11 @@ impl Homes {
         let one = |h: &talk::Home| BaseSays {
             id: h.id,
             name: h.name.clone(),
-            price: h.price,
+            price: h.block.as_ref().map_or(h.price, |b| b.from()),
             rent: h.rent,
             sale: !h.rent_only,
             place: whereabouts(xyz(h.door)),
+            kinds: h.block.as_ref().map_or(0, |b| b.kinds.len()),
             group: h.group.clone(),
             owned: h.owner != Owner::Free,
             base: h.base,
@@ -59,7 +86,7 @@ impl Homes {
             garage: h.site.as_ref().is_some_and(|s| s.garage.is_some()),
             spots: h.site.as_ref().map_or(0, |s| s.spots.len()),
         };
-        Tells::Bases { bases: self.all.iter().map(one).collect() }
+        Tells::Bases { bases: self.all.iter().filter(|h| h.unit == 0).map(one).collect() }
     }
 
     pub(super) fn list_bases(&mut self, now: u64, d: &mut Desk) {
@@ -76,7 +103,7 @@ impl Homes {
 
     /// Goes to draw what is outside this home, or a new one around the player: a base, or a home
     /// for a player with this interior.
-    pub(super) fn build(&mut self, g: &mut impl Game, now: u64, ped: Entity, id: Option<i64>, shell: Option<i64>, d: &mut Desk) -> Result<(), String> {
+    pub(super) fn build(&mut self, g: &mut impl Game, now: u64, ped: Entity, id: Option<i64>, shell: Option<i64>, block: bool, d: &mut Desk) -> Result<(), String> {
         let (here, from) = self.stands(g, ped)?;
         let known = match id {
             Some(id) => Some(self.home(id).cloned().ok_or("cette base n'existe plus")?),
@@ -97,9 +124,12 @@ impl Homes {
                     base: h.base,
                     tier: h.tier,
                     tiers: tiers(),
+                    stores: seventh_house::page::stores(),
                     rent: h.rent,
                     sale: !h.rent_only,
                     shells,
+                    block: h.block,
+                    bays: BaySays::all(),
                 };
                 self.show_photo(h.id, h.photo, now, d);
                 (form, Yard::new(h.door, Some(h.door).filter(|_| !site.walk_in), &site), h.door)
@@ -108,20 +138,20 @@ impl Homes {
                 let base = shell.is_none();
                 let shell = shell.or(shells.first().map(|s| s.id)).unwrap_or(0);
                 let (name, about, place) = (String::new(), String::new(), whereabouts(xyz(here)));
-                let form = HomeForm { id: 0, shell, name, about, price: 0, place, owned: false, base, tier: 1, tiers: tiers(), rent: 0, sale: true, shells };
+                let form = HomeForm { id: 0, shell, name, about, price: 0, place, owned: false, base, tier: 1, tiers: tiers(), stores: seventh_house::page::stores(), rent: 0, sale: true, shells, block: block.then(Block::default), bays: BaySays::all() };
                 (form, Yard::new([here[0], here[1], here[2], from[3]], None, &Site::default()), here)
             }
         };
         tracing::info!("online: homes: the outside of base {} is drawn at {:.0?}", home.id, xyz(at));
         let mut yard = yard;
         // A house of the map is its grounds first.
-        if !home.base && home.shell != talk::NO_SHELL {
+        if !home.base && (home.shell != talk::NO_SHELL || home.block.is_some()) {
             // It has no grounds, most of the time: what is left to place is its garage and its parking.
-            yard.command(YardDo::Step { step: if home.id == 0 { YardStep::Door } else { YardStep::Garage } });
+            yard.command(YardDo::Step { step: if home.id == 0 || home.block.is_some() { YardStep::Door } else { YardStep::Garage } });
         }
         d.push(&Tells::Home { home: home.clone() });
         self.form = Some(Form { home, here, door: at, photo: None });
-        self.work(yard, from, None, d);
+        self.work(yard, from, Of::Home, d);
         Ok(())
     }
 
@@ -133,9 +163,14 @@ impl Homes {
     }
 
     /// The world is looked at from above from now on, to draw this.
-    pub(super) fn work(&mut self, yard: Yard, from: [f32; 4], arena: Option<ArenaSays>, d: &mut Desk) {
-        let mode = if arena.is_some() { Mode::Arena } else { Mode::Site };
-        let works = Works { yard, arena, from, body: xyz(from), body_at: 0, doors_at: 0, said: None, over: false };
+    pub(super) fn work(&mut self, yard: Yard, from: [f32; 4], of: Of, d: &mut Desk) {
+        let mode = match of {
+            Of::Home => Mode::Site,
+            Of::Map(_) => Mode::Arena,
+            Of::Track(_) => Mode::Track,
+        };
+        of.tells().iter().for_each(|t| d.push(t));
+        let works = Works { yard, of, from, body: xyz(from), body_at: 0, doors_at: 0, said: None, over: false };
         d.push(&works.says());
         self.works = Some(works);
         self.point = None;
@@ -156,7 +191,7 @@ impl Homes {
         (self.held, self.point, self.form, self.shoot, d.overlay) = (None, None, None, None, None);
         SHOOTING.store(false, Ordering::Relaxed);
         d.set_aside(false);
-        if matches!(d.mode(), Mode::Site | Mode::Arena) {
+        if matches!(d.mode(), Mode::Site | Mode::Arena | Mode::Track) {
             d.show(Mode::None);
         }
         Some(w.from)
@@ -173,8 +208,12 @@ impl Homes {
         let Some(w) = &mut self.works else { return };
         if d.dead {
             w.over = true;
-            let what = if w.arena.is_some() { "map" } else { "base" };
-            return super::tell(&format!("La création de la {what} s'arrête : sa page ne répond plus."));
+            let what = match w.of {
+                Of::Home => "de la base",
+                Of::Map(_) => "de la map",
+                Of::Track(_) => "du circuit",
+            };
+            return super::tell(&format!("La création {what} s'arrête : sa page ne répond plus."));
         }
         let hands = d.take_hands();
         let shooting = self.shoot.is_some();
@@ -210,7 +249,7 @@ impl Homes {
             (w.body, w.body_at) = (to, now + FOLLOWS_EVERY_MS);
             g.set_coords_no_offset(ped, [to[0], to[1], to[2] + BODY_M]);
         }
-        if now >= w.doors_at && w.arena.is_none() {
+        if now >= w.doors_at && matches!(w.of, Of::Home) {
             w.doors_at = now + DOORS_EVERY_MS;
             let doors: Vec<Leaf> = g.map_doors(to, DOORS_M).unwrap_or_default().iter().map(|d| Leaf { id: d.id, at: d.at }).collect();
             w.yard.know(&doors);

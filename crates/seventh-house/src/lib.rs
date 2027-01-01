@@ -4,21 +4,30 @@
 
 pub mod act;
 pub mod base64;
+pub mod block;
 pub mod catalogue;
 pub mod edit;
 pub mod estate;
 pub mod finish;
 pub mod guards;
+pub mod haul;
 pub mod dealer;
 pub mod heist;
 pub mod hollow;
+pub mod loot;
 pub mod page;
+pub mod perks;
 pub mod plan;
+pub mod race;
+pub mod raid;
 pub mod ready;
+pub mod rob;
 pub mod rooms;
+pub mod sack;
 pub mod shape;
 pub mod talk;
 pub mod uses;
 pub mod vehicles;
+pub mod yas;
 
 pub use plan::Plan;
