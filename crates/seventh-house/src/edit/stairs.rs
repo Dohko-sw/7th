@@ -7,6 +7,7 @@ use super::graph::Why;
 use super::place::{self, OUT};
 use super::ray::Ray;
 use crate::catalogue::{self, Place};
+use crate::ladder;
 use crate::plan::{Flight, MOST_STOREYS, Plan, SLAB, Stair, TREAD};
 
 pub const THROUGH: Why = "un escalier est contre ce mur";
@@ -14,6 +15,10 @@ pub const TWO: Why = "deux escaliers se chevauchent";
 pub const ABOVE: Why = "un mur de l'étage est au-dessus de l'escalier";
 pub const NOWHERE: Why = "l'escalier arrive hors des pièces de l'étage";
 pub const TAKEN: Why = "un escalier est là";
+pub const WALLED: Why = "un mur de l'étage est devant l'échelle";
+pub const BESIDE: Why = "on descend de l'échelle ici";
+/// What a ladder is made of until another finish is chosen: "Bois clair".
+pub const WOOD: u8 = 16;
 /// How far past the last step there must be a floor to step on.
 const LANDING: f64 = 30.0;
 /// What two things side by side can seem to share, once on whole centimetres.
@@ -31,6 +36,9 @@ pub fn meets(stairs: &[P; 4], what: &[P; 4]) -> bool {
 
 /// Where one steps off, on the floor above.
 pub fn off(s: &Stair, rise: i32) -> P {
+    if s.ladder {
+        return ladder::off(s);
+    }
     let way = way(s, rise);
     let [from, to] = [way.len() - 2, way.len() - 1].map(|i| [way[i][0], way[i][1]]);
     geo::add(to, geo::mul(geo::unit(geo::sub(to, from)), LANDING))
@@ -56,6 +64,10 @@ pub fn fit(house: &Plan) -> Result<(), Why> {
             }
             if rooms.as_ref().is_some_and(|r| !r.iter().any(|c| c.has(off(&floor.2[i], floor.0 + SLAB)))) {
                 return Err(NOWHERE);
+            }
+            let lands = floor.2[i].ladder.then(|| ladder::landing(&floor.2[i]));
+            if lands.is_some_and(|l| next.is_some_and(|f| f.1.iter().any(|w| meets(&l, &place::foot(w))))) {
+                return Err(WALLED);
             }
         }
         let Some(f) = next else { break };
@@ -92,8 +104,8 @@ pub fn allowed(house: &Plan, at: usize, floor: &Plan, closed: &[Closed], sizes: 
     if others.any(|(_, s)| meets(&own, &s.corners(rise(floor)))) {
         return Err(TWO);
     }
+    let stands = |i: &&crate::plan::Item| catalogue::find(i.model).is_none_or(|o| matches!(o.place, Place::Floor | Place::Small));
     let on = |items: &[crate::plan::Item]| {
-        let stands = |i: &&crate::plan::Item| catalogue::find(i.model).is_none_or(|o| matches!(o.place, Place::Floor | Place::Small));
         items.iter().filter(stands).any(|i| meets(&own, &sizes.body(i).corners()))
     };
     if on(&floor.items) {
@@ -109,6 +121,15 @@ pub fn allowed(house: &Plan, at: usize, floor: &Plan, closed: &[Closed], sizes: 
         if on(&s.items) {
             return Err("un meuble de l'étage est au-dessus");
         }
+        if stair.ladder {
+            let lands = ladder::landing(stair);
+            if s.walls.iter().any(|w| meets(&lands, &place::foot(w))) {
+                return Err(WALLED);
+            }
+            if s.items.iter().filter(stands).any(|i| meets(&lands, &sizes.body(i).corners())) {
+                return Err("un meuble de l'étage est devant l'échelle");
+            }
+        }
     }
     Ok(())
 }
@@ -121,10 +142,23 @@ pub fn stands(house: &Plan, at: usize, floor: &Plan, what: &[P; 4]) -> Result<()
     if house.wells(at).iter().any(|w| meets(w, what)) {
         return Err("le vide de l'escalier est là");
     }
+    let below = match at {
+        0 => &[][..],
+        1 => &house.stairs[..],
+        n => house.above.get(n - 2).map_or(&[][..], |s| &s.stairs[..]),
+    };
+    if below.iter().any(|s| s.ladder && meets(&ladder::landing(s), what)) {
+        return Err(BESIDE);
+    }
     if floor.voids.iter().flat_map(crate::hollow::Hollow::pieces).any(|v| geo::deep(&v, what) > TOUCH) {
         return Err("le vide de la mezzanine est là");
     }
     Ok(())
+}
+
+/// Half of how wide one flight is.
+fn half(s: &Stair) -> f64 {
+    if s.ladder { ladder::WIDE * 0.5 } else { f64::from(s.wide) * 0.5 }
 }
 
 /// The way up along the middle of the flights, from the first step to the floor above: where, and
@@ -132,10 +166,11 @@ pub fn stands(house: &Plan, at: usize, floor: &Plan, what: &[P; 4]) -> Result<()
 pub fn way(s: &Stair, rise: i32) -> Vec<[f64; 3]> {
     let [w, l] = s.size(rise).map(|v| f64::from(v) * 0.5);
     let n = Stair::steps(rise);
-    let half = f64::from(s.wide) * 0.5;
+    let half = half(s);
     let high = f64::from(rise);
     let turn = high * f64::from(n - n / 2) / f64::from(n);
     let points = match s.flight {
+        _ if s.ladder => vec![[0.0, ladder::FOOT, 0.0], [0.0, l, high]],
         Flight::Straight => vec![[0.0, -l, 0.0], [0.0, l, high]],
         Flight::Quarter => vec![[w - half, -l, 0.0], [w - half, l - 2.0 * half, turn], [w - half, l - half, turn], [w - 2.0 * half, l - half, turn], [-w, l - half, high]],
         Flight::Half => {
@@ -153,7 +188,7 @@ pub fn way(s: &Stair, rise: i32) -> Vec<[f64; 3]> {
 /// How far along the ray stairs are, each flight in a few blocks as high as its steps.
 pub fn hit(s: &Stair, rise: i32, ray: &Ray) -> Option<f64> {
     const BLOCKS: usize = 6;
-    let half = f64::from(s.wide) * 0.5;
+    let half = half(s);
     let way = way(s, rise);
     let blocks = way.windows(2).flat_map(|w| {
         let (a, b) = (w[0], w[1]);
@@ -180,8 +215,8 @@ mod tests {
 
     #[test]
     fn the_way_up_stays_in_the_rectangle_and_the_pointer_finds_the_steps() {
-        for (flight, turn) in [(Flight::Straight, 0), (Flight::Quarter, 0), (Flight::Half, 0), (Flight::Quarter, 90), (Flight::Half, 215)] {
-            let s = Stair { at: [100, -50], turn, flight, wide: 100, finish: 0 };
+        for (flight, turn, ladder) in [(Flight::Straight, 0, false), (Flight::Quarter, 0, false), (Flight::Half, 0, false), (Flight::Quarter, 90, false), (Flight::Half, 215, false), (Flight::Straight, 40, true)] {
+            let s = Stair { at: [100, -50], turn, flight, wide: 100, finish: 0, ladder };
             let up = way(&s, 305);
             let box_ = s.corners(305);
             for q in &up {

@@ -29,7 +29,7 @@
 }
 li {
   content-visibility: auto;
-  contain-intrinsic-size: auto 8.5rem;
+  contain-intrinsic-size: auto 9.875rem;
 }
 li button {
   position: relative;
@@ -38,8 +38,8 @@ li button {
   align-items: center;
   gap: 0.25rem;
   width: 100%;
-  height: 8.5rem;
-  padding: 1.5rem 0.5rem 0.5rem;
+  height: 9.875rem;
+  padding: 1.375rem 0.5rem 0.5rem;
   border-radius: 0.75rem;
   background: var(--press);
   color: var(--sky);
@@ -105,6 +105,12 @@ footer {
   gap: 0.875rem;
   min-width: 0;
   color: var(--sky);
+}
+/* Its picture is small there. */
+.what :deep(img),
+.what :deep(svg) {
+  width: 4.5rem;
+  height: 3rem;
 }
 .what p {
   color: var(--paper);

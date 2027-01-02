@@ -29,8 +29,8 @@ use seventh_proto::roster::{Answer, Ask, Entry, Manner, Roster};
 use seventh_proto::starts::Starts;
 use seventh_proto::things;
 use seventh_proto::{
-    ENTITY_PLAYER, EVENT_ENTER_VEHICLE, EVENT_LEAVE_VEHICLE, EVENT_SHOOT, Look, Model, NODE_APPEARANCE, NODE_CONDITION, NODE_HEALTH, NODE_IDENTITY, NODE_LEVEL, NODE_MANNER, NODE_MODEL, NODE_VEHICLE, NODE_WEAPON, Pose, ServerInfo,
-    Timeline, info_request, read_health, read_shot, read_vehicle, read_weapon,
+    ENTITY_PLAYER, EVENT_ENTER_VEHICLE, EVENT_LEAVE_VEHICLE, EVENT_SHOOT, Look, Model, NODE_APPEARANCE, NODE_CONDITION, NODE_HEALTH, NODE_IDENTITY, NODE_PARTS, NODE_LEVEL, NODE_MANNER, NODE_MODEL, NODE_VEHICLE, NODE_WEAPON, Pose, ServerInfo,
+    Timeline, info_request, read_health, read_parts, read_shot, read_vehicle, read_weapon,
 };
 
 use crate::Config;
@@ -217,8 +217,12 @@ pub struct Shared {
     pub haul: crate::haul::Told,
     /// The answers about what is robbed, oldest first.
     pub rob_said: VecDeque<Says>,
+    /// The answers about what is fitted on the character's weapons ([`crate::fittings`]).
+    pub arms_said: VecDeque<Says>,
     /// Where the fence and his people stand ([`crate::yas`]).
     pub fence: crate::yas::Places,
+    /// Jason and Lucia ([`crate::deal`]).
+    pub deal: crate::deal::Told,
     /// The raid they are in, or on their base ([`crate::raid`]), and what the server says of their
     /// group; None: an older one, which says nothing.
     pub raid: Option<crate::raid::Told>,
@@ -242,6 +246,8 @@ pub struct Shared {
     pub socket_error: Option<String>,
     /// What the other players have in hand, those that do, and whether they aim it.
     pub weapons: BTreeMap<u16, (u32, bool)>,
+    /// A weapon of theirs and the parts it is made of.
+    pub parts: BTreeMap<u16, (u32, Vec<u32>)>,
     /// The hour and the weather for everyone, and where the other players are however far
     /// ([`crate::sky`], [`crate::whereabouts`]).
     pub sky: Option<Sky>,
@@ -348,7 +354,9 @@ impl Shared {
             race: None,
             haul: Default::default(),
             rob_said: VecDeque::new(),
+            arms_said: VecDeque::new(),
             fence: Default::default(),
+            deal: Default::default(),
             raid: None,
             crew: None,
             tablet: VecDeque::new(),
@@ -360,6 +368,7 @@ impl Shared {
             notices: VecDeque::new(),
             socket_error: None,
             weapons: BTreeMap::new(),
+            parts: BTreeMap::new(),
             sky: None,
             places: Default::default(),
             relays_bones: false,
@@ -602,10 +611,14 @@ impl Session {
         }
         shared.remotes.clear();
         shared.weapons.clear();
+        shared.parts.clear();
         for (net, r) in &self.client.remotes {
             let weapon = r.nodes.get(&NODE_WEAPON).and_then(|(_, d)| read_weapon(d));
             if let Some((hash, aims)) = weapon.and_then(|w| Some((u32::try_from(w.0).ok()?, w.1))).filter(|w| w.0 != 0) {
                 shared.weapons.insert(*net, (hash, aims));
+            }
+            if let Some(made) = r.nodes.get(&NODE_PARTS).and_then(|(_, d)| read_parts(d)) {
+                shared.parts.insert(*net, made);
             }
             let name = r
                 .nodes
@@ -666,7 +679,7 @@ impl Session {
             shared.haul = Default::default();
             (shared.raid, shared.crew) = (None, None);
             shared.kit = Arc::default();
-            (shared.rob_said, shared.fence) = Default::default();
+            (shared.rob_said, shared.arms_said, shared.fence, shared.deal) = Default::default();
         }
         if std::mem::take(&mut self.client.places_new) && shared.state.is_welcomed() {
             shared.places = Arc::new(self.client.whereabouts());
@@ -695,7 +708,9 @@ impl Session {
                             n if (heist::PLAY..=heist::PLAY + crate::heist::ASKS).contains(&n) => {}
                             loot::KIT => shared.kit = Arc::new(serde_json::from_str(&says.body).unwrap_or_default()),
                             _ if crate::yas::hear(&mut shared.fence, &says) => {}
+                            _ if crate::deal::hear(&mut shared.deal, &says) => {}
                             _ if crate::rob::hear(shared, &says) => {}
+                            _ if crate::fittings::hear(shared, &says) => {}
                             _ if crate::race::hear(&mut shared.race, &says, now) => {}
                             _ if crate::haul::hear(&mut shared.haul, &says, now) => {}
                             n if (raid::TABLET..raid::END).contains(&n) => shared.hear_tablet(says),
@@ -1144,7 +1159,7 @@ mod tests {
         let roster = Roster {
             max: 5,
             last: 4,
-            characters: vec![Entry { id: 4, name: "Ana".into(), look: Look::plain(seventh_proto::wardrobe::LUCIA), money: 0, xp: 0, manner: Manner::default() }],
+            characters: vec![Entry { id: 4, name: "Ana".into(), look: Look::plain(seventh_proto::wardrobe::WOMAN), money: 0, xp: 0, manner: Manner::default() }],
         };
         let on = ConnState::Welcomed { id: 7 };
         // The server's reliable items are numbered from 1 in each session.
@@ -1229,7 +1244,7 @@ mod tests {
         sh.my_id = Some(7);
         sh.count = Some((3, 32));
         assert_eq!(sh.presence(), Now::Choosing);
-        let look = Look::plain(seventh_proto::wardrobe::LUCIA);
+        let look = Look::plain(seventh_proto::wardrobe::WOMAN);
         sh.playing = Some(Entry { id: 4, name: "Ana".into(), look, money: 9, xp: 0, manner: Manner::default() });
         assert_eq!(sh.presence(), Now::Online { level: 0, players: 3, group: 0 });
         let member = |id, net| Member { id, name: "Bea".into(), level: 1, net };

@@ -2,9 +2,9 @@
 // Stairs from above, as they climb: the steps, and the way up.
 import type { Flight } from '@/messages'
 
-defineProps<{ flight: Flight; label: string; on: boolean }>()
+defineProps<{ flight: Flight | 'ladder'; label: string; on: boolean }>()
 const steps = (n: number, d: (i: number) => string): string => Array.from({ length: n }, (_, i) => d(i)).join('')
-const SHAPE: Record<Flight, { out: string; steps: string; way: string }> = {
+const SHAPE: Record<Flight | 'ladder', { out: string; steps: string; way: string }> = {
   straight: { out: 'M36 6h28v88h-28z', steps: steps(7, (i) => `M36 ${17 + i * 11}h28`), way: 'M50 88V20m-8 9 8-10 8 10' },
   quarter: {
     out: 'M60 94V38H12V10h76v84z',
@@ -16,6 +16,8 @@ const SHAPE: Record<Flight, { out: string; steps: string; way: string }> = {
     steps: steps(5, (i) => `M50 ${34 + i * 11}h32M18 ${34 + i * 11}h32`),
     way: 'M66 86V21H34v58m-8-9 8 10 8-10',
   },
+  // From before: nothing of it is seen from above.
+  ladder: { out: 'M34 94V6M66 94V6', steps: steps(6, (i) => `M34 ${18 + i * 13}h32`), way: 'M50 88V20m-8 9 8-10 8 10' },
 }
 </script>
 

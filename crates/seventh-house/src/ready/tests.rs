@@ -1,13 +1,16 @@
 use std::fmt::Write;
 
 use super::*;
-use crate::catalogue::{self, Place};
+use crate::catalogue::Place;
 use crate::edit::closed::closed;
 
 /// The catalogue's size, each model a little more or a little less than that, as they turn out to be.
 fn varied(seed: u64, least: i32, most: i32) -> impl Fn(u64) -> Size {
     move |m| {
         let s = Size::guess_of(m);
+        if crate::made::is_ours(m) {
+            return s;
+        }
         let by = |i: usize| {
             let h = (m ^ seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)).rotate_left(17 * i as u32 + 7).wrapping_mul(0xD6E8_FEB8_6659_FD93);
             least + (h >> 40) as i32 % (most - least + 1)
@@ -72,7 +75,7 @@ fn every_piece_is_in_the_catalogue_and_finds_its_place() {
     let mut wrong = String::new();
     for (m, n) in floors() {
         for (name, _) in m.floors[n].parts().flat_map(|(_, p)| p.pieces).filter(|p| !p.0.is_empty()) {
-            if catalogue::find(key(&format!("prop_am_{name}"))).is_none() {
+            if catalogue::find(model(name)).is_none() {
                 writeln!(wrong, "{} {n}: no {name}", m.key).unwrap();
             }
         }
@@ -168,6 +171,38 @@ fn one_can_sit_sleep_and_wash_in_each() {
         }
         assert!(does.iter().any(|d| d.contains("dormir") || d.contains("allonger")), "{}: {does:?}", m.key);
     }
+}
+
+/// Closed, open and on its way, no leaf of a door goes into a piece.
+#[test]
+fn every_door_turns_clear_of_the_furniture() {
+    let (mut n, mut hit) = (0, String::new());
+    for (seed, least, most) in [(0, 100, 100), (5, 80, 120), (6, 80, 120)] {
+        for m in all() {
+            let size = varied(seed, least, most);
+            let plan = m.plan(&size);
+            for l in crate::shape::doors::build_hung(&plan, usize::MAX).1.leaves {
+                n += 1;
+                let foot = f64::from(l.hinge[2]) * 100.0 - f64::from(plan.base(l.storey));
+                for i in plan.storey(l.storey).unwrap().items {
+                    let b = Body { at: [f64::from(i.at[0]), f64::from(i.at[1])], z: f64::from(i.at[2]), turn: f64::from(i.turn), size: size(i.model) };
+                    // Over a rug, under a lamp.
+                    if b.top() < foot + 3.0 || b.bottom() > foot + f64::from(l.tall) * 100.0 {
+                        continue;
+                    }
+                    let r = Rect::of(&b);
+                    let into = (0..=18).flat_map(|o| (0..=20).map(move |f| (o as f32 / 18.0, f as f32 / 20.0))).find(|&(open, far)| {
+                        let at = l.at(open, l.reach * far).map(|v| (v * 100.0).round() as i32);
+                        (0..2).all(|k| (r.low[k] + 1..r.high[k]).contains(&at[k]))
+                    });
+                    if let Some((open, _)) = into {
+                        writeln!(hit, "{} {} door {} at {open:.2}: {}", m.key, l.storey, l.door, catalogue::find(i.model).unwrap().name).unwrap();
+                    }
+                }
+            }
+        }
+    }
+    assert!(n > 60 && hit.is_empty(), "{n}\n{hit}");
 }
 
 /// A vehicle on its place: the largest, 2.4 m by 6.
@@ -282,4 +317,24 @@ fn they_are_written_down_to_be_looked_at() {
         writeln!(out, "left|{left:?}").unwrap();
         std::fs::write(std::path::Path::new(&to).join(format!("{}-{n}.txt", m.key)), out).unwrap();
     }
+}
+
+#[test]
+fn a_kitchen_and_a_bathroom_have_what_they_are_for() {
+    let mut n = [0, 0];
+    for (m, k) in floors() {
+        for r in m.floors[k].rooms {
+            let has = |what: &str| r.parts.iter().flat_map(|p| p.pieces).any(|p| p.0.starts_with(what));
+            let (kind, all): (usize, &[&str]) = match r.is {
+                Use::Kitchen => (0, &["7th_kitchen_sink", "7th_kitchen_hob", "7th_kitchen_fridge"]),
+                Use::Bathroom => (1, &["7th_bath_toilet", "7th_bath_shower"]),
+                _ => continue,
+            };
+            n[kind] += 1;
+            for what in all {
+                assert!(has(what), "{} {k}: no {what}", m.key);
+            }
+        }
+    }
+    assert!(n[0] >= 6 && n[1] >= 15, "{n:?}");
 }

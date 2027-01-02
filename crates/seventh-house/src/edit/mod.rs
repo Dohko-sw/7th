@@ -28,10 +28,12 @@ pub(crate) mod geo;
 mod graph;
 mod hand;
 mod hollows;
+mod mezzanine;
 mod overlay;
 mod pick;
 pub(crate) mod place;
 mod ray;
+mod reach;
 mod say;
 pub(crate) mod stairs;
 mod storeys;
@@ -39,6 +41,8 @@ mod swing;
 #[cfg(test)]
 mod tests;
 mod walls;
+mod drops;
+mod things;
 mod track;
 mod yard;
 
@@ -55,6 +59,8 @@ pub use overlay::{Fill, Label, Line, Overlay, Tint};
 use pick::Scene;
 pub use ray::Ray;
 pub use arena::View as ArenaView;
+pub use drops::View as DropsView;
+pub use things::View as ThingsView;
 pub use track::View as TrackView;
 pub use yard::{Do as YardDo, Step as YardStep, View as YardView, Yard, GARAGE_RING_M};
 
@@ -214,6 +220,8 @@ pub struct Editor {
     pot: (Face, u8, i32),
     /// How the next door stands open.
     swing: Option<u8>,
+    /// And whether it is closed when one comes in.
+    shut: bool,
     /// The editor's own light is on.
     lit: bool,
     /// Its rays as on the ground floor.
@@ -339,6 +347,7 @@ impl Editor {
             steps: graph::BARE_FLOOR,
             pot: (Face::Wall, 2, 0),
             swing: Some(0),
+            shut: false,
             lit: true,
             last: Pointer::default(),
             looks: None,
@@ -360,6 +369,19 @@ impl Editor {
         e.chosen = (e.closed.len() == 1).then_some(Thing::Room(0));
         e.centre();
         e.camera.arrive();
+        e.lower();
+        e
+    }
+
+    /// After an error of ours in this one: the house as it was kept, seen from the same place, on
+    /// the same storey, with nothing in hand and nothing chosen.
+    pub fn mended(&self) -> Editor {
+        let mut e = Editor::new(self.house.clone());
+        (e.saved, e.undo, e.redo) = (self.saved.clone(), self.undo.clone(), self.redo.clone());
+        (e.sizes, e.camera, e.last) = (self.sizes.clone(), self.camera.clone(), self.last);
+        (e.grid, e.walls, e.lit, e.at, e.chosen) = (self.grid, self.walls, self.lit, self.at, None);
+        e.rev = self.rev.wrapping_add(1);
+        e.load();
         e.lower();
         e
     }
@@ -727,6 +749,7 @@ impl Editor {
             Do::Centre => self.centre(),
             Do::Storey { to } => self.go(to),
             Do::StoreyAdd => self.add_storey(),
+            Do::Up { ladder, mezzanine } => self.add_with(ladder, mezzanine),
             Do::StoreyRemove => self.remove_storey(),
         }
     }
@@ -739,8 +762,12 @@ impl Editor {
             (Tool::Stair { .. }, Tool::Stair { .. }) => true,
             _ => false,
         };
+        let ladder = |t: Tool| matches!(t, Tool::Stair { ladder: true, .. });
         if !same {
-            (self.turn, self.by_hand, self.lift, self.steps) = (0, false, 0, graph::BARE_FLOOR);
+            (self.turn, self.by_hand, self.lift) = (0, false, 0);
+        }
+        if !same || ladder(self.tool) != ladder(tool) {
+            self.steps = if ladder(tool) { stairs::WOOD } else { graph::BARE_FLOOR };
         }
         if let Some(under) = self.tool_looks(tool) {
             self.look_under(under);
@@ -757,7 +784,7 @@ impl Editor {
                 self.pot = (on, finish.min(crate::plan::FINISHES - 1), whole_turn(turn));
                 Tool::Paint { on, finish: self.pot.1, turn: self.pot.2 }
             }
-            Tool::Stair { flight, wide } => Tool::Stair { flight, wide: wide.clamp(*FLIGHTS.start(), *FLIGHTS.end()) },
+            Tool::Stair { flight, wide, ladder } => Tool::Stair { flight, wide: wide.clamp(*FLIGHTS.start(), *FLIGHTS.end()), ladder },
             Tool::Hollow { layer: Layer::Void, .. } if self.at == 0 => {
                 self.refused = Some("une mezzanine se fait à l'étage : ajoute un étage, puis trace le vide".into());
                 Tool::Select
@@ -818,7 +845,7 @@ impl Editor {
             Some(Thing::Opening(i)) => {
                 let o = p.openings[i];
                 self.take(Tool::Opening { hole: o.kind, style: o.style, wide: o.wide, high: o.high, sill: o.sill, leaf: o.leaf, frame: o.frame });
-                self.swing = o.swing;
+                (self.swing, self.shut) = (o.swing, o.shut);
             }
             Some(Thing::Light(i)) => {
                 let l = p.lights[i];
@@ -826,7 +853,7 @@ impl Editor {
             }
             Some(Thing::Stair(i)) => {
                 let s = p.stairs[i];
-                self.take(Tool::Stair { flight: s.flight, wide: s.wide });
+                self.take(Tool::Stair { flight: s.flight, wide: s.wide, ladder: s.ladder });
                 (self.turn, self.steps) = (s.turn, s.finish);
             }
             Some(Thing::Stash(_)) => self.take(Tool::Stash),

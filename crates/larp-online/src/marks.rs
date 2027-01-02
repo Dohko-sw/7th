@@ -286,7 +286,7 @@ mod tests {
     }
 
     fn man(slot: u8, item: u32) -> Look {
-        let mut look = Look { model: wardrobe::JASON, man: true, ..Look::default() };
+        let mut look = Look { model: wardrobe::MAN, man: true, ..Look::default() };
         look.wear(slot, Some(Worn { item, variant: 3 }));
         look
     }
@@ -314,7 +314,7 @@ mod tests {
     fn a_mask_the_look_knows_nothing_of_comes_off_too() {
         let (item, other) = pieces(MASK);
         // The person's own, and the inventory calls it something else.
-        let mut r = Run::new(Look { model: wardrobe::JASON, man: true, ..Look::default() }, &[(other, true)]);
+        let mut r = Run::new(Look { model: wardrobe::MAN, man: true, ..Look::default() }, &[(other, true)]);
         let me = r.g.player.unwrap();
         r.g.drawn.entry(me).or_default().push(Drawn { item, category: crate::dress::category_of(MASK), state: 0 });
         r.run(1_000);

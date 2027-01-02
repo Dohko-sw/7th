@@ -7,10 +7,13 @@ use std::sync::OnceLock;
 
 use crate::look::{SLOTS, listed};
 
+/// The story's two leads: nobody may be one of them, they are met in the world. Their bodies still
+/// serve to show clothes.
 pub const LUCIA: u64 = 0x6B13_B6B4_3F95_9856;
 pub const JASON: u64 = 0xFBF1_DAE4_1545_B75D;
-/// A woman and a man of the crowd whose heads go on each other's necks (those of the story's two
-/// leads are made for their own bodies only): for putting faces on bodies, which is paused.
+/// A woman and a man of the crowd: who one is until one chooses, and who takes the place of somebody
+/// that may not be chosen. Their heads go on each other's necks, for putting faces on bodies, which is
+/// paused.
 pub const WOMAN: u64 = 0x359C_45C3_DC9C_9E9C;
 pub const MAN: u64 = 0x6F4A_92E7_7592_F563;
 
@@ -156,7 +159,7 @@ mod tests {
         assert!(l.people.len() > 300 && l.models.len() == l.people.len());
         assert!(l.pieces.len() < u16::MAX as usize);
         assert_eq!((person(WOMAN).unwrap().man, person(MAN).unwrap().man), (false, true));
-        assert_eq!((person(LUCIA).unwrap().name, person(JASON).unwrap().name), ("Lucia", "Jason"));
+        assert!(person(LUCIA).is_none() && person(JASON).is_none(), "they are met, not played");
     }
 
     #[test]
@@ -166,6 +169,5 @@ mod tests {
             assert!(slot == look::DRESS || pieces(slot, true).count() > 5, "slot {slot}, men");
         }
         assert!(people(true).count() > 100 && people(false).count() > 100);
-        assert_eq!(people(false).next().unwrap().model, LUCIA);
     }
 }

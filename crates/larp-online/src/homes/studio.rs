@@ -18,9 +18,11 @@ mod share;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 use seventh_house::Plan;
 use seventh_house::catalogue;
+use seventh_house::made;
 use seventh_house::page::{Picture, Push as Tells};
 use seventh_house::talk::VOID;
 
@@ -31,6 +33,7 @@ use crate::house::scene::{Scene, State, View};
 use crate::natives::{Game, Shot};
 use album::{Album, Errand, Kind, Shown, Word};
 pub use album::keep_in;
+pub(super) use album::data;
 pub(crate) use cars::{ask as ask_cars, keys as cars_keys, left as cars_left, paint as paint_cars};
 pub(super) use cars::Cars;
 pub(super) use goods::Goods;
@@ -130,6 +133,8 @@ pub(super) struct Studio {
     out: usize,
     said: Option<(bool, usize, usize)>,
     share: share::Share,
+    /// Where the pictures of our own furniture come from, and those on their way.
+    drawing: (Option<(Sender<Picture>, Receiver<Picture>)>, HashSet<u64>),
 }
 
 impl Studio {
@@ -137,7 +142,7 @@ impl Studio {
     #[cfg(test)]
     pub fn pretend(dir: PathBuf, but: &[u64]) -> Studio {
         let album = Album::open(dir.clone());
-        let have = catalogue::all().iter().map(|o| o.key).filter(|k| !but.contains(k)).collect();
+        let have = catalogue::games().iter().map(|o| o.key).filter(|k| !but.contains(k)).collect();
         let share = share::Share { settled: true, ..share::Share::default() };
         Studio { dir: Some(dir), album, have, listed: true, share, ..Studio::default() }
     }
@@ -168,8 +173,8 @@ impl Studio {
     }
 
     fn say(&mut self, d: &mut Desk) {
-        let done = catalogue::all().iter().filter(|o| self.done(o.key)).count();
-        let now = (self.is_on(), done, catalogue::all().len());
+        let done = catalogue::games().iter().filter(|o| self.done(o.key)).count();
+        let now = (self.is_on(), done, catalogue::games().len());
         if self.listed && self.share.settled && self.said != Some(now) {
             self.said = Some(now);
             d.push(&Tells::Studio { on: now.0, done: now.1, of: now.2 });
@@ -198,8 +203,31 @@ impl Studio {
 
     /// The page shows these.
     pub fn ask(&mut self, keys: Vec<u64>, d: &mut Desk) {
-        self.wanted.extend(keys.into_iter().filter(|k| catalogue::find(*k).is_some()));
+        let (ours, games): (Vec<u64>, Vec<u64>) = keys.into_iter().filter(|k| catalogue::find(*k).is_some()).partition(|k| made::is_ours(*k));
+        self.wanted.extend(games);
+        self.draw(ours);
         self.serve(d);
+    }
+
+    /// Pictures of our own furniture, on a thread: what it is made of is known here.
+    fn draw(&mut self, mut keys: Vec<u64>) {
+        keys.retain(|k| self.drawing.1.insert(*k));
+        if keys.is_empty() {
+            return;
+        }
+        let to = self.drawing.0.get_or_insert_with(channel).0.clone();
+        let started = std::thread::Builder::new().name("home-pictures".into()).spawn(move || {
+            for key in keys {
+                let side = set::SIDE;
+                let jpeg = made::mesh(key).and_then(|m| super::jpeg::within(&made::draw::picture(m, side), side, side, seventh_house::talk::MOST_PICTURE));
+                if to.send(Picture { key, picture: jpeg.map(|j| super::url(&j)) }).is_err() {
+                    return;
+                }
+            }
+        });
+        if let Err(e) = started {
+            tracing::warn!("online: home: no thread to draw the pictures of our furniture: {e}");
+        }
     }
 
     /// What is wanted and there.
@@ -220,6 +248,12 @@ impl Studio {
 
     /// Every frame: what the album says.
     pub fn hear(&mut self, d: &mut Desk) {
+        let drawn: Vec<Picture> = self.drawing.0.iter().flat_map(|(_, from)| from.try_iter()).collect();
+        for p in &drawn {
+            // Asked for again, it is drawn again.
+            self.drawing.1.remove(&p.key);
+        }
+        say_pictures(d, drawn);
         while let Some(word) = self.album.as_ref().and_then(Album::word) {
             match word {
                 Word::Listed { have, none } => {
@@ -282,7 +316,7 @@ impl Studio {
         if self.is_on() || !self.listed {
             return;
         }
-        let left: Vec<u64> = catalogue::all().iter().map(|o| o.key).filter(|k| !self.done(*k)).collect();
+        let left: Vec<u64> = catalogue::games().iter().map(|o| o.key).filter(|k| !self.done(*k)).collect();
         if left.is_empty() {
             return;
         }
@@ -562,7 +596,7 @@ impl Run {
     }
 }
 
-fn say_pictures(d: &mut Desk, mut pictures: Vec<Picture>) {
+pub(super) fn say_pictures(d: &mut Desk, mut pictures: Vec<Picture>) {
     while !pictures.is_empty() {
         let rest = pictures.split_off(pictures.len().min(SAID_AT_ONCE));
         d.push(&Tells::Pictures { pictures });

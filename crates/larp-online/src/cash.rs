@@ -4,8 +4,8 @@
 
 use seventh_house::catalogue::key;
 
-use crate::house::scene::{Coming, gone, step};
-use crate::natives::{Entity, Game};
+use crate::natives::Game;
+use crate::props::{Place, Props};
 
 const BUNDLE: &str = "prop_am_com_cash_pile_used_01a";
 const BAG: &str = "prop_am_con_bag_player_duffle_01a";
@@ -29,28 +29,13 @@ pub(crate) enum Money {
     Bag([f32; 3]),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Place {
-    model: u64,
-    at: [f32; 3],
-    turn: f32,
-}
-
-#[derive(Debug)]
-struct Thing {
-    place: Place,
-    coming: Coming,
-    seen: bool,
-}
-
 #[derive(Debug, Default)]
 pub(crate) struct Cash {
     asked: Vec<Money>,
     since: u64,
     /// What `asked` comes to, once it is known.
     want: Option<Vec<Place>>,
-    things: Vec<Thing>,
-    doomed: Vec<(Option<u32>, Option<Entity>)>,
+    things: Props,
 }
 
 /// The bundles of a pile, the lowest first, each in its place from the middle of it.
@@ -82,10 +67,10 @@ fn places(asked: &[Money], size: ([f32; 3], [f32; 3])) -> Vec<Place> {
         match *m {
             Money::Pile(at, left) => {
                 let n = ((all.len() as f32 * left.clamp(0.0, 1.0)).ceil() as usize).min(all.len());
-                want.extend(all[..n].iter().map(|(by, turn)| Place { model: bundle, at: std::array::from_fn(|k| at[k] + by[k]), turn: *turn }));
-                want.push(Place { model: bag, at: [at[0] + BY_M, at[1], at[2]], turn: 20.0 });
+                want.extend(all[..n].iter().map(|(by, turn)| Place { model: bundle, at: std::array::from_fn(|k| at[k] + by[k]), turn: *turn, solid: false }));
+                want.push(Place { model: bag, at: [at[0] + BY_M, at[1], at[2]], turn: 20.0, solid: false });
             }
-            Money::Bag(at) => want.push(Place { model: bag, at, turn: 0.0 }),
+            Money::Bag(at) => want.push(Place { model: bag, at, turn: 0.0, solid: false }),
         }
     }
     want
@@ -95,7 +80,7 @@ impl Cash {
     /// How many of its things stand in this game.
     #[cfg(test)]
     pub(crate) fn there(&self, g: &crate::remotes::fake::FakeGame) -> usize {
-        self.things.iter().filter(|t| matches!(t.coming, Coming::Standing(e) if g.existing.contains(&e))).count()
+        self.things.there(g)
     }
 
     /// What is to be there from now on.
@@ -106,7 +91,6 @@ impl Cash {
     }
 
     pub(crate) fn step(&mut self, g: &mut dyn Game, now: u64) {
-        self.doomed.retain_mut(|(ticket, entity)| gone(g, ticket, entity) == Some(false));
         if self.want.is_none() {
             if self.asked.is_empty() {
                 self.want = Some(Vec::new());
@@ -115,27 +99,11 @@ impl Cash {
                 let size = if g.load_model(bundle) { g.model_size(bundle) } else { None };
                 self.want = Some(places(&self.asked, size.unwrap_or(BUNDLE_M)));
             }
-            let Some(want) = &self.want else { return };
-            let (stay, go): (Vec<Thing>, Vec<Thing>) = std::mem::take(&mut self.things).into_iter().partition(|t| want.contains(&t.place));
-            self.things = stay;
-            for p in want {
-                if !self.things.iter().any(|t| t.place == *p) {
-                    self.things.push(Thing { place: *p, coming: Coming::Loading(now), seen: false });
-                }
-            }
-            self.doomed.extend(go.into_iter().filter_map(|t| match t.coming {
-                Coming::Making(ticket) => Some((Some(ticket), None)),
-                Coming::Standing(e) => Some((None, Some(e))),
-                _ => None,
-            }));
-        }
-        for t in &mut self.things {
-            step(&mut t.coming, t.place.model, t.place.at, t.place.turn, false, now, g);
-            if let (Coming::Standing(e), false) = (t.coming, t.seen) {
-                g.show_from_afar(e);
-                t.seen = true;
+            if let Some(want) = &self.want {
+                self.things.set(g, now, want);
             }
         }
+        self.things.step(g, now);
     }
 
     /// The world went, and all that was in it.
@@ -184,6 +152,6 @@ mod tests {
         assert_eq!((there(&g, &c), g.next_handle - first, g.deleted.len()), (17, 1, 14));
         c.set(5_000, vec![]);
         run(&mut g, &mut c, 5_000);
-        assert!(c.things.is_empty() && c.doomed.is_empty() && g.deleted.len() == 31);
+        assert!(c.things.is_empty() && g.deleted.len() == 31);
     }
 }

@@ -20,7 +20,7 @@ pub(super) fn join(who: &str) -> Player {
     g.bag = Some(Default::default());
     g.ground = Some(9.0);
     let mut p = Player { g, m: Machine::new(&cfg), shared, tx, told: String::new() };
-    p.g.loaded_models.extend([seventh_proto::wardrobe::JASON, seventh_proto::wardrobe::LUCIA]);
+    p.g.loaded_models.extend([seventh_proto::wardrobe::MAN, seventh_proto::wardrobe::WOMAN]);
     p.until("welcomed", &mut |p| p.shared.lock().unwrap().state.is_welcomed());
     p.tx.send(Outgoing::Ask { number: 1, ask: Ask::Play { id: id.parse().unwrap() } }).unwrap();
     p.until("freeroam", &mut |p| p.m.phase == Phase::Freeroam && p.m.body.settled());

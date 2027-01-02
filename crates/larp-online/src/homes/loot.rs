@@ -5,9 +5,10 @@
 use std::sync::Arc;
 
 use seventh_house::loot::{Bag, Kit, Load};
-use seventh_house::page::{LootGood, LootSide, LootView};
-use seventh_house::sack::{self, At, Move, Pile, Pour, Where, BOOT};
+use seventh_house::page::{LootGood, LootSack, LootSide, LootView, Photo};
+use seventh_house::sack::{self, At, Empty, Lay, Move, Pile, Pour, Wear, Where, BOOT};
 use seventh_house::vehicles;
+use seventh_proto::goods::Good;
 
 use super::*;
 use crate::condition::Change;
@@ -30,24 +31,35 @@ pub(super) struct Looted {
     lid: Option<Entity>,
 }
 
-fn side(name: &str, load: &Load, room: i64) -> LootSide {
+/// The photo of what is sold under this name.
+fn photo(name: &str) -> Option<Photo> {
+    Good::article(name).map(|g| Photo(g.key()))
+}
+
+fn goods(load: &Load) -> Vec<LootGood> {
     let good = |(&what, &n): (&_, &u32)| {
         let i = seventh_house::loot::Loot::info(what);
-        LootGood { what, kind: kind(what).into(), name: i.name.into(), n, grams: i.grams, price: i.price }
+        LootGood { what, kind: kind(what).into(), name: i.name.into(), n, grams: i.grams, price: i.price, photo: photo(i.name) }
     };
-    LootSide { name: name.into(), load: load.0.iter().map(good).collect(), room }
+    load.0.iter().map(good).collect()
+}
+
+fn side(name: &str, load: &Load, room: i64) -> LootSide {
+    LootSide { name: name.into(), load: goods(load), room }
 }
 
 impl Looted {
     fn view(&self, pile: &Pile) -> LootView {
         let boot = matches!(pile.at, Where::Car(_));
-        let more = self.boots.drove.filter(|_| !boot).and_then(|car| too_much(pile.load.grams(), car.1));
+        let more = self.boots.drove.filter(|_| !boot).and_then(|car| too_much(pile.grams(), car.1));
         LootView {
             name: self.name.clone(),
             boot,
             take: self.take,
             bag: side(self.kit.bag.map_or("Ton sac", |b| b.sold().name), &self.kit.load, self.kit.bag.map_or(0, Bag::room)),
             there: side(if boot { "Coffre" } else { "Stockage" }, &pile.load, pile.room),
+            wears: self.kit.bag.and_then(|b| photo(b.sold().name)),
+            sacks: pile.sacks.iter().map(|s| LootSack { id: s.id, name: s.bag.sold().name.into(), photo: photo(s.bag.sold().name), load: goods(&s.load) }).collect(),
             more,
         }
     }
@@ -192,6 +204,9 @@ impl Homes {
         match what {
             LootAsk::Move { what, n: many, take } => self.calls.ask(sack::MOVE, &Move { at, what, n: many, take }, For::LootMoved { n }, now),
             LootAsk::Pour { take } => self.calls.ask(sack::POUR, &Pour { at, take }, For::LootMoved { n }, now),
+            LootAsk::Lay => self.calls.ask(sack::LAY, &Lay { at: Some(at) }, For::LootMoved { n }, now),
+            LootAsk::Wear { id } => self.calls.ask(sack::WEAR, &Wear { sack: id, at: Some(at) }, For::LootMoved { n }, now),
+            LootAsk::Empty { id } => self.calls.ask(sack::EMPTY, &Empty { sack: id, at }, For::LootMoved { n }, now),
         }
     }
 
@@ -205,4 +220,8 @@ impl Homes {
 pub(super) enum LootAsk {
     Move { what: seventh_house::loot::Loot, n: u32, take: bool },
     Pour { take: bool },
+    /// The bags themselves ([`seventh_house::sack::LAY`]).
+    Lay,
+    Wear { id: i64 },
+    Empty { id: i64 },
 }

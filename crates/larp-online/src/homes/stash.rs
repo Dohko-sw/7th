@@ -8,9 +8,10 @@
 
 use std::collections::BTreeMap;
 
-use seventh_house::page::{Good, StashView};
+use seventh_house::page::{Good, Photo, StashView};
 use seventh_house::sack::Where;
 use seventh_house::talk::{Laid, Moved, StashGet, StashNow, StashPage};
+use seventh_proto::goods::Good as Shown;
 use seventh_proto::names;
 use seventh_proto::things::Things;
 
@@ -65,12 +66,12 @@ impl Stash {
     fn view(&self, name: String) -> StashView {
         let gun = |id: i64, hash: u32, n: i64, rounds: Option<u16>| {
             let w = names::weapon(hash);
-            Good { id, hash, weapon: true, kind: w.kind.into(), name: w.name.into(), n, rounds }
+            Good { id, hash, weapon: true, kind: w.kind.into(), name: w.name.into(), n, rounds, photo: crate::shops::arms().any(|a| a == hash).then(|| Photo(Shown::Weapon(hash).key())) }
         };
         let item = |hash: u32, slot: u32, n: i64| {
             let known = names::item(hash).map(|i| (i.kind, i.name));
             let (kind, name) = known.unwrap_or(if slot == ROUNDS_SLOT { ("ammo", "Munitions") } else { ("thing", "Objet inconnu") });
-            Good { id: 0, hash, weapon: false, kind: kind.into(), name: name.into(), n, rounds: None }
+            Good { id: 0, hash, weapon: false, kind: kind.into(), name: name.into(), n, rounds: None, photo: Shown::like(kind, name).map(|g| Photo(g.key())) }
         };
         // The same weapons with the same rounds are one tile; the first of them is the one taken.
         let mut alike: BTreeMap<(u32, Option<u16>), (i64, i64)> = BTreeMap::new();
@@ -164,6 +165,9 @@ impl Homes {
 
     /// From the tick: what the character owns now.
     pub fn owns(&mut self, things: Option<&Things>) {
+        if let Some(things) = things {
+            self.kitchen_owns(things);
+        }
         if let (Some(things), true) = (things, self.stash.home != 0)
             && self.stash.me != *things
         {

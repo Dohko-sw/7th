@@ -38,7 +38,8 @@ impl Kind {
     /// Whether such a photo has this key: none is of both.
     pub fn knows(self, key: u64) -> bool {
         match self {
-            Kind::Pieces => catalogue::find(key).is_some(),
+            // Of ours the pictures are drawn, without the game and for no one to share.
+            Kind::Pieces => catalogue::find(key).is_some() && !seventh_house::made::is_ours(key),
             Kind::Cars => vehicles::photo_of(key).is_some(),
             Kind::Goods => Good::of(key).is_some(),
         }
@@ -82,7 +83,11 @@ pub fn keep_in(data: &Path) {
 }
 
 pub(super) fn folder(kind: Kind) -> Option<PathBuf> {
-    DATA.get().map(|data| data.join(kind.folder()))
+    data().map(|data| data.join(kind.folder()))
+}
+
+pub(in super::super) fn data() -> Option<&'static Path> {
+    DATA.get().map(PathBuf::as_path)
 }
 
 /// What is to be seen in a picture.

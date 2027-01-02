@@ -338,6 +338,108 @@ int larp_online_icon_is(uintptr_t pool_at, uint32_t id, uint32_t out[8]) {
     }
 }
 
+/* The record of the icon `id`, 0 when there is none. The callers guard it. */
+static uintptr_t larp_online_icon_at(uintptr_t pool_at, uint32_t id) {
+    uintptr_t pool = *(uintptr_t *)pool_at, storage, b;
+    MEMORY_BASIC_INFORMATION mem;
+    if (!pool || !id) return 0;
+    storage = *(uintptr_t *)pool;
+    if (!storage || *(uint32_t *)(pool + 8) != BLIP_SIZE || (id >> 8) >= *(uint32_t *)(pool + 12)) return 0;
+    b = storage + (uintptr_t)(id >> 8) * BLIP_SIZE;
+    if (!VirtualQuery((const void *)b, &mem, sizeof mem) || mem.State != MEM_COMMIT) return 0;
+    return *(uint32_t *)(b + 320) == id && !*(uint8_t *)(b + 330) ? b : 0;
+}
+
+/* Gives an icon `times` the size the game works out for its picture, and the colours of its picture
+ * and of its pin. 1: it has them. 0: the game has work left on it. -1: there is none. -2: not
+ * readable. The sizes are worked out as the game's own setter does: VI:MP (`client/blip_scale.h`,
+ * GPL-3.0). */
+int larp_online_icon_dress(uintptr_t pool_at, uintptr_t sizes_at, uint32_t id, float times, const uint32_t *paint) {
+    __try {
+        const float *wanted = (const float *)sizes_at;
+        uintptr_t b = larp_online_icon_at(pool_at, id), picture;
+        float most, a, c;
+        if (!b) return -1;
+        if (!(times >= 0.1f && times <= 4.0f)) return -2;
+        picture = *(uintptr_t *)(b + 0xE0);
+        if (!picture || *(uint8_t *)(b + 0x14B)) return 0;
+        most = *(float *)(picture + 0x20);
+        if (*(float *)(picture + 0x24) > most) most = *(float *)(picture + 0x24);
+        if (!(most > 0.0f && most < 65536.0f)) return -2;
+        a = wanted[0] / most < wanted[1] ? wanted[0] / most : wanted[1];
+        c = wanted[2] / most < wanted[3] ? wanted[2] / most : wanted[3];
+        if (!(a > 0.0f && a < 64.0f && c > 0.0f && c < 64.0f)) return -2;
+        *(volatile float *)(b + 0xE8) = a * times;
+        *(volatile float *)(b + 0xEC) = c * times;
+        *(volatile uint32_t *)(b + 0xF0) = paint[0];
+        *(volatile uint32_t *)(b + 0xF4) = paint[1];
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -2;
+    }
+}
+
+/* Adds `key` to the names of styles of an icon, or takes it off; the first one is the icon's own and
+ * stays. 1: as asked. 2: there is no room, and *keys_at is where the game makes some. -1: there is no
+ * such icon. -2: not readable. After VI:MP (`client/blip_legend.h`, GPL-3.0). */
+int larp_online_icon_key(uintptr_t pool_at, uint32_t id, uint32_t key, int on, uint64_t *keys_at) {
+    __try {
+        uintptr_t b = larp_online_icon_at(pool_at, id);
+        uint32_t room, n, i, *keys;
+        if (!b) return -1;
+        room = *(uint32_t *)(b + 0x40);
+        n = *(uint32_t *)(b + 0x44);
+        keys = *(uint32_t **)(b + 0x48);
+        if (!n || n > room || room > 4092 || !keys) return -2;
+        for (i = 1; i < n && keys[i] != key; ++i) {
+        }
+        if (on && i == n) {
+            if (n == room) {
+                *keys_at = b + 0x40;
+                return 2;
+            }
+            keys[n] = key;
+            *(uint32_t *)(b + 0x44) = n + 1;
+        } else if (!on && i < n) {
+            memmove(keys + i, keys + i + 1, (size_t)(n - i - 1) * 4);
+            *(uint32_t *)(b + 0x44) = n - 1;
+        }
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -2;
+    }
+}
+
+/* Whether the icon `id` is in one of the map's lists. -1: not readable. After VI:MP (the same). */
+int larp_online_listed(uintptr_t registry_at, int list, uint32_t id, uint64_t *out) {
+    __try {
+        uintptr_t registry = *(uintptr_t *)registry_at, groups;
+        uint32_t size, i, k, n;
+        if (!registry || *(uint8_t *)(registry + 0x30)) return -1;
+        *out = registry;
+        size = *(uint32_t *)registry;
+        groups = *(uintptr_t *)(registry + 8);
+        if (!size) return 0;
+        if (size > 4096 || (size & (size - 1)) || !groups) return -1;
+        for (i = 0; i < size; ++i) {
+            uintptr_t group = groups + (uintptr_t)i * 0x190;
+            for (k = 0; k < 16; ++k) {
+                uintptr_t e = group + 0x10 + k * 0x18;
+                const uint32_t *ids;
+                if (*(uint8_t *)(group + k) & 0x80 || *(int *)e != list) continue;
+                n = *(uint32_t *)(e + 12);
+                ids = *(const uint32_t **)(e + 16);
+                if (n > *(uint32_t *)(e + 8) || n > 65536 || (n && !ids)) return -1;
+                while (n) if (ids[--n] == id) return 1;
+                return 0;
+            }
+        }
+        return 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
 /* ---- the bones of a body (pose/title.rs) ----
  *
  * A skeleton: +0x00 its bones, each a turn, a place and a size of four floats, first each under its

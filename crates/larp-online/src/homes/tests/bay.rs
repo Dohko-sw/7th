@@ -13,7 +13,7 @@ const STREET_CAR: Entity = [77, 0];
 
 fn building() -> Home {
     let kinds = vec![block::Kind { shell: 7, price: 10_000 }, block::Kind { shell: 8, price: 4_000 }];
-    let sold = Block { kinds, bays: vec![BaySold { bay: 1, price: 3_000 }] };
+    let sold = Block { kinds, bays: vec![BaySold { bay: 1, price: 3_000, ..Default::default() }] };
     let site = Site { garage: Some(GARAGE), exit: Some(EXIT), ..Site::default() };
     Home { id: 4, shell: talk::NO_SHELL, name: "Le Mirador".into(), block: Some(sold), site: Some(site), ..home(Owner::Free) }
 }
@@ -302,10 +302,9 @@ fn a_building_is_drawn_and_sold_from_the_list() {
     let mut r = Run::new(true);
     r.g.ground = Some(9.0);
     r.push(&Push::Homes(vec![building(), flat(Owner::Me)]));
-    wish(Wish::Bases);
-    r.frame();
+    super::manage::open_old(&mut r);
     let said = r.told();
-    assert!(said.contains("\"kinds\":2") && said.contains("\"price\":4000") && !said.contains("\"id\":9"), "{said}");
+    assert!(said.contains("\"kind\":\"block\"") && said.contains("\"id\":9,\"kind\":\"unit\",\"of\":4"), "{said}");
     let shells = r.call(talk::SHELLS);
     r.answer(&shells, &vec![ShellCard { id: 7, name: "Studio".into(), rev: 1, homes: 0 }]);
     r.page(1, FromPage::SiteNew { shell: None, house: false, block: true });

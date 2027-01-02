@@ -214,7 +214,7 @@ fn what_is_refused_is_said_and_the_panel_knows_what_may_be_sent() {
     assert!(!hear(&mut t, &says(ASKS + COUNT, true, "{}".into()), 0) && !hear(&mut t, &says(haul::NOW - 1, true, "{}".into()), 0));
     let kind = haul::Kind { what: seventh_house::loot::Loot::Bills, name: "Billets".into(), n: 50, grams: KG, price: 1 };
     let store = haul::Store { home: 1, name: "Le Phare".into(), base: false, kinds: vec![kind], ride: None, trailer: 1, rent: 1, most: 12, cash: 0, card: 0, group: None };
-    let mut s = Sight { store: Some(store), on: None };
+    let mut s = Sight { store: Some(store), ..Sight::default() };
     hear(&mut t, &says(ASKS, true, serde_json::to_string(&s).unwrap()), 0);
     assert_eq!(t.line.as_deref(), Some("50 kg à Le Phare"));
     s.store.as_mut().unwrap().kinds.clear();

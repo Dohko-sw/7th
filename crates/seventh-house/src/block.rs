@@ -36,11 +36,26 @@ pub struct Kind {
     pub price: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BaySold {
     /// From 1, a place of [`BAYS`].
     pub bay: u8,
     pub price: i64,
+    /// What it is called there, and a word on it; empty: as in [`BAYS`], and none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub about: String,
+}
+
+impl BaySold {
+    /// What it is called in this building.
+    pub fn called(&self) -> &str {
+        match bay(self.bay) {
+            Some(b) if self.name.is_empty() => b.name,
+            _ => &self.name,
+        }
+    }
 }
 
 /// A kind of garage.

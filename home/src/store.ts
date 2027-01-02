@@ -1,6 +1,6 @@
 import { computed, reactive, ref, shallowReactive, shallowRef } from 'vue'
 import { onPush, say } from './host'
-import type { Admin, Arena, ArenaView, Base, BlockSays, Card, Do, DropPoint, Garage, HomeForm, LootView, Mode, Party, Set, ShellCard, SiteDo, SiteView, Stash, Stock, Style, Thing, Tool, Track, TrackView, View } from './messages'
+import type { Admin, Arena, ArenaView, BlockSays, Card, Do, DropsView, Fridge, Garage, HomeForm, LootView, Mode, Party, Set, ShellCard, SiteDo, SiteView, Stash, Stock, Style, Thing, ThingSays, ThingsView, Places, Tool, Track, TrackView, View } from './messages'
 
 export const mode = ref<Mode>('none')
 export const stock = shallowRef<Stock>({ categories: [], objects: [], openings: [], finishes: [], uses: [], looks: [], ready: [] })
@@ -14,7 +14,8 @@ export const card = ref<Card | null>(null)
 export const block = ref<BlockSays | null>(null)
 export const admins = ref<Admin[]>([])
 export const me = ref('')
-export const bases = ref<Base[]>([])
+/** All that is placed on the map; null: not known yet. */
+export const places = shallowRef<Places>({ places: null, old: false, bays: [], tiers: [], stores: [] })
 export const site = shallowRef<SiteView | null>(null)
 /** The maps of the activities; null: they did not come yet. And the one being drawn. */
 export const arenas = ref<Arena[] | null>(null)
@@ -25,8 +26,14 @@ export const tracks = ref<Track[] | null>(null)
 export const track = ref<Track | null>(null)
 export const traced = shallowRef<TrackView | null>(null)
 /** The drop points of the deliveries, the nearest first. */
-export const drops = ref<DropPoint[] | null>(null)
+export const drops = shallowRef<{ view: DropsView; saved: boolean } | null>(null)
+/** As the path of an SVG, the north up. */
+export const coast = ref('')
+/** What can lie around Jason and Lucia, and what does. */
+export const objects = shallowRef<ThingSays[]>([])
+export const things = shallowRef<ThingsView | null>(null)
 export const garage = ref<Garage | null>(null)
+export const fridge = shallowRef<Fridge | null>(null)
 export const stash = shallowRef<Stash | null>(null)
 /** Of the storage or the boot that is open. */
 export const loot = shallowRef<LootView | null>(null)
@@ -88,6 +95,8 @@ export const lay = (d: SiteDo): void => say('site.do', d)
 export const take = (tool: Tool): void => act({ do: 'tool', tool })
 export const set = (s: Set, live = false): void => act({ do: 'set', set: s, live })
 
+/** In a list: what Escape goes back to, before it closes it. */
+export const back = shallowRef<(() => void) | null>(null)
 let leave: () => void = () => {}
 /** What the editor does when the player wants out. */
 export const onLeave = (f: () => void): void => void (leave = f)
@@ -95,7 +104,7 @@ export const onLeave = (f: () => void): void => void (leave = f)
 onPush((p) => {
   switch (p.push) {
     case 'mode':
-      if (mode.value !== p.mode) question.value = null
+      if (mode.value !== p.mode) question.value = back.value = null
       mode.value = p.mode
       break
     case 'stock':
@@ -121,7 +130,8 @@ onPush((p) => {
       break
     case 'leaving':
       if (question.value) question.value = null
-      else if (['editor', 'site', 'arena', 'track'].includes(mode.value)) leave()
+      else if (['editor', 'site', 'arena', 'track', 'drops', 'things'].includes(mode.value)) leave()
+      else if (back.value) back.value()
       else say('ui.close', {})
       break
     case 'blur':
@@ -148,8 +158,8 @@ onPush((p) => {
       admins.value = p.admins
       me.value = p.me
       break
-    case 'bases':
-      bases.value = p.bases
+    case 'places':
+      places.value = p
       break
     case 'site':
       site.value = p.view
@@ -172,14 +182,26 @@ onPush((p) => {
     case 'traced':
       traced.value = p.view
       break
-    case 'drops':
-      drops.value = p.drops
+    case 'placed':
+      drops.value = p
+      break
+    case 'chart':
+      coast.value = p.coast.map(([ax, ay, bx, by]) => `M${ax} ${-ay}L${bx} ${-by}`).join('')
+      break
+    case 'objects':
+      objects.value = p.objects
+      break
+    case 'things':
+      things.value = p.view
       break
     case 'garage':
       garage.value = p.garage
       break
     case 'stash':
       stash.value = p.stash
+      break
+    case 'fridge':
+      fridge.value = p.fridge
       break
     case 'loot':
       loot.value = p.loot

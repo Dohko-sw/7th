@@ -3,18 +3,24 @@
 //! the tests share it. See `docs/online-housing.md`.
 
 pub mod act;
+pub mod arms;
 pub mod base64;
 pub mod block;
 pub mod catalogue;
 pub mod edit;
 pub mod estate;
 pub mod finish;
+pub mod food;
 pub mod guards;
 pub mod haul;
+pub mod deal;
 pub mod dealer;
 pub mod heist;
 pub mod hollow;
+pub mod ladder;
 pub mod loot;
+pub mod made;
+pub mod manage;
 pub mod page;
 pub mod perks;
 pub mod plan;

@@ -17,6 +17,7 @@ use larp_weather::game::read;
 
 use crate::atlas_places::PLACES;
 use crate::engine::Command;
+use crate::legend::{Dressed, Legend, Look};
 use crate::letter::{self, Letter};
 use crate::natives::{id, vector_cells, vector_from};
 
@@ -85,6 +86,28 @@ const PINK: [u32; 2] = [0x589C_BAB2, 0x20D2_D6CA];
 const WHITE: u32 = 0x2F8D_C236;
 /// All its colours white, which leaves a picture of ours its own.
 const OWN: u32 = 0x3D9C_88B0;
+/// `blip_style_safehouse`, the game's for its own houses: its icon stays whole at every zoom. The
+/// shops' becomes a small square and then nothing as one zooms out, and [`BLUE`] makes that square
+/// half as big. Read off the game's table of styles: what an icon is far out is a part of its own
+/// there, which this one and a mission's have not. Ours is not a mission's: the story's are hidden
+/// by that style ([`crate::engine`]).
+const STYLE_FAR: u32 = 0xFA79_D23F;
+/// On the minimap only when it is inside, not held at its edge (FasterMP, GPL-3.0).
+const NOT_ON_THE_EDGE: u32 = 0xF629_9840;
+/// Colours as an icon keeps them: of a picture on a pin, the game's blue, and a red for a convoy.
+const INK: u32 = 0xFF11_1111;
+const SKY: u32 = 0xFFF4_B69E;
+const ALERT: u32 = 0xFF3C_3CFF;
+/// How big one's own homes are: as the others, as the player asked. That they are seen from far is
+/// the work of [`STYLE_FAR`].
+const OURS_TIMES: f32 = 1.0;
+/// How often the looks are looked at again: the game makes an icon anew when its styles change.
+const DRESS_EVERY_MS: u64 = 500;
+/// Icons put in the list beside the map or taken out of it, a frame.
+const ROWS_PER_FRAME: usize = 4;
+/// The list is looked at again after so long, and made for elsewhere once so far from there.
+const ROWS_EVERY_MS: u64 = 2_000;
+const ROWS_FAR: f32 = 250.0;
 
 /// The game's hash of a name.
 pub(crate) const fn joaat(name: &str) -> u32 {
@@ -192,6 +215,8 @@ pub enum Kind {
     Heap,
     /// Who buys what was taken ([`crate::yas`]).
     Fence,
+    /// Jason and Lucia, who sell drugs ([`crate::deal`]).
+    Deal,
 }
 
 impl Kind {
@@ -231,6 +256,7 @@ impl Kind {
             Kind::Heap => "Butin au sol",
             Kind::Parking(_) => "Garage",
             Kind::Fence => "Yasmani",
+            Kind::Deal => "Jason et Lucia",
         }
     }
 
@@ -240,7 +266,7 @@ impl Kind {
             // What one robs, and what one can buy.
             Kind::Bank | Kind::Jeweller | Kind::Pawn | Kind::Home(Whose::Sale) | Kind::Parking(Whose::Sale) => Some(GREEN),
             Kind::Home(Whose::Ours) | Kind::Parking(Whose::Ours) => Some(BLUE),
-            Kind::Fence => Some(PINK),
+            Kind::Fence | Kind::Deal => Some(PINK),
             _ => None,
         }
     }
@@ -280,10 +306,136 @@ impl Kind {
             Kind::Convoy => &["blip_truck", "blip_delivery", "blip_ambient_delivery", "blip_store_vehicle", "blip_car"],
             Kind::Heap => &["blip_loot", "blip_bag", "blip_ambient_loot", "blip_cash"],
             Kind::Fence => &["blip_store_pawn"],
+            Kind::Deal => &["blip_bag", "blip_briefcase", "blip_cash"],
             Kind::Exit => &["blip_race", "blip_activity_race", "blip_waypoint", "blip_store_bank"],
             Kind::Home(_) => &["blip_safehouse", "blip_ambient_safehouse", "blip_home", "blip_house", "blip_property", "blip_real_estate", "blip_motel", "blip_garage"],
         }
     }
+}
+
+/// Where its kind stands in the list beside the map, and how many of them are there, the nearest
+/// ones: the city has forty groceries. `None`: never there, as what moves or is a secret.
+fn row(kind: Kind) -> Option<(u8, usize)> {
+    Some(match kind {
+        Kind::Home(Whose::Ours) | Kind::Parking(Whose::Ours) => (0, usize::MAX),
+        Kind::Fence => (1, 5),
+        Kind::Deal => (2, 1),
+        Kind::Home(Whose::Sale) | Kind::Parking(Whose::Sale) => (3, 16),
+        Kind::Bank => (4, 4),
+        Kind::Jeweller => (5, 4),
+        Kind::Pawn => (6, 3),
+        Kind::Guns => (7, 3),
+        Kind::Range => (8, 2),
+        Kind::Cars => (9, 2),
+        Kind::Garage => (10, 2),
+        Kind::Paint => (11, 2),
+        Kind::Fuel => (12, 2),
+        Kind::Grocery => (13, 2),
+        Kind::Liquor => (14, 2),
+        Kind::Food => (15, 2),
+        Kind::Bar => (16, 2),
+        Kind::Clothes => (17, 2),
+        Kind::Barber => (18, 2),
+        Kind::Tattoo => (19, 2),
+        Kind::Electronics => (20, 2),
+        Kind::Loan => (21, 2),
+        Kind::Races => (22, 3),
+        Kind::Gym => (23, 2),
+        Kind::Golf => (24, 1),
+        Kind::Bowling => (25, 1),
+        Kind::Casino => (26, 1),
+        Kind::Psychic => (27, 1),
+        Kind::Hospital => (28, 2),
+        Kind::Police => (29, 2),
+        Kind::Machine | Kind::Home(Whose::Other) | Kind::Parking(Whose::Other) | Kind::Exit | Kind::Convoy | Kind::Heap => return None,
+    })
+}
+
+/// What the map says of a home: whose it is first, so that they stand together in a list.
+fn title(kind: Kind, name: &str) -> String {
+    const ENDS: [(&str, &str); 7] = [
+        (" (chez toi)", "Chez toi"),
+        (" (base de ton groupe)", "Ton groupe"),
+        (" (ton appart)", "Chez toi"),
+        (" (à vendre)", "À vendre"),
+        (" (base à vendre)", "À vendre"),
+        (" (apparts à vendre)", "À vendre"),
+        (" (à louer)", "À louer"),
+    ];
+    let first = match kind {
+        Kind::Home(Whose::Ours) | Kind::Parking(Whose::Ours) => "Chez toi",
+        Kind::Home(Whose::Sale) | Kind::Parking(Whose::Sale) => "À vendre",
+        _ => return name.into(),
+    };
+    let (first, name) = ENDS.iter().find_map(|(end, first)| Some((*first, name.strip_suffix(end)?))).unwrap_or((first, name));
+    format!("{first} · {name}")
+}
+
+/// Whether a sign is someone else's convoy, which is seen for a few seconds now and then.
+fn hunted(kind: Kind, name: &str) -> bool {
+    kind == Kind::Convoy && !name.starts_with("Ta ")
+}
+
+/// The size of a convoy that was just seen, `age` ms after: it lands from above, then beats.
+fn ping(age: u64) -> f32 {
+    const LANDS: f32 = 500.0;
+    const BEAT: f32 = 900.0;
+    let t = age as f32;
+    if t < LANDS {
+        3.4 - 1.6 * (t / LANDS)
+    } else {
+        1.8 + 0.5 * ((t - LANDS) / BEAT * std::f32::consts::TAU).sin()
+    }
+}
+
+/// The look of an icon the game's own styles do not give; `None`: theirs.
+fn look(kind: Kind, name: &str, age: u64) -> Option<Look> {
+    match kind {
+        Kind::Home(Whose::Ours) | Kind::Parking(Whose::Ours) => Some(Look { times: OURS_TIMES, paint: [INK, SKY] }),
+        _ if hunted(kind, name) => Some(Look { times: ping(age), paint: [ALERT, ALERT] }),
+        _ => None,
+    }
+}
+
+/// An icon of ours on the map: what the game knows it by, what it is and where, its text, and when
+/// it was made.
+#[derive(Clone, Debug, PartialEq)]
+struct Made {
+    icon: u32,
+    kind: Kind,
+    at: [f32; 3],
+    name: String,
+    since: u64,
+}
+
+/// The rows of the list beside the map, in their order, for someone at `me`.
+fn rows<'a>(all: impl Iterator<Item = &'a Made>, me: [f32; 2]) -> Vec<u32> {
+    let far = |m: &Made| (m.at[0] - me[0]).hypot(m.at[1] - me[1]);
+    let mut by: BTreeMap<u8, (usize, Vec<&Made>)> = BTreeMap::new();
+    for m in all {
+        if let Some((rank, most)) = row(m.kind) {
+            by.entry(rank).or_insert((most, Vec::new())).1.push(m);
+        }
+    }
+    let mut out = Vec::new();
+    for (rank, (most, mut of)) in by {
+        if rank < 4 {
+            // These have names: by name, the home before its garage. Who to see first, then his people.
+            of.sort_by(|a, b| a.name.len().min(8).cmp(&b.name.len().min(8)).then_with(|| a.name.cmp(&b.name)));
+        }
+        if of.len() > most || rank >= 4 {
+            of.sort_by(|a, b| far(a).total_cmp(&far(b)));
+        }
+        out.extend(of.into_iter().take(most).map(|m| m.icon));
+    }
+    out
+}
+
+/// What is to be taken out of the list and put in it, in order, to go from `was` to `want`: what
+/// both start with stays, so that one's own homes are not touched at each move.
+fn moves(was: &[u32], want: &[u32]) -> VecDeque<(u32, bool)> {
+    let same = was.iter().zip(want).take_while(|(a, b)| a == b).count();
+    was[same..].iter().map(|&i| (i, false)).chain(want[same..].iter().map(|&i| (i, true))).collect()
 }
 
 /// What the game's own categories are of ours.
@@ -422,6 +574,8 @@ pub(crate) type Sign = (Kind, [f32; 3], String);
 static HOMES: Mutex<(bool, Vec<Sign>)> = Mutex::new((false, Vec::new()));
 /// The fence's and his people's, in the city with them.
 static FENCE: Mutex<Vec<Sign>> = Mutex::new(Vec::new());
+/// Jason and Lucia's, with them.
+static DEAL: Mutex<Option<Sign>> = Mutex::new(None);
 /// What a raid shows ([`crate::raid`]): they blink, and everything else stays.
 static RAID: Mutex<Vec<Sign>> = Mutex::new(Vec::new());
 /// Shown and hidden for so long each.
@@ -459,10 +613,23 @@ pub(crate) struct Mark {
     pub sign: Sign,
 }
 
-static HAULS: Mutex<(bool, Vec<Mark>)> = Mutex::new((false, Vec::new()));
+/// Whether they changed, those of the deliveries, and the player's own bags on the ground.
+static HAULS: Mutex<(bool, Vec<Mark>, Vec<Mark>)> = Mutex::new((false, Vec::new(), Vec::new()));
 
 pub(crate) fn set_hauls(all: Vec<Mark>) {
-    *HAULS.lock().unwrap_or_else(|e| e.into_inner()) = (true, all);
+    let mut hauls = HAULS.lock().unwrap_or_else(|e| e.into_inner());
+    (hauls.0, hauls.1) = (true, all);
+}
+
+/// Their numbers are below 0: none is a delivery's.
+pub(crate) fn set_bags(all: Vec<Mark>) {
+    let mut hauls = HAULS.lock().unwrap_or_else(|e| e.into_inner());
+    (hauls.0, hauls.2) = (true, all);
+}
+
+pub(crate) fn set_deal(at: Option<[f32; 3]>) {
+    *DEAL.lock().unwrap_or_else(|e| e.into_inner()) = at.map(|at| (Kind::Deal, at, Kind::Deal.label().to_string()));
+    HOMES.lock().unwrap_or_else(|e| e.into_inner()).0 = true;
 }
 
 pub(crate) fn set_fence(him: Option<[f32; 3]>, people: impl Iterator<Item = [f32; 3]>) {
@@ -475,10 +642,10 @@ pub(crate) fn set_fence(him: Option<[f32; 3]>, people: impl Iterator<Item = [f32
 }
 
 pub(crate) struct Atlas {
-    hauls_made: Vec<(Mark, u32)>,
+    hauls_made: Vec<(Mark, u32, u64)>,
     /// The signs of homes still to put on the map, and those that are.
     homes: VecDeque<Sign>,
-    homes_made: Vec<u32>,
+    homes_made: Vec<Made>,
     raid_made: Vec<u32>,
     /// The kinds an icon of was described in the log.
     said_of: HashSet<Kind>,
@@ -507,9 +674,19 @@ pub(crate) struct Atlas {
     systems_said: bool,
     /// Ours still to make; `None`: not looked yet.
     icons: Option<VecDeque<(Kind, [f32; 3])>>,
-    made: Vec<u32>,
+    made: Vec<Made>,
     sprites: HashMap<Kind, Option<Sprite>>,
     letter: Letter,
+    legend: Legend,
+    dress_at: u64,
+    /// The icons in the list beside the map, in their order, and what is still to be changed there.
+    listed: Vec<u32>,
+    rows: VecDeque<(u32, bool)>,
+    /// When the list is looked at again, and where the player was when it was made; `None`: the
+    /// icons changed since.
+    rows_at: u64,
+    rows_from: Option<[f32; 2]>,
+    rows_said: bool,
 }
 
 /// An icon the game has, and whether there is a pin behind it.
@@ -522,6 +699,13 @@ struct Sprite {
 impl Atlas {
     pub(crate) fn new(tables: Tables) -> Atlas {
         Atlas {
+            legend: Legend::at(tables.base, tables.icons),
+            dress_at: 0,
+            listed: Vec::new(),
+            rows: VecDeque::new(),
+            rows_at: 0,
+            rows_from: None,
+            rows_said: false,
             tables,
             places_at: 0,
             queue: VecDeque::new(),
@@ -600,10 +784,12 @@ impl Atlas {
             self.open_places(command);
         }
         if up >= ICONS_AFTER_MS && self.queue.is_empty() && self.survey.is_empty() && now < self.places_at {
-            self.own_icons(command);
-            self.home_icons(command);
-            self.haul_icons(command);
+            self.own_icons(now, command);
+            self.home_icons(now, command);
+            self.haul_icons(now, command);
             self.raid_icons(now, command);
+            self.dress(now);
+            self.list(now, command);
         }
     }
 
@@ -749,7 +935,7 @@ impl Atlas {
         }
     }
 
-    fn own_icons(&mut self, command: Command) {
+    fn own_icons(&mut self, now: u64, command: Command) {
         if self.icons.is_none() {
             let Some(pool) = self.tables.icons else { return };
             let mut xy = vec![[0f32; 2]; MAX_ICONS];
@@ -762,7 +948,7 @@ impl Atlas {
             }
             xy.truncate(n as usize);
             for old in std::mem::take(&mut self.made) {
-                remove(command, old);
+                self.take_off(command, old.icon);
             }
             let list = wanted(&xy);
             tracing::info!("online: the map shows {n} icons; {} of ours to add", list.len());
@@ -770,8 +956,9 @@ impl Atlas {
         }
         for _ in 0..ICONS_PER_FRAME {
             let Some((kind, at)) = self.icons.as_mut().and_then(VecDeque::pop_front) else { return };
-            if let Some(icon) = self.icon(command, kind, at) {
-                self.made.push(icon);
+            if let Some(icon) = self.icon(command, kind, at, kind.label()) {
+                self.made.push(Made { icon, kind, at, name: kind.label().into(), since: now });
+                self.rows_from = None;
                 self.show_one(kind, icon);
             }
             if self.icons.as_ref().is_some_and(VecDeque::is_empty) {
@@ -795,17 +982,20 @@ impl Atlas {
     }
 
     /// The icons of the homes, made again when one changed.
-    fn home_icons(&mut self, command: Command) {
-        {
+    fn home_icons(&mut self, now: u64, command: Command) {
+        let gone = {
             let mut homes = HOMES.lock().unwrap_or_else(|e| e.into_inner());
             if std::mem::take(&mut homes.0) {
                 let heist = HEIST.lock().unwrap_or_else(|e| e.into_inner());
-                let fence = FENCE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let fence = FENCE.lock().unwrap_or_else(|e| e.into_inner()).clone().into_iter().chain(DEAL.lock().unwrap_or_else(|e| e.into_inner()).clone());
                 self.homes = if heist.is_empty() { homes.1.iter().cloned().chain(fence).collect() } else { heist.iter().cloned().collect() };
-                for old in std::mem::take(&mut self.homes_made) {
-                    remove(command, old);
-                }
+                std::mem::take(&mut self.homes_made)
+            } else {
+                Vec::new()
             }
+        };
+        for old in gone {
+            self.take_off(command, old.icon);
         }
         for _ in 0..ICONS_PER_FRAME {
             let Some((kind, at, name)) = self.homes.pop_front() else { return };
@@ -813,37 +1003,39 @@ impl Atlas {
                 self.homes.push_back((kind, at, name));
                 return;
             }
-            if let Some(icon) = self.icon(command, kind, at) {
-                named(command, icon, &name);
-                self.homes_made.push(icon);
+            let name = title(kind, &name);
+            if let Some(icon) = self.icon(command, kind, at, &name) {
+                self.homes_made.push(Made { icon, kind, at, name, since: now });
+                self.rows_from = None;
+                // Its look at once, not in half a second.
+                self.dress_at = now;
             }
         }
     }
 
-    fn haul_icons(&mut self, command: Command) {
+    fn haul_icons(&mut self, now: u64, command: Command) {
         let all = {
             let mut hauls = HAULS.lock().unwrap_or_else(|e| e.into_inner());
             if !std::mem::take(&mut hauls.0) {
                 return;
             }
-            hauls.1.clone()
+            [hauls.1.as_slice(), &hauls.2].concat()
         };
         let made = std::mem::take(&mut self.hauls_made);
-        let (stay, go): (Vec<_>, Vec<_>) = made.into_iter().partition(|(m, _)| all.iter().any(|n| (n.id, n.sign.0) == (m.id, m.sign.0)));
-        go.into_iter().for_each(|(_, icon)| remove(command, icon));
+        let (stay, go): (Vec<_>, Vec<_>) = made.into_iter().partition(|(m, ..)| all.iter().any(|n| (n.id, n.sign.0) == (m.id, m.sign.0)));
+        go.into_iter().for_each(|(_, icon, _)| remove(command, icon));
         self.hauls_made = stay;
         for mark in all {
             let (kind, at, name) = &mark.sign;
-            if let Some((was, icon)) = self.hauls_made.iter_mut().find(|m| m.0.id == mark.id) {
+            if let Some((was, icon, _)) = self.hauls_made.iter_mut().find(|m| m.0.id == mark.id) {
                 let v = vector_cells(*at);
                 let _ = command(id::SET_BLIP_COORDS.hash, &[*icon as u64, v[0], v[1]]);
                 if was.sign.2 != *name {
                     named(command, *icon, name);
                 }
                 *was = mark;
-            } else if let Some(icon) = self.icon(command, *kind, *at) {
-                named(command, icon, name);
-                self.hauls_made.push((mark, icon));
+            } else if let Some(icon) = self.icon(command, *kind, *at, name) {
+                self.hauls_made.push((mark, icon, now));
             }
         }
     }
@@ -859,16 +1051,81 @@ impl Atlas {
         }
         let all = if shows { RAID.lock().unwrap_or_else(|e| e.into_inner()).clone() } else { Vec::new() };
         for (kind, at, name) in all {
-            if let Some(icon) = self.icon(command, kind, at) {
-                named(command, icon, &name);
+            if let Some(icon) = self.icon(command, kind, at, &name) {
                 self.raid_made.push(icon);
             }
         }
     }
 
-    fn icon(&mut self, command: Command, kind: Kind, at: [f32; 3]) -> Option<u32> {
+    /// Takes an icon off the map, and off the list first.
+    fn take_off(&mut self, command: Command, icon: u32) {
+        self.rows.retain(|r| r.0 != icon);
+        if let Some(i) = self.listed.iter().position(|&l| l == icon) {
+            self.listed.remove(i);
+            let _ = self.legend.list(&[(icon, false)]);
+        }
+        self.rows_from = None;
+        remove(command, icon);
+    }
+
+    /// The looks the game's styles do not give: a convoy's every frame, for it beats.
+    fn dress(&mut self, now: u64) {
+        let mut all: Vec<(u32, Look)> =
+            self.hauls_made.iter().filter_map(|(m, icon, since)| Some((*icon, look(m.sign.0, &m.sign.2, now.saturating_sub(*since))?))).collect();
+        if now >= self.dress_at {
+            self.dress_at = now + DRESS_EVERY_MS;
+            all.extend(self.homes_made.iter().filter_map(|m| Some((m.icon, look(m.kind, &m.name, now.saturating_sub(m.since))?))));
+        }
+        let Some(done) = self.legend.dress(&all) else { return };
+        for ((icon, _), is) in all.iter().zip(&done) {
+            // For the log, once: the game's own take its time.
+            if let Some(m) = self.homes_made.iter().find(|m| m.icon == *icon && (*is == Dressed::Yes || now.saturating_sub(m.since) > 5_000))
+                && self.said_of.insert(m.kind)
+            {
+                tracing::info!("online: icon {}: {OURS_TIMES} times the game's size, blue, at every zoom: {is:?}", m.kind.label());
+            }
+        }
+    }
+
+    /// The list beside the map: what it is to hold is worked out once the icons are all there and
+    /// when the player is elsewhere, and it is changed a few rows a frame.
+    fn list(&mut self, now: u64, command: Command) {
+        if self.rows.is_empty() {
+            let busy = !self.homes.is_empty() || self.icons.as_ref().is_none_or(|i| !i.is_empty());
+            if busy || now < self.rows_at || !self.legend.lists() {
+                return;
+            }
+            self.rows_at = now + ROWS_EVERY_MS;
+            let ped = command(id::PLAYER_PED_ID.hash, &[]).filter(|r| r[0] != 0 || r[1] != 0);
+            let Some(at) = ped.and_then(|p| command(id::GET_ENTITY_COORDS.hash, &[p[0], p[1], 0])).map(|r| vector_from(&r)) else { return };
+            let me = [at[0], at[1]];
+            if !me.iter().all(|c| c.is_finite()) || self.rows_from.is_some_and(|f| (f[0] - me[0]).hypot(f[1] - me[1]) < ROWS_FAR) {
+                return;
+            }
+            self.rows_from = Some(me);
+            self.rows = moves(&self.listed, &rows(self.homes_made.iter().chain(&self.made), me));
+        }
+        let some: Vec<(u32, bool)> = self.rows.iter().take(ROWS_PER_FRAME).copied().collect();
+        let Some(done) = self.legend.list(&some) else { return };
+        self.rows.drain(..some.len());
+        for ((icon, on), done) in some.into_iter().zip(done) {
+            match on {
+                true if done => self.listed.push(icon),
+                true => {}
+                false => self.listed.retain(|&l| l != icon),
+            }
+        }
+        if self.rows.is_empty() && !std::mem::replace(&mut self.rows_said, true) {
+            tracing::info!("online: {} of our icons in the list beside the map", self.listed.len());
+        }
+    }
+
+    fn icon(&mut self, command: Command, kind: Kind, at: [f32; 3], name: &str) -> Option<u32> {
         let v = vector_cells(at);
-        let icon = command(id::BLIP_ADD_FOR_COORDS.hash, &[STYLE_SHOP as u64, v[0], v[1]])?[0] as u32;
+        // Where its look cannot be given, it is as the others are.
+        let far = look(kind, name, 0).is_some() && self.legend.dresses();
+        let base = if far { STYLE_FAR } else { STYLE_SHOP };
+        let icon = command(id::BLIP_ADD_FOR_COORDS.hash, &[base as u64, v[0], v[1]])?[0] as u32;
         if icon == 0 || !command(id::DOES_BLIP_EXIST.hash, &[icon as u64]).is_some_and(|r| r[0] & 0xFF != 0) {
             return None;
         }
@@ -877,11 +1134,12 @@ impl Atlas {
         let sprite = letter.map(|hash| Sprite { hash, pin: false }).or_else(|| *self.sprites.entry(kind).or_insert_with(|| tables.sprite(kind)));
         if let Some(sprite) = sprite {
             let _ = command(id::SET_BLIP_SPRITE.hash, &[icon as u64, sprite.hash as u64, 1]);
-            if let Some(style) = if letter.is_some() { Some(OWN) } else { style(kind, sprite.pin) } {
+            let colour = if letter.is_some() { Some(OWN) } else { style(kind, sprite.pin) };
+            if let Some(style) = if far { Some(NOT_ON_THE_EDGE) } else { colour } {
                 let _ = command(id::BLIP_ADD_MODIFIER.hash, &[icon as u64, style as u64]);
             }
         }
-        named(command, icon, kind.label());
+        named(command, icon, name);
         Some(icon)
     }
 }
@@ -1135,6 +1393,7 @@ mod tests {
             assert_eq!([style(k, true), style(k, false)], BLUE.map(Some));
         }
         assert_eq!([style(Kind::Fence, true), style(Kind::Fence, false)], PINK.map(Some));
+        assert_eq!([style(Kind::Deal, true), style(Kind::Deal, false)], PINK.map(Some));
         for k in [Kind::Guns, Kind::Cars, Kind::Police, Kind::Clothes, Kind::Home(Whose::Other)] {
             assert_eq!([style(k, true), style(k, false)], [None, Some(WHITE)], "a shop keeps the game's colour");
         }
@@ -1162,9 +1421,103 @@ mod tests {
             }
             Some([7, 0, 0, 0])
         };
-        assert_eq!(a.icon(&mut command, Kind::Jeweller, [1.0, 2.0, 3.0]), Some(7));
+        assert_eq!(a.icon(&mut command, Kind::Jeweller, [1.0, 2.0, 3.0], Kind::Jeweller.label()), Some(7));
         remove(&mut command, 7);
         assert_eq!(name, "Bijouterie");
-        assert_eq!(a.icon(&mut |_, _| Some([0; 4]), Kind::Bank, [0.0; 3]), None, "refused");
+        assert_eq!(a.icon(&mut |_, _| Some([0; 4]), Kind::Bank, [0.0; 3], "Banque"), None, "refused");
+    }
+
+    fn made(icon: u32, kind: Kind, x: f32, name: &str) -> Made {
+        Made { icon, kind, at: [x, 0.0, 0.0], name: title(kind, name), since: 0 }
+    }
+
+    #[test]
+    fn the_list_beside_the_map_has_ours_first_then_the_nearest_of_each_kind() {
+        let (ours, sale) = (Kind::Home(Whose::Ours), Kind::Home(Whose::Sale));
+        let mut all = vec![
+            made(1, Kind::Bank, 900.0, "Banque"),
+            made(2, sale, 5.0, "Maison · Rive (à vendre)"),
+            made(3, Kind::Parking(Whose::Ours), 8_000.0, "Garage · Quai"),
+            made(4, Kind::Fence, 50.0, "Contact de Yasmani"),
+            made(5, Kind::Fence, 9_000.0, "Yasmani"),
+            made(6, ours, 8_000.0, "Base · Quai (base de ton groupe)"),
+            made(7, Kind::Jeweller, 1.0, "Bijouterie"),
+            made(8, Kind::Bank, 100.0, "Banque"),
+            made(9, Kind::Deal, 700.0, "Jason et Lucia"),
+        ];
+        all.extend((0..40).map(|i| made(100 + i, Kind::Grocery, 400.0 - i as f32, "Supérette")));
+        assert_eq!(rows(all.iter(), [0.0, 0.0]), [3, 6, 5, 4, 9, 2, 8, 1, 7, 139, 138]);
+        assert_eq!(rows(all.iter(), [900.0, 0.0])[6..8], [1, 8], "the nearest first, from elsewhere too");
+        assert!(all.iter().all(|m| row(m.kind).is_some()));
+    }
+
+    #[test]
+    fn what_moves_or_is_another_s_is_never_listed() {
+        for kind in [Kind::Convoy, Kind::Heap, Kind::Exit, Kind::Machine, Kind::Home(Whose::Other), Kind::Parking(Whose::Other)] {
+            assert_eq!(row(kind), None, "{kind:?}");
+        }
+        for (kind, _) in PLACES {
+            assert_eq!(row(*kind).is_some(), *kind != Kind::Machine, "every kind of place of the map has its rows: {kind:?}");
+        }
+    }
+
+    #[test]
+    fn the_list_is_changed_from_the_first_row_that_differs() {
+        let go = |was: &[u32], want: &[u32]| Vec::from(moves(was, want));
+        assert_eq!(go(&[], &[1, 2]), [(1, true), (2, true)]);
+        assert_eq!(go(&[1, 2, 3], &[1, 2, 3]), []);
+        assert_eq!(go(&[1, 2, 3, 4], &[1, 2, 4]), [(3, false), (4, false), (4, true)], "the order is that of the rows");
+        assert_eq!(go(&[1, 2], &[]), [(1, false), (2, false)]);
+    }
+
+    #[test]
+    fn a_home_says_whose_it_is_first() {
+        let t = |kind, name| title(kind, name);
+        let (ours, sale) = (Kind::Home(Whose::Ours), Kind::Home(Whose::Sale));
+        assert_eq!(t(ours, "Maison · Rive (chez toi)"), "Chez toi · Maison · Rive");
+        assert_eq!(t(ours, "Base · Quai (base de ton groupe)"), "Ton groupe · Base · Quai");
+        assert_eq!(t(ours, "Immeuble · Nord (ton appart : 4)"), "Chez toi · Immeuble · Nord (ton appart : 4)");
+        assert_eq!(t(sale, "Entrée · Sud (à louer)"), "À louer · Entrée · Sud");
+        assert_eq!(t(Kind::Parking(Whose::Sale), "Garage · Sud"), "À vendre · Garage · Sud");
+        assert_eq!(t(Kind::Home(Whose::Other), "Sortie"), "Sortie");
+    }
+
+    #[test]
+    fn our_homes_are_blue_and_as_big_as_the_others_and_only_the_others_convoys_beat() {
+        for k in [Kind::Home(Whose::Ours), Kind::Parking(Whose::Ours)] {
+            let l = look(k, "Chez toi", 9).unwrap();
+            assert!(l.times == 1.0 && l.paint == [INK, SKY], "{l:?}");
+        }
+        for k in [Kind::Home(Whose::Sale), Kind::Bank, Kind::Fence, Kind::Heap, Kind::Guns] {
+            assert_eq!(look(k, "Livraison, vue ici", 9), None, "{k:?} keeps the game's");
+        }
+        assert_eq!(look(Kind::Convoy, "Ta livraison", 9), None);
+        let size = |age| look(Kind::Convoy, "Livraison, vue ici", age).unwrap().times;
+        assert!(size(0) > 3.0, "it lands");
+        let (low, high) = (500..5_500).step_by(16).map(size).fold((9.0f32, 0.0f32), |(l, h), s| (l.min(s), h.max(s)));
+        assert!(low > 1.25 && high < 2.35 && high - low > 0.9, "then beats: {low} to {high}");
+        assert!((0..9_999).all(|a| (0.1..=4.0).contains(&size(a))), "what the game side takes");
+    }
+
+    /// In another build than the known one: the icon is the one it was before.
+    #[test]
+    fn where_its_look_cannot_be_given_a_home_keeps_the_games_blue() {
+        let mut a = Atlas::new(Tables { base: 0, places: None, icons: None });
+        let mut base = Vec::new();
+        let icon = a.icon(
+            &mut |hash, args| {
+                if hash == id::BLIP_ADD_FOR_COORDS.hash {
+                    base.push(args[0] as u32);
+                }
+                Some([7, 0, 0, 0])
+            },
+            Kind::Home(Whose::Ours),
+            [0.0; 3],
+            "Chez toi",
+        );
+        assert_eq!((icon, base), (Some(7), vec![STYLE_SHOP]));
+        assert_eq!([joaat("blip_style_safehouse"), joaat("blip_style_mission")], [STYLE_FAR, 0x63B8_3205]);
+        a.list(9_999_999, &mut |_, _| unreachable!("no list in this build"));
+        assert!(a.listed.is_empty());
     }
 }

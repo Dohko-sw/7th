@@ -12,7 +12,7 @@ import Choice from '@/parts/Choice.vue'
 import Slide from '@/parts/Slide.vue'
 import Switch from '@/parts/Switch.vue'
 import { act, byKey, favour, favourites, furnish, metres, open, picture, pictures, recent, search, set, stock, studio, take } from '@/store'
-import { CUTS, FLIGHT, LIGHTS, brush, coat, cutting, hex, lay, pot, potted, rgb, stairs, surface, way, zone, type Tab } from './brush'
+import { CUTS, FLIGHT, LIGHTS, brush, coat, cutting, hex, lay, pot, potted, raise, rgb, stairs, surface, way, zone, type Tab } from './brush'
 import FlightDrawing from './Flight.vue'
 import Opening from './Opening.vue'
 import Preview from './Preview.vue'
@@ -48,7 +48,13 @@ function hold(kind: (typeof TOOLS)[number]['kind']): void {
     ;[brush.tab, shut.value] = ['finishes', false]
     return lay()
   }
-  if (kind === 'hollow') return hollow()
+  if (kind === 'hollow') {
+    // On the ground there is nothing to cut: it is made whole, or the one above is cut.
+    if (props.view.storey) return hollow()
+    if (props.view.storeys === 1) return void (raise.what = 'mezzanine')
+    act({ do: 'storey', to: 1 })
+    return hollow()
+  }
   take(kind === 'stair' ? { kind, ...stairs } : kind === 'room' ? { kind, is: 'other' } : { kind })
 }
 /** The hole in hand becomes this. */
@@ -57,7 +63,7 @@ function hollow(cut = cutting.cut): void {
   take({ kind: 'hollow', layer: 'void', cut })
 }
 /** The stairs in hand become these. */
-function climb(to: { flight?: Flight; wide?: number }): void {
+function climb(to: { flight?: Flight; wide?: number; ladder?: boolean }): void {
   Object.assign(stairs, to)
   take({ kind: 'stair', ...stairs })
 }
@@ -104,7 +110,7 @@ watch(
     }
     else if (t.kind === 'light') brush.tab = 'lights'
     else if (t.kind === 'item') brush.tab = 'furniture'
-    else if (t.kind === 'stair') [stairs.flight, stairs.wide] = [t.flight, t.wide]
+    else if (t.kind === 'stair') [stairs.flight, stairs.wide, stairs.ladder] = [t.flight, t.wide, t.ladder]
   },
 )
 watch(
@@ -257,12 +263,13 @@ const missing = computed(() => studio.value.of - studio.value.done)
       </div>
     </section>
     <section v-else-if="view.tool.kind === 'stair'" class="aid" :class="{ low: shut }" data-own>
-      <h2>Escalier</h2>
-      <p class="soft">Choisis sa forme, puis clique dans une pièce pour le poser.</p>
-      <div class="flights" role="radiogroup">
-        <FlightDrawing v-for="f in FLIGHT" :key="f.is" :flight="f.is" :label="f.label" :on="view.tool.flight === f.is" @click="climb({ flight: f.is })" />
+      <h2>{{ view.tool.ladder ? 'Échelle' : 'Escalier' }}</h2>
+      <p class="soft">Choisis sa forme, puis clique dans une pièce.</p>
+      <div class="flights four" role="radiogroup">
+        <FlightDrawing v-for="f in FLIGHT" :key="f.is" :flight="f.is" :label="f.label" :on="!view.tool.ladder && view.tool.flight === f.is" @click="climb({ flight: f.is, ladder: false })" />
+        <FlightDrawing flight="ladder" label="Échelle" :on="view.tool.ladder" @click="climb({ ladder: true })" />
       </div>
-      <Slide label="Largeur" :value="view.tool.wide" :min="FLIGHTS[0]" :max="FLIGHTS[1]" :step="5" :says="metres" @set="(wide) => climb({ wide })" />
+      <Slide v-if="!view.tool.ladder" label="Largeur" :value="view.tool.wide" :min="FLIGHTS[0]" :max="FLIGHTS[1]" :step="5" :says="metres" @set="(wide) => climb({ wide })" />
     </section>
   </Transition>
   <div class="shelf" :class="{ shut }">
@@ -800,6 +807,9 @@ li:hover .star,
   grid-template-columns: repeat(3, 1fr);
   gap: 0.5rem;
   margin: 0.875rem 0 1rem;
+}
+.four {
+  grid-template-columns: repeat(4, 1fr);
 }
 .hints span {
   display: flex;

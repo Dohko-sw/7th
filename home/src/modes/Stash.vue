@@ -188,7 +188,7 @@ onUnmounted(() => {
                 @keydown.enter="choose(s.is, g)"
               >
                 <b v-if="count(g)">{{ count(g) }}</b>
-                <GoodPicture :kind="g.kind" />
+                <GoodPicture :kind="g.kind" :name="g.name" :photo="g.photo" />
                 <span class="name" :class="{ long: !g.weapon }">{{ g.name }}</span>
                 <span v-if="g.weapon && rounds(g)" class="rounds">{{ rounds(g) }}</span>
               </button>
@@ -200,7 +200,7 @@ onUnmounted(() => {
       <footer>
         <template v-if="now">
           <div class="what">
-            <GoodPicture :kind="now.good.kind" />
+            <GoodPicture :kind="now.good.kind" :name="now.good.name" :photo="now.good.photo" />
             <p class="one-line">{{ now.good.name }}</p>
           </div>
           <template v-if="now.top > 1">
@@ -217,7 +217,7 @@ onUnmounted(() => {
       </footer>
     </template>
     <Teleport to="body">
-      <div v-if="pulled" class="pulled" :style="{ left: `${pulled.x}px`, top: `${pulled.y}px` }"><GoodPicture :kind="pulled.good.kind" /></div>
+      <div v-if="pulled" class="pulled" :style="{ left: `${pulled.x}px`, top: `${pulled.y}px` }"><GoodPicture :kind="pulled.good.kind" :name="pulled.good.name" :photo="pulled.good.photo" /></div>
     </Teleport>
   </Sheet>
 </template>

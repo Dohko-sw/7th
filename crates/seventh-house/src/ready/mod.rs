@@ -19,7 +19,7 @@ mod walk;
 use std::collections::BTreeSet;
 
 use crate::act;
-use crate::catalogue::key;
+use crate::catalogue::{self, key};
 use crate::edit::body::{Body, Size};
 use crate::hollow::Hollow;
 use crate::plan::{Flight, Hole, Item, Light, Opening, Plan, Room as Closed, SLAB, Stair, Stash, Wall};
@@ -79,6 +79,8 @@ const DOORWAY: i32 = 90;
 const AROUND: i32 = 45;
 /// What outside walls wear on the side no one sees.
 const PLASTER: &str = "Plâtre blanc";
+/// What lies on a unit can go a little over the next one, whose top is not quite as high.
+const LIES: f64 = 2.0;
 /// What lies on the floor and one walks over, or hangs over the heads.
 const LOW: f64 = 15.0;
 const OVER: f64 = 195.0;
@@ -252,7 +254,7 @@ const fn floor(height: i32, rooms: &'static [Room], gaps: &'static [Gap]) -> Flo
 
 /// The middle of the rectangle they take, and which way one goes up: to the north at 0.
 const fn stairs(at: [i32; 2], turn: i32, flight: Flight, wide: i32) -> Stair {
-    Stair { at, turn, flight, wide, finish: 0 }
+    Stair { at, turn, flight, wide, finish: 0, ladder: false }
 }
 
 const WARM: [u8; 3] = [255, 232, 204];
@@ -393,6 +395,9 @@ fn ends(s: &Stair, rise: i32) -> [[i32; 2]; 2] {
     let (x, y) = (unit(c[0], c[1], w), unit(c[0], c[3], h));
     let at = |a: f64, b: f64| [0, 1].map(|i| (c[0][i] + x[i] * a + y[i] * b).round() as i32);
     let (half, off) = (f64::from(s.wide) * 0.5, f64::from(AROUND + 5));
+    if s.ladder {
+        return [at(w * 0.5, -off), at(w * 0.5, h + off)];
+    }
     match s.flight {
         Flight::Straight => [at(half, -off), at(half, h + off)],
         Flight::Quarter => [at(w - half, -off), at(-off, h - half)],
@@ -459,7 +464,7 @@ impl Ground<'_> {
 
     #[allow(clippy::too_many_arguments)]
     fn put(&self, (name, put): Piece, n: usize, room: &Rect, size: &impl Fn(u64) -> Size, out: bool, stood: &mut Vec<Stood>, before: &mut Before, laid: &mut Laid) {
-        let model = key(&format!("prop_am_{name}"));
+        let model = self::model(name);
         let mut b = Body { at: [0.0; 2], z: 0.0, turn: 0.0, size: size(model) };
         // Its own point can be anywhere in its box.
         b.z = f64::from(-b.size.min[2]).max(0.0);
@@ -577,7 +582,7 @@ impl Ground<'_> {
             && room.holds(&rect)
             && b.top() < f64::from(self.height)
             && !self.free.iter().any(|f| f.meets(&rect))
-            && !stood.iter().any(|o| o.rect.meets(&rect) && !own(o) && !(o.hung && (o.body.bottom() > b.top() || b.bottom() > o.body.top())));
+            && !stood.iter().any(|o| o.rect.meets(&rect) && !own(o) && !(o.hung && (o.body.bottom() + LIES > b.top() || b.bottom() + LIES > o.body.top())));
         if matches!(put, Back(..) | Free(..) | Then(..)) {
             (before.main, before.there) = (Some(b), fits);
         }
@@ -609,6 +614,11 @@ impl Ground<'_> {
             on && z[0] < f64::from(g.sill + g.high) && z[1] > f64::from(g.sill)
         })
     }
+}
+
+/// Of a piece as it is named here: the game's without what they all begin with, ours as they are.
+fn model(name: &str) -> u64 {
+    if name.starts_with("7th_") { catalogue::all().iter().find(|o| o.model == name).map_or(0, |o| o.key) } else { key(&format!("prop_am_{name}")) }
 }
 
 fn item(model: u64, b: &Body) -> Item {

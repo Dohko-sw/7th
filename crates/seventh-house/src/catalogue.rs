@@ -6,6 +6,8 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
+use crate::made;
+
 /// Where an object is in the catalogue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -120,9 +122,17 @@ fn read(line: &'static str) -> Option<Object> {
     })
 }
 
+/// The game's objects, then those of our own ([`made`]).
 pub fn all() -> &'static [Object] {
     static ALL: OnceLock<Vec<Object>> = OnceLock::new();
-    ALL.get_or_init(|| include_str!("../data/catalogue.txt").lines().filter(|l| !l.starts_with('#')).filter_map(read).collect())
+    let games = || include_str!("../data/catalogue.txt").lines().filter(|l| !l.starts_with('#')).filter_map(read);
+    ALL.get_or_init(|| games().chain(made::objects()).collect())
+}
+
+/// The game's alone: what a photo is taken of in it.
+pub fn games() -> &'static [Object] {
+    let all = all();
+    &all[..all.partition_point(|o| !made::is_ours(o.key))]
 }
 
 pub fn find(key: u64) -> Option<&'static Object> {
@@ -188,7 +198,8 @@ mod tests {
     #[test]
     fn every_line_of_the_list_is_an_object_of_its_own() {
         let lines = include_str!("../data/catalogue.txt").lines().filter(|l| !l.starts_with('#')).count();
-        assert_eq!(all().len(), lines, "each line is read");
+        assert_eq!(games().len(), lines, "each line is read");
+        assert!(all()[lines..].iter().all(|o| made::is_ours(o.key)) && all().len() > lines + 50);
         assert!(lines > 1_400, "{lines}");
         for o in all() {
             assert_eq!(find(o.key).map(|f| f.model), Some(o.model));

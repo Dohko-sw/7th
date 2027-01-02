@@ -223,3 +223,33 @@ fn a_locked_street_car_is_opened_with_the_tool_for_it() {
         assert!(hand().text.is_none());
     }
 }
+
+#[test]
+fn without_a_bag_nothing_of_a_jeweller_can_be_broken_or_taken() {
+    let [x, y, z] = rob::JEWELLERS[3];
+    let mut r = Run::new(None, &[]);
+    r.me = [x + 20.0, y, z];
+    r.pass(400);
+    assert!(!r.g.hands_off && hand().note(r.now).is_none(), "in the street in front of it");
+    r.g.facts.inside = true;
+    r.pass(400);
+    assert!(r.g.hands_off, "before anything is broken");
+    assert_eq!(hand().note(r.now), Some((rob::NO_BAG, false)));
+    r.pass(5_000);
+    assert_eq!(hand().note(r.now), None, "said once");
+    r.held = true;
+    r.pass(100);
+    assert_eq!(hand().note(r.now), Some((rob::NO_BAG, false)), "and when the key is pressed");
+    // A bag bought meanwhile, then full, then emptied.
+    for (bills, off) in [(0, false), (15, true), (14, false)] {
+        r.net.kit = Arc::new(Kit { bag: Some(Bag::Small), load: Load([(Loot::Bills, bills)].into()), tools: vec![] });
+        r.pass(400);
+        assert_eq!(r.g.hands_off, off, "{bills}");
+    }
+    r.net.kit = kit(None, &[]);
+    r.pass(400);
+    assert!(r.g.hands_off);
+    (r.me, r.g.facts.inside) = ([x + 90.0, y, z], false);
+    r.pass(400);
+    assert!(!r.g.hands_off, "given back on leaving");
+}

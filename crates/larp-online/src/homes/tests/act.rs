@@ -1,4 +1,4 @@
-use super::super::act::{FEET, HEAD, HIPS};
+use super::super::act::{CHEST, FEET, HEAD, HIPS, NECK};
 use super::*;
 use seventh_house::catalogue::key;
 use seventh_house::plan::{Flight, Item, Stair};
@@ -20,7 +20,7 @@ fn item(model: &str, at: [i32; 2], turn: i32) -> Item {
 /// A sofa along the wall to the north, a bed to the west, a shower to the east, a chair above.
 fn plan() -> Plan {
     let mut plan = Plan { items: vec![item(SOFA, [0, 200], 0), item(BED, [-250, 0], 0), item(SHOWER, [300, 0], 0)], ..Plan::default() };
-    plan.stairs.push(Stair { at: [280, -250], turn: 90, flight: Flight::Half, wide: 80, finish: 5 });
+    plan.stairs.push(Stair { at: [280, -250], turn: 90, flight: Flight::Half, wide: 80, finish: 5, ladder: false });
     plan.put(1, Plan { items: vec![item(CHAIR, [0, 60], 180)], ..Plan::default() });
     plan
 }
@@ -62,7 +62,7 @@ fn is_free(r: &Run) -> bool {
     !r.g.frozen.contains(&me) && !r.g.soft.contains(&me) && !r.g.scenarios.contains_key(&me) && !r.g.clips.contains(&me) && !r.h.is_at_rest()
 }
 
-fn other(r: &mut Run, net: u16, at: [f32; 3]) {
+pub(super) fn other(r: &mut Run, net: u16, at: [f32; 3]) {
     let mut timeline = seventh_proto::Timeline::default();
     timeline.push(1, Pose { pos: at, ..Pose::default() });
     let view = crate::net::RemoteView {
@@ -333,4 +333,231 @@ fn a_storage_before_a_sofa_comes_first_and_one_who_sits_is_left_alone() {
     r.push(&Push::Homes(vec![home(Owner::Me)]));
     r.frames(200);
     assert_eq!(offer().as_deref(), Some("Se lever"));
+}
+
+fn ours(model: &str, at: [i32; 2], turn: i32) -> Item {
+    let key = catalogue::all().iter().find(|o| o.model == model).unwrap().key;
+    Item { model: key, at: [at[0], at[1], 0], turn }
+}
+
+#[test]
+fn hands_are_washed_at_a_sink_of_ours_and_the_second_key_drinks_there() {
+    let plan = Plan { items: vec![ours("7th_kitchen_sink_pale", [0, 200], 0)], ..Plan::default() };
+    let mut r = inside(&plan);
+    let me = r.g.player.unwrap();
+    r.g.facts.health = Some(0.5);
+    // Nothing of it is the game's to measure.
+    go(&mut r, [0, 130], 0.0, 0.0);
+    assert_eq!(offer().as_deref(), Some("Se laver les mains"));
+    let second = Some(desk()).filter(|d| d.change).map(|d| d.other);
+    assert_eq!(second, Some("Boire"));
+    r.act();
+    r.frames(100);
+    assert!(r.g.frozen.contains(&me) && offer().as_deref() == Some("Arrêter") && !desk().change);
+    // It is over by itself.
+    r.frames(400);
+    assert!(is_free(&r) && r.g.facts.health == Some(0.5));
+    press_change(&mut r);
+    r.frames(500);
+    let health = r.g.facts.health.unwrap();
+    assert!(is_free(&r) && (0.54..0.56).contains(&health), "one glass: {health}");
+    // The game has no animation for it: it is done all the same.
+    r.g.no_scenario = [true, true];
+    press_change(&mut r);
+    r.frames(700);
+    assert!(is_free(&r) && r.g.facts.health.unwrap() > 0.58);
+}
+
+#[test]
+fn one_sits_in_a_bath_with_ones_back_to_its_end_and_comes_out_clean() {
+    let plan = Plan { items: vec![ours("7th_bath_tub", [0, 200], 0)], ..Plan::default() };
+    let mut r = inside(&plan);
+    let me = r.g.player.unwrap();
+    // On the ground, the legs before the body.
+    r.g.bones = [(HIPS, [0.0, 0.0, -0.85]), (HEAD, [0.0, -0.2, -0.1]), (FEET[0], [0.1, 0.9, -0.9]), (FEET[1], [-0.1, 0.9, -0.9])].into();
+    go(&mut r, [-30, 125], 0.0, 0.0);
+    assert_eq!(offer().as_deref(), Some("Prendre un bain"));
+    r.act();
+    r.frames(500);
+    let (hips, foot) = (r.g.bone(me, HIPS).unwrap(), r.g.bone(me, FEET[0]).unwrap());
+    assert!((hips[0] - VOID[0] + 0.42).abs() < 0.06 && (0.18..0.3).contains(&(hips[2] - VOID[2])), "{hips:?}");
+    assert!(foot[0] > hips[0] + 0.8 && foot[0] - VOID[0] < 0.6, "the legs along the bath: {foot:?}");
+    assert!(r.g.wet && r.g.washed == 1);
+    r.act();
+    r.frames(80);
+    assert!(is_free(&r) && !r.g.wet);
+}
+
+/// What the objects are made of: boxes from their own point, in metres.
+fn build(r: &mut Run, model: &str, boxes: &[[[f32; 3]; 2]]) {
+    let end = |k: usize, i: usize, f: fn(f32, f32) -> f32| boxes.iter().map(|b| b[i][k]).reduce(f).unwrap();
+    let size = ([0, 1, 2].map(|k| end(k, 0, f32::min)), [0, 1, 2].map(|k| end(k, 1, f32::max)));
+    r.g.sizes.insert(key(model), size);
+    r.g.built.insert(key(model), boxes.to_vec());
+}
+
+/// A deep sofa: a full base, a cushion 47 cm high, and loose ones that come far before its back.
+const DEEP: [[[f32; 3]; 2]; 5] = [
+    [[-1.15, -0.50, 0.03], [1.15, 0.50, 0.30]],
+    [[-0.95, -0.50, 0.30], [0.95, 0.30, 0.47]],
+    [[-1.15, 0.28, 0.0], [1.15, 0.50, 0.95]],
+    [[-0.90, 0.08, 0.47], [0.90, 0.28, 0.98]],
+    [[0.95, -0.50, 0.0], [1.15, 0.50, 0.62]],
+];
+
+/// Someone who leans back as they sit: their shoulders are 25 cm behind their hips, and their feet
+/// under their knees.
+fn leans(r: &mut Run) {
+    r.g.bones = [
+        (HIPS, [0.1, -0.3, -0.3]),
+        (CHEST, [0.1, -0.5, 0.0]),
+        (NECK, [0.1, -0.55, 0.15]),
+        (HEAD, [0.1, -0.55, 0.30]),
+        (FEET[0], [0.0, 0.05, -0.75]),
+        (FEET[1], [0.2, 0.05, -0.75]),
+    ]
+    .into();
+}
+
+/// How far each bone is before the sofa's loose cushions, which look to the south.
+fn before(r: &mut Run, face: f32, tag: u16) -> f32 {
+    let me = r.g.player.unwrap();
+    VOID[1] + face - r.g.bone(me, tag).unwrap()[1]
+}
+
+#[test]
+fn nobody_sits_inside_a_deep_sofa_whatever_they_do_there() {
+    let mut r = inside(&plan());
+    build(&mut r, SOFA, &DEEP);
+    r.frames(60);
+    assert!(r.g.touches > 300 && r.g.touches < 2_000, "{}", r.g.touches);
+    leans(&mut r);
+    r.act();
+    r.frames(400);
+    let me = r.g.player.unwrap();
+    // The cushions' face is at 2.08, the seat's edge at 1.50.
+    let fits = |r: &mut Run| {
+        assert!((r.g.bone(me, HIPS).unwrap()[2] - VOID[2] - 0.57).abs() < 0.04);
+        // The head is over the cushions.
+        let all = [HIPS, CHEST, NECK].map(|t| before(r, 2.08, t));
+        assert!(all[0] > 0.13 && all[1] > 0.07 && all[2] > 0.04, "{all:?}");
+        // The thighs are still on the seat.
+        assert!(before(r, 1.50, HIPS) < -0.15, "{all:?}");
+    };
+    fits(&mut r);
+    let first = r.g.coords[&me];
+    assert!(r.h.seats(first), "others hold the copy there");
+    // One who stands before it is not on it; one as far who is lower sits, moved forward.
+    let stood = stands([0, 115], 0.0);
+    assert!(!r.h.seats(stood) && r.h.seats([stood[0], stood[1], stood[2] - 0.3]));
+    // Another position, whose body is elsewhere from its hips.
+    press_change(&mut r);
+    r.g.bones.insert(CHEST, [0.1, -0.48, 0.0]);
+    r.frames(400);
+    fits(&mut r);
+    r.act();
+    r.frames(80);
+    assert!(is_free(&r));
+    // The next time it is known at once.
+    let cast = r.g.touches;
+    r.frames(60);
+    r.act();
+    r.frames(20);
+    assert!(r.g.touches == cast && near(r.g.coords[&me], first) < 0.05, "{:?} {first:?}", r.g.coords[&me]);
+}
+
+#[test]
+fn feet_go_before_what_fills_the_room_under_a_seat_and_stay_under_a_chair() {
+    let mut r = inside(&plan());
+    build(&mut r, SOFA, &DEEP);
+    r.g.bones.insert(FEET[0], [0.0, 0.02, -0.75]);
+    r.g.bones.insert(FEET[1], [0.2, 0.02, -0.75]);
+    r.frames(60);
+    r.act();
+    r.frames(400);
+    let foot = before(&mut r, 1.50, FEET[0]);
+    assert!(foot > 0.04, "{foot}");
+    r.act();
+    r.frames(80);
+    let bones = r.g.bones.clone();
+    drop(r);
+    let mut other = plan();
+    other.items[0] = item(CHAIR, [0, 160], 0);
+    let mut r = inside(&other);
+    r.g.bones = bones;
+    let chair = [[[-0.23, -0.25, 0.42], [0.23, 0.25, 0.46]], [[-0.23, 0.20, 0.46], [0.23, 0.25, 0.9]], [[-0.23, -0.25, 0.0], [-0.20, -0.22, 0.42]]];
+    build(&mut r, CHAIR, &chair);
+    r.frames(60);
+    r.act();
+    r.frames(400);
+    // 20 before the back, at 1.80: no further.
+    let hips = before(&mut r, 1.80, HIPS);
+    assert!((hips - 0.20).abs() < 0.04, "{hips}");
+}
+
+#[test]
+fn a_seat_is_felt_at_once_by_who_sits_before_it_was_and_guessed_when_no_line_meets_it() {
+    let mut r = inside(&plan());
+    build(&mut r, SOFA, &DEEP);
+    r.frame();
+    r.frame();
+    r.act();
+    r.frames(400);
+    let hips = before(&mut r, 2.08, HIPS);
+    assert!(hips > 0.13, "{hips}");
+    drop(r);
+    let mut r = inside(&plan());
+    build(&mut r, SOFA, &DEEP);
+    r.g.built.clear();
+    r.frames(1_200);
+    assert!(r.g.touches < 600, "it is not asked for ever: {}", r.g.touches);
+    assert_eq!(offer().as_deref(), Some("S'asseoir"));
+    r.act();
+    r.frames(400);
+    let up = r.g.bone(r.g.player.unwrap(), HIPS).unwrap()[2] - VOID[2];
+    assert!((0.48..0.62).contains(&up) && offer().as_deref() == Some("Se lever"), "{up}");
+}
+
+#[test]
+fn who_leans_back_once_seated_is_moved_out_of_the_back_little_by_little() {
+    let mut r = inside(&plan());
+    build(&mut r, SOFA, &DEEP);
+    r.frames(60);
+    r.act();
+    r.frames(400);
+    let me = r.g.player.unwrap();
+    let (was, hips) = (r.g.coords[&me], r.g.bones[&HIPS]);
+    leans(&mut r);
+    assert_eq!(hips, r.g.bones[&HIPS]);
+    let mut last = was;
+    for _ in 0..200 {
+        r.frame();
+        assert!(near(r.g.coords[&me], last) < 0.011, "no jump");
+        last = r.g.coords[&me];
+    }
+    assert!(near(last, was) > 0.05 && before(&mut r, 2.08, NECK) > 0.03);
+}
+
+#[test]
+fn the_other_side_of_a_corner_is_sat_on_facing_its_own_way() {
+    const CORNER: &str = "prop_am_sofa_corner_01a";
+    let mut other = plan();
+    other.items[0] = item(CORNER, [0, 200], 0);
+    let mut r = inside(&other);
+    let boxes = [
+        [[-1.3, 0.0, 0.0], [1.3, 0.9, 0.44]],
+        [[0.4, -0.9, 0.0], [1.3, 0.9, 0.44]],
+        [[-1.3, 0.62, 0.44], [1.3, 0.9, 0.82]],
+        [[1.0, -0.9, 0.44], [1.3, 0.9, 0.82]],
+    ];
+    build(&mut r, CORNER, &boxes);
+    go(&mut r, [-10, 155], 0.0, -FRAC_PI_2);
+    r.frames(80);
+    assert_eq!(offer().as_deref(), Some("S'asseoir"));
+    r.act();
+    r.frames(400);
+    let me = r.g.player.unwrap();
+    let (hips, foot) = (r.g.bone(me, HIPS).unwrap(), r.g.bone(me, FEET[0]).unwrap());
+    // Its back is at 1.00, the seat's edge at 0.40.
+    assert!((hips[0] - VOID[0] - 0.78).abs() < 0.06 && foot[0] - VOID[0] < 0.37, "{hips:?} {foot:?}");
 }

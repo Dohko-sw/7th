@@ -28,7 +28,7 @@ const title = computed(() => {
     case 'entry':
       return 'Arrivée'
     case 'stair':
-      return 'Escalier'
+      return it.value.ladder ? 'Échelle' : 'Escalier'
     case 'stash':
       return 'Point de stockage'
     case 'hollow':
@@ -44,6 +44,7 @@ const about = computed(() => {
     case 'hollow':
       return surface(it.value.area)
     case 'stair':
+      if (it.value.ladder) return 'Approche-toi en visite pour y monter'
       return FLIGHT.find((f) => f.is === (it.value as { flight: string }).flight)?.label ?? ''
     case 'stash':
       return stores.value || 'Tous ouvrent le même stockage'
@@ -124,7 +125,8 @@ const twice = computed(() => it.value && ['item', 'light', 'opening', 'stash', '
 
       <template v-else-if="it?.kind === 'opening'">
         <template v-if="it.hole === 'door' && it.inner">
-          <Switch label="Porte ouverte" :on="it.swing !== null" @set="(on) => set({ what: 'swing', to: on ? 0 : null })" />
+          <Switch label="Avec une porte" :on="it.swing !== null" @set="(on) => set({ what: 'swing', to: on ? 0 : null })" />
+          <Switch v-if="it.swing !== null" label="Fermée au départ" :on="it.shut" @set="(on) => set({ what: 'shut', on })" />
           <button v-if="it.swing !== null" class="button" title="R" @click="set({ what: 'swing', to: ((it.swing ?? 0) + 1) % 4 })"><RotateCw size="1.125rem" />Changer de sens</button>
         </template>
         <div class="styles">
@@ -169,10 +171,11 @@ const twice = computed(() => it.value && ['item', 'light', 'opening', 'stash', '
       </template>
 
       <template v-else-if="it?.kind === 'stair'">
-        <div class="flights" role="radiogroup">
-          <FlightDrawing v-for="f in FLIGHT" :key="f.is" :flight="f.is" :label="f.label" :on="it.flight === f.is" @click="set({ what: 'flight', flight: f.is })" />
+        <div class="flights four" role="radiogroup">
+          <FlightDrawing v-for="f in FLIGHT" :key="f.is" :flight="f.is" :label="f.label" :on="!it.ladder && it.flight === f.is" @click="set({ what: 'flight', flight: f.is, ladder: false })" />
+          <FlightDrawing flight="ladder" label="Échelle" :on="it.ladder" @click="set({ what: 'flight', flight: it.flight, ladder: true })" />
         </div>
-        <Slide label="Largeur" :value="it.wide" :min="FLIGHTS[0]" :max="FLIGHTS[1]" :step="5" :says="cm" @set="(to, live) => set({ what: 'wide', to }, live)" />
+        <Slide v-if="!it.ladder" label="Largeur" :value="it.wide" :min="FLIGHTS[0]" :max="FLIGHTS[1]" :step="5" :says="cm" @set="(to, live) => set({ what: 'wide', to }, live)" />
         <div class="turn">
           <button class="button square" title="Un quart de tour à gauche" @click="act({ do: 'turn', by: 90 })"><RotateCcw size="1.25rem" /></button>
           <Slide label="Orientation" :value="it.turn" :min="-180" :max="180" :step="15" :says="degrees" @set="(to, live) => set({ what: 'turn', to }, live)" />
@@ -304,6 +307,9 @@ small {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 0.375rem;
+}
+.four {
+  grid-template-columns: repeat(2, 1fr);
 }
 .turn {
   display: grid;

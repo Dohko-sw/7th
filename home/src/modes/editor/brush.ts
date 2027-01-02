@@ -36,7 +36,9 @@ export function lay(to: { cut?: Cut; finish?: number } = {}): void {
 /** What the next doors and windows are made of. */
 export const coat = reactive({ leaf: 16, frame: 1 })
 /** The stairs taken in hand next: those of last time. */
-export const stairs = reactive({ flight: 'straight' as Flight, wide: 100 })
+export const stairs = reactive({ flight: 'straight' as Flight, wide: 100, ladder: false })
+/** What is being added over the last storey, until one says by what one goes up to it. */
+export const raise = reactive({ what: null as 'storey' | 'mezzanine' | null })
 /** What is cut out next, and how much higher the ceiling is there. */
 export const cutting = reactive({ cut: 'square' as Cut, up: 20 })
 export const CUTS: { is: Cut; label: string }[] = [

@@ -27,7 +27,7 @@ const full = computed(() => owned.value >= (agency.has?.most ?? 0))
         <button v-if="!it.world" class="black pale" :disabled="agency.busy" @click="visit(it.id)">Visiter</button>
         <Way :at="it.at" class="black pale" />
       </div>
-      <p v-if="it.world" class="about">Elle est ouverte : va la voir sur place.</p>
+      <p v-if="it.world" class="about">Fermée à clé : elle s’ouvre à celui qui l’achète ou la loue.</p>
     </div>
     <div class="foot">
       <p v-if="agency.bad" class="wrong dark">{{ agency.bad }}</p>

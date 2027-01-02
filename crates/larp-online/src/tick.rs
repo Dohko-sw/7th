@@ -356,6 +356,7 @@ pub struct Machine {
     purse: Purse,
     /// What the character owns, on its body and on its way to the server.
     things: crate::things::Keeper,
+    fittings: crate::fittings::Fittings,
     sender: crate::things::Sender,
     marks: crate::marks::Marks,
     wear: crate::wear::Wear,
@@ -377,6 +378,7 @@ pub struct Machine {
     tow: crate::tow::Tow,
     rob: crate::rob::Rob,
     fence: crate::yas::Fence,
+    deal: crate::deal::Deal,
     raid: crate::raid::Raid,
     cleared_at: u64,
     powers: crate::powers::Powers,
@@ -438,6 +440,7 @@ impl Machine {
             saver: Saver::default(),
             purse: Purse::default(),
             things: Default::default(),
+            fittings: Default::default(),
             sender: Default::default(),
             marks: Default::default(),
             wear: Default::default(),
@@ -457,6 +460,7 @@ impl Machine {
             tow: Default::default(),
             rob: Default::default(),
             fence: Default::default(),
+            deal: Default::default(),
             raid: Default::default(),
             cleared_at: 0,
             powers: Default::default(),
@@ -472,6 +476,11 @@ impl Machine {
             stats: Stats::default(),
             my_pos: None,
         }
+    }
+
+    /// After the last error there may be: the player's body is not left held somewhere.
+    pub fn let_go(&mut self, g: &mut impl Game) {
+        self.homes.let_go(g);
     }
 
     /// Whether the player has the world: the story is over and the map key is ours.
@@ -578,6 +587,7 @@ impl Machine {
             crate::phone::close();
             self.shops.forget();
             self.rob.hush();
+            g.hands_off(now, false);
             self.homes.hush();
         }
         self.fight.spared = self.powers.spares() || here.draws;
@@ -756,7 +766,9 @@ impl Machine {
                     self.no_street(g);
                     self.theft.clear(g);
                     self.rob.hush();
+                    g.hands_off(now, false);
                     self.fence.clear(g);
+                    self.deal.clear(g, now);
                 } else if let (Some(at), false) = (self.my_pos, dead) {
                     self.theft.step(g, now, ped, at);
                 }
@@ -839,8 +851,10 @@ impl Machine {
                     if self.heist.is_on() {
                         // What is on the body is lent: nothing of it is told, and their own comes back after.
                         self.things.off();
+                        self.fittings.off();
                     } else {
                         self.belongings(g, now, c.id, ped, net, out);
+                        self.fittings.step(g, now, c.id, ped, self.shops.counter(now), net, out);
                     }
                 } else {
                     // Another body may come under the same handle.
@@ -855,10 +869,12 @@ impl Machine {
                 if !self.plays() {
                     if let (Some(at), false) = (self.my_pos, indoors) {
                         self.fence.step(g, now, at, &net.fence);
+                        self.deal.step(g, now, at, &net.deal, self.homes.things_laid());
                         let mut around = crate::rob::Around { theft: &mut self.theft, cars: &self.cars, deeds: &mut self.deeds };
                         self.rob.step(g, now, ped, at, dead, net, &mut around, out);
                     }
                     self.shops.fence(&net.fence, &net.kit);
+                    self.shops.deal(&net.deal);
                     out.extend(self.shops.step(g, now, ped, &mut self.body, ours, &net.teller).into_iter().map(Outgoing::Call));
                 }
             }
@@ -1079,6 +1095,7 @@ impl Machine {
         self.tow.clear();
         self.rob.world_gone();
         self.fence.world_gone();
+        self.deal.world_gone();
         g.world_gone();
         if self.phase != Phase::Connecting {
             self.phase = Phase::WaitWorld;
@@ -1294,7 +1311,8 @@ impl Machine {
         }
         // On a seat or a bed the body goes nowhere, whatever the game makes of its animation.
         if self.homes.is_at_rest() {
-            return Some(Pose { pos, heading, ..Pose::default() });
+            let flags = if self.homes.climbs() { seventh_proto::F_CLIMB } else { 0 };
+            return Some(Pose { pos, heading, flags, ..Pose::default() });
         }
         Some(Pose { pos, heading, vel, flags: pose_flags(g.gait(ped)), ..Pose::default() })
     }
@@ -1367,11 +1385,17 @@ mod tests {
     use seventh_proto::Timeline;
 
     mod acts;
+    mod guns;
     mod hauls;
+    mod kitchen;
+    mod ladders;
     mod blocks;
+    mod manage;
+    mod doors;
     mod races;
     mod sacks;
     mod robs;
+    mod deals;
     mod raids;
     mod stash;
     mod wheels;
@@ -2389,7 +2413,7 @@ mod tests {
             let mut g = world(&[]);
             g.bag = Some(Default::default());
             let mut p = Player { g, m: Machine::new(&cfg), shared, tx, answers: vec![] };
-            p.g.loaded_models.extend([seventh_proto::wardrobe::JASON, seventh_proto::wardrobe::LUCIA]);
+            p.g.loaded_models.extend([seventh_proto::wardrobe::MAN, seventh_proto::wardrobe::WOMAN]);
             p.m.homes.scene = Some(crate::house::scene::tests::fake().0);
             p.until("welcomed", &mut |p| p.shared.lock().unwrap().state.is_welcomed());
             p.tx.send(Outgoing::Ask { number: 1, ask: Ask::Play { id: character.parse().unwrap() } }).unwrap();
@@ -2453,7 +2477,7 @@ mod tests {
         let server = std::env::var("SEVENTH_TEST_SERVER").expect("SEVENTH_TEST_SERVER");
         let ticket = std::env::var("SEVENTH_TEST_TICKET").expect("SEVENTH_TEST_TICKET");
         let cfg = Config { server, token: crate::config::parse_token(Some(&ticket)).unwrap(), ..cfg() };
-        let look = Look::plain(seventh_proto::wardrobe::LUCIA);
+        let look = Look::plain(seventh_proto::wardrobe::WOMAN);
         struct Player {
             g: FakeGame,
             m: Machine,

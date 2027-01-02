@@ -34,7 +34,7 @@ fn a_building_over_a_server() {
         g.bag = Some(Default::default());
         g.ground = Some(9.0);
         let mut p = Player { g, m: Machine::new(&cfg), shared, tx, told: String::new() };
-        p.g.loaded_models.extend([seventh_proto::wardrobe::JASON, seventh_proto::wardrobe::LUCIA, model]);
+        p.g.loaded_models.extend([seventh_proto::wardrobe::MAN, seventh_proto::wardrobe::WOMAN, model]);
         p.m.homes.scene = Some(crate::house::scene::tests::fake().0);
         p.until("welcomed", &mut |p| p.shared.lock().unwrap().state.is_welcomed());
         p.tx.send(Outgoing::Ask { number: 1, ask: Ask::Play { id: id.parse().unwrap() } }).unwrap();
@@ -60,7 +60,7 @@ fn a_building_over_a_server() {
     let put = Put { what: What::Shell { id: 0, name: "Studio".into() }, at: 0, of: data.len(), data: base64::encode(&data) };
     raw(&p.shared, &p.tx, 900_001, talk::PUT, &put).unwrap();
     let site = Site { garage: Some(at(GARAGE, 0.0)), exit: Some(at(EXIT, 1.0)), ..Site::default() };
-    let sold = Block { kinds: vec![Kind { shell: 1, price: 400 }], bays: vec![BaySold { bay: 1, price: 100 }] };
+    let sold = Block { kinds: vec![Kind { shell: 1, price: 400 }], bays: vec![BaySold { bay: 1, price: 100, ..Default::default() }] };
     let home = HomeEdit { id: 0, shell: 0, door: at([0.0, 0.0], 0.0), name: "Le Mirador".into(), about: String::new(), price: 0, base: Some(false), tier: None, site: Some(site), rent: None, sale: None, block: Some(sold) };
     raw(&p.shared, &p.tx, 900_002, talk::HOME_PUT, &home).unwrap();
 

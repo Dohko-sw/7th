@@ -910,7 +910,7 @@ mod tests {
         let house = |n: i32| {
             let up = across(n, Some(300));
             let mut p = Plan::default();
-            p.stairs.push(Stair { at: [-200, 0], turn: 0, flight: Flight::Half, wide: 80, finish: 1 });
+            p.stairs.push(Stair { at: [-200, 0], turn: 0, flight: Flight::Half, wide: 80, finish: 1, ladder: false });
             p.above.push(Storey::from(Plan { height: 260, lights: vec![], ..up }));
             p
         };

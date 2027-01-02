@@ -158,8 +158,8 @@ pub struct Clothes {
     whole: bool,
 }
 
-/// The title's lock, let go when dropped.
-pub(crate) struct Held(usize);
+/// A lock of the title's, let go when dropped: where the title is, and the lock.
+pub(crate) struct Held(usize, usize);
 
 /// Whether the title's function is there: its own code, or the engine's faster lock put in its
 /// place after the start (`LARP_TTAS_SPINFIX`: a jump over the entry, traps over the rest of it) or,
@@ -174,17 +174,22 @@ fn has_site(base: usize, s: &Site) -> bool {
 impl Held {
     /// `None`: `LOCK` or `UNLOCK` is not what it should be, or it faulted.
     pub(crate) fn take(base: usize) -> Option<Held> {
+        Held::of(base, base + NATIVE_LOCK)
+    }
+
+    /// The same for another lock of that kind, at `lock`.
+    pub(crate) fn of(base: usize, lock: usize) -> Option<Held> {
         if !SITES[..2].iter().all(|s| has_site(base, s)) {
             return None;
         }
-        guarded(base, LOCK, &[(base + NATIVE_LOCK) as u64])?;
-        Some(Held(base))
+        guarded(base, LOCK, &[lock as u64])?;
+        Some(Held(base, lock))
     }
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
-        let _ = guarded(self.0, UNLOCK, &[(self.0 + NATIVE_LOCK) as u64]);
+        let _ = guarded(self.0, UNLOCK, &[self.1 as u64]);
     }
 }
 
@@ -218,7 +223,7 @@ impl Clothes {
             return None;
         }
         self.call(LOCK, &[(self.base + NATIVE_LOCK) as u64])?;
-        let _held = Held(self.base);
+        let _held = Held(self.base, self.base + NATIVE_LOCK);
         f()
     }
 

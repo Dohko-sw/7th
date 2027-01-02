@@ -51,7 +51,7 @@ fn a_vehicle_over_a_server() {
         g.bag = Some(Default::default());
         g.ground = Some(9.0);
         let mut p = Player { g, m: Machine::new(&cfg), shared, tx, told: String::new() };
-        p.g.loaded_models.extend([seventh_proto::wardrobe::JASON, seventh_proto::wardrobe::LUCIA, model]);
+        p.g.loaded_models.extend([seventh_proto::wardrobe::MAN, seventh_proto::wardrobe::WOMAN, model]);
         p.m.homes.scene = Some(crate::house::scene::tests::fake().0);
         p.until("welcomed", &mut |p| p.shared.lock().unwrap().state.is_welcomed());
         p.tx.send(Outgoing::Ask { number: 1, ask: Ask::Play { id } }).unwrap();

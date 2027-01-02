@@ -99,8 +99,16 @@ pub struct Look {
 impl Look {
     /// The person of `model` and nothing else chosen.
     pub fn plain(model: u64) -> Look {
-        let man = wardrobe::person(model).is_none_or(|p| p.man);
+        let man = wardrobe::person(model).map_or(model != wardrobe::LUCIA, |p| p.man);
         Look { man, model, ..Look::default() }
+    }
+
+    /// The same clothes and build on somebody else, when it is somebody nobody may be (any more).
+    pub fn on_someone(self) -> Look {
+        match wardrobe::person(self.model) {
+            Some(_) => self,
+            None => Look { model: if self.man { wardrobe::MAN } else { wardrobe::WOMAN }, preset: 0, ..self },
+        }
     }
 
     /// Whose body it is: the person's own. (The client can also put a person's face on somebody
@@ -205,7 +213,7 @@ impl Look {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wardrobe::{JASON, LUCIA};
+    use crate::wardrobe::{MAN, WOMAN};
     use crate::{node_ok, MAX_DATA, NODE_APPEARANCE};
 
     fn first(slot: u8, man: bool) -> Worn {
@@ -214,10 +222,10 @@ mod tests {
 
     #[test]
     fn a_look_comes_back_and_the_fullest_one_fits_a_node() {
-        let plain = Look::plain(LUCIA);
+        let plain = Look::plain(WOMAN);
         assert!(!plain.man && plain.allowed());
         assert_eq!(Look::decode(&plain.encode()), Some(plain));
-        let mut full = Look { preset: 7, ..Look::plain(JASON) };
+        let mut full = Look { preset: 7, ..Look::plain(MAN) };
         full.worn = [Some(Worn { item: 1, variant: 2 }); SLOTS];
         full.figure = std::array::from_fn(|i| i as i8 - 6);
         let b = full.encode();
@@ -225,12 +233,12 @@ mod tests {
         assert_eq!(Look::decode(&b), Some(full));
         assert!(node_ok(NODE_APPEARANCE, &b));
         let other = wardrobe::people(true).nth(40).unwrap().model;
-        assert_eq!((plain.body(), full.body(), Look::plain(other).body()), (LUCIA, JASON, other));
+        assert_eq!((plain.body(), full.body(), Look::plain(other).body()), (WOMAN, MAN, other));
     }
 
     #[test]
     fn a_character_saved_before_there_was_a_build_is_read() {
-        let mut look = Look { preset: 7, ..Look::plain(LUCIA) };
+        let mut look = Look { preset: 7, ..Look::plain(WOMAN) };
         look.wear(HAT, Some(first(HAT, false)));
         let mut old = look.encode();
         old.drain(HEAD..HEAD + FIGURES);
@@ -241,7 +249,7 @@ mod tests {
 
     #[test]
     fn what_was_not_written_by_encode_is_refused() {
-        let mut look = Look::plain(LUCIA);
+        let mut look = Look::plain(WOMAN);
         look.wear(HAT, Some(first(HAT, false)));
         look.wear(SHOES, Some(first(SHOES, false)));
         let b = look.encode();
@@ -260,7 +268,7 @@ mod tests {
 
     #[test]
     fn only_what_the_editor_offers_is_allowed() {
-        let base = Look::plain(LUCIA);
+        let base = Look::plain(WOMAN);
         let with = |slot: u8, w: Worn| {
             let mut l = base;
             l.worn[slot as usize] = Some(w);
@@ -285,7 +293,7 @@ mod tests {
 
     #[test]
     fn three_tattoos_from_one_list_and_nowhere_else() {
-        let mut l = Look::plain(LUCIA);
+        let mut l = Look::plain(WOMAN);
         let all: Vec<Worn> = wardrobe::pieces(TATTOO, false).take(3).map(|p| Worn { item: p.item, variant: 0 }).collect();
         for (i, w) in all.iter().enumerate() {
             l.wear(TATTOO + i as u8, Some(*w));
@@ -306,7 +314,7 @@ mod tests {
 
     #[test]
     fn clothes_come_off_one_by_one_and_what_is_off_stays_off() {
-        let mut l = Look::plain(LUCIA);
+        let mut l = Look::plain(WOMAN);
         for slot in [TOP, SHIRT, JACKET, DRESS, BOTTOM, SHOES, GLOVES] {
             l.wear(slot, Some(Worn::default()));
             assert!(l.allowed() && l.is_bare(slot), "slot {slot}");
@@ -322,7 +330,7 @@ mod tests {
 
     #[test]
     fn the_sack_shows_unless_a_bag_was_chosen() {
-        let l = Look::plain(JASON);
+        let l = Look::plain(MAN);
         let sack = wardrobe::sack(1, true).unwrap();
         assert_eq!(l.with_sack(Some(sack)).worn[BAG as usize], Some(Worn { item: sack, variant: 0 }));
         assert_eq!(l.with_sack(None), l);
@@ -335,7 +343,7 @@ mod tests {
 
     #[test]
     fn a_dress_and_separates_replace_each_other() {
-        let mut l = Look::plain(LUCIA);
+        let mut l = Look::plain(WOMAN);
         l.wear(TOP, Some(first(TOP, false)));
         l.wear(BOTTOM, Some(first(BOTTOM, false)));
         l.wear(DRESS, Some(first(DRESS, false)));

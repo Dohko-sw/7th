@@ -11,7 +11,8 @@
 //! `shell.new`, `shell.rename`, `shell.delete`, `shell.place`, `home.photo`, `home.save`,
 //! `home.delete`, `home.visit`, `home.enter`, `home.buy`, `home.ring`, `home.key`, `stash.put`,
 //! `stash.take`, `admin.set`, `site.new`, `site.open`, `garage.out`, `garage.drop`, `arena.new`,
-//! `arena.open`, `arena.save`, `arena.delete`, `track.new`, `track.open`, `track.save`, `track.delete`. The lists that change are pushed again.
+//! `arena.open`, `arena.save`, `arena.delete`, `track.new`, `track.open`, `track.save`, `track.delete`,
+//! `drops.save`. The lists that change are pushed again.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -19,11 +20,13 @@ use serde_json::Value;
 use crate::catalogue::{Category, Place};
 use crate::hollow::Layer;
 use crate::edit::body::Size;
+use crate::food::{Look, Lot};
 use crate::plan::{key, Flight, Hole};
 use crate::block::{Block, BlockSays, BAYS};
 use crate::ready::{Kind, Model, MODELS};
-use crate::edit::{ArenaView, TrackView, YardDo, YardView};
+use crate::edit::{ArenaView, DropsView, ThingsView, TrackView, YardDo, YardView};
 use crate::heist::Arena;
+use crate::manage;
 use crate::race::Track;
 use crate::talk::{Admin, Owner, ShellCard};
 use crate::uses::{LOOKS, USES, Use};
@@ -132,9 +135,27 @@ pub enum FromPage {
     #[serde(rename = "block.phone")]
     BlockPhone { id: i64 },
 
-    /// To the list of the bases.
+    /// To the list of all that is placed.
     #[serde(rename = "bases")]
     Bases {},
+    /// The homes whose photo there is room for now.
+    #[serde(rename = "place.photos")]
+    PlacePhotos { ids: Vec<i64> },
+    /// Takes one from where the administrator stands; it is sent with the card.
+    #[serde(rename = "place.photo")]
+    PlacePhoto { id: i64 },
+    /// `ready`: the key of an interior that is there at once, to be its own; `photo`: with the one
+    /// just taken.
+    #[serde(rename = "place.save")]
+    PlaceSave { change: manage::Change, #[serde(default)] ready: Option<String>, #[serde(default)] photo: bool },
+    /// An interior seen from above: answered with a [`crate::manage::Room`].
+    #[serde(rename = "place.room")]
+    PlaceRoom { id: i64 },
+    /// In it, as a visitor ([`crate::manage::See`]); or to its door.
+    #[serde(rename = "place.see")]
+    PlaceSee { id: i64, #[serde(default)] shell: Option<i64> },
+    #[serde(rename = "place.go")]
+    PlaceGo { id: i64 },
     /// Draws a new base around where the administrator stands, or one there is.
     #[serde(rename = "site.new")]
     SiteNew { #[serde(default)] shell: Option<i64>, #[serde(default)] house: bool, #[serde(default)] block: bool },
@@ -174,14 +195,18 @@ pub enum FromPage {
     #[serde(rename = "track.delete")]
     TrackDelete { id: i64 },
 
-    /// To the list of the drop points of the deliveries; one added or moved where the player stands,
-    /// one taken away.
+    /// To place the drop points of the deliveries over the world, with `site.do` and `site.leave`.
+    /// They are kept as they are placed; now, for an answer; and the view goes there, in metres.
     #[serde(rename = "drops")]
     Drops {},
-    #[serde(rename = "drop.put")]
-    DropPut { id: Option<i64> },
-    #[serde(rename = "drop.delete")]
-    DropDelete { id: i64 },
+    #[serde(rename = "drops.save")]
+    DropsSave {},
+    #[serde(rename = "drops.go")]
+    DropsGo { x: f32, y: f32 },
+
+    /// Keeps what was laid around Jason and Lucia.
+    #[serde(rename = "things.save")]
+    ThingsSave {},
 
     /// From the tablet of a group: a question of the phone's lane, answered as the phone is.
     #[serde(rename = "tab")]
@@ -205,11 +230,32 @@ pub enum FromPage {
         #[serde(flatten)]
         what: Value,
     },
+    /// At the fridge that is open ([`crate::food`]): out of the bag, and into it.
+    #[serde(rename = "fridge.put")]
+    FridgePut { item: u32, n: u32 },
+    #[serde(rename = "fridge.take")]
+    FridgeTake { item: u32, n: u32 },
+    /// One of it, eaten or drunk at once.
+    #[serde(rename = "fridge.eat")]
+    FridgeEat { item: u32 },
+    #[serde(rename = "fridge.buy")]
+    FridgeBuy { basket: Vec<Lot>, card: bool },
+    /// Answered once it is cooked.
+    #[serde(rename = "fridge.cook")]
+    FridgeCook { foods: Vec<u32> },
     /// Loot laid in the storage or the boot that is open, or taken: so many of a kind, or all that fits.
     #[serde(rename = "loot.move")]
     LootMove { what: crate::loot::Loot, n: u32, take: bool },
     #[serde(rename = "loot.pour")]
     LootPour { take: bool },
+    /// The bag off one's back into what is open; one of those there on one's back; what is in one
+    /// of those, loose there ([`crate::sack`]).
+    #[serde(rename = "loot.lay")]
+    LootLay {},
+    #[serde(rename = "loot.wear")]
+    LootWear { id: i64 },
+    #[serde(rename = "loot.empty")]
+    LootEmpty { id: i64 },
 
     /// A login, or the name of a character in the world.
     #[serde(rename = "admin.set")]
@@ -248,6 +294,8 @@ pub enum Mode {
     Site,
     Garage,
     Stash,
+    /// The fridge of the home, or its oven.
+    Fridge,
     /// The maps of the activities, and one drawn over the world.
     Arenas,
     Arena,
@@ -256,6 +304,8 @@ pub enum Mode {
     Track,
     /// The drop points of the deliveries.
     Drops,
+    /// What lies around Jason and Lucia.
+    Things,
     /// The tablet of a group that has a base.
     Tablet,
 }
@@ -263,7 +313,20 @@ pub enum Mode {
 impl Mode {
     /// The player draws on the picture.
     pub fn draws(self) -> bool {
-        matches!(self, Mode::Editor | Mode::Site | Mode::Arena | Mode::Track)
+        matches!(self, Mode::Editor | Mode::Site | Mode::Arena | Mode::Track | Mode::Drops | Mode::Things)
+    }
+}
+
+/// An object that can lie around Jason and Lucia.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThingSays {
+    pub name: String,
+    pub sort: crate::deal::Sort,
+}
+
+impl ThingSays {
+    pub fn all() -> Vec<ThingSays> {
+        crate::deal::OBJECTS.iter().map(|o| ThingSays { name: o.name.into(), sort: o.sort }).collect()
     }
 }
 
@@ -292,6 +355,43 @@ pub struct Good {
     pub n: i64,
     /// For each; none: it takes none, or is no weapon.
     pub rounds: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo: Option<Photo>,
+}
+
+/// The fridge of the home one is in, and the food on the player.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FridgeView {
+    /// Opened at the oven.
+    pub cooks: bool,
+    /// One may put in, order and cook; take for one's bag. Else one may only eat.
+    pub fills: bool,
+    pub takes: bool,
+    /// Pieces that still go in, of so many.
+    pub room: u32,
+    pub most: u32,
+    pub cook_ms: u64,
+    pub foods: Vec<FoodSays>,
+    pub me: Vec<FoodSays>,
+    /// What can be ordered.
+    pub sold: Vec<FoodSays>,
+    pub cash: i64,
+    /// None: the bank did not say yet.
+    pub bank: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FoodSays {
+    pub id: u32,
+    pub name: String,
+    pub look: Look,
+    pub n: u32,
+    pub price: i64,
+    /// Given back, in hundredths.
+    pub health: u8,
+    pub drink: bool,
+    /// It can go in the bag.
+    pub bag: bool,
 }
 
 /// The loot of a storage or of a boot, beside the player's bag.
@@ -303,6 +403,12 @@ pub struct LootView {
     pub take: bool,
     pub bag: LootSide,
     pub there: LootSide,
+    /// The player's own bag; none: nothing on their back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wears: Option<Photo>,
+    /// The bags put there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sacks: Vec<LootSack>,
     /// How to carry away what is there, when one vehicle does not take it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub more: Option<String>,
@@ -316,6 +422,15 @@ pub struct LootSide {
     pub room: i64,
 }
 
+/// A bag put there, with what is in it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LootSack {
+    pub id: i64,
+    pub name: String,
+    pub photo: Option<Photo>,
+    pub load: Vec<LootGood>,
+}
+
 /// `grams`, `price`: of one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LootGood {
@@ -325,6 +440,8 @@ pub struct LootGood {
     pub n: u32,
     pub grams: i64,
     pub price: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo: Option<Photo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -358,7 +475,9 @@ pub enum Push {
     Block { block: BlockSays },
     /// `me`: the login of the one who looks.
     Admins { me: String, admins: Vec<Admin> },
-    Bases { bases: Vec<BaseSays> },
+    /// All that is placed; `None`: not known yet. `old`: the server cannot change them from here.
+    /// With them what a garage, a tier and the storage of a base that asks for it are.
+    Places { places: Option<Vec<PlaceSays>>, old: bool, bays: Vec<BaySays>, tiers: Vec<String>, stores: Vec<i64> },
     Site { view: YardView },
     Arenas { arenas: Vec<ArenaSays> },
     /// The map to be drawn, then what is drawn of it each time it changes.
@@ -368,10 +487,18 @@ pub enum Push {
     /// The track to be drawn, then what is drawn of it each time it changes.
     Track { track: TrackSays },
     Traced { view: TrackView },
-    Drops { drops: Vec<DropSays> },
+    /// The drop points as they are placed, and whether the server has them so.
+    Placed { view: DropsView, saved: bool },
+    /// The shore of the whole map, in metres, from `[x, y]` to `[x, y]`.
+    Chart { coast: Vec<[i32; 4]> },
+    /// What can lie around Jason and Lucia, in the order of its numbers; then what does.
+    Objects { objects: Vec<ThingSays> },
+    Things { view: ThingsView },
     Garage { garage: GarageSays },
     /// What is in the storage and on the player, each time one of them changed.
     Stash { stash: StashView },
+    /// What is in the fridge and on the player, each time one of them changed.
+    Fridge { fridge: FridgeView },
     /// The loot of what is open, each time it or the bag changed; `None`: none is known of it.
     Loot { loot: Option<LootView> },
     /// A word that goes by itself.
@@ -386,6 +513,10 @@ pub struct Picture {
     /// A `data:` address; `None`: the game does not have it.
     pub picture: Option<String>,
 }
+
+/// The photo of a thing one owns, by its key: [`FromPage::Pictures`] asks for it as for the others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Photo(#[serde(with = "key")] pub u64);
 
 mod keys {
     use serde::{Deserialize, Deserializer, Serializer};
@@ -488,28 +619,14 @@ pub struct Card {
     pub of: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BaseSays {
-    pub id: i64,
-    pub name: String,
-    pub price: i64,
-    pub rent: i64,
-    pub sale: bool,
-    /// Where its door is, in words.
+/// A line of the list of all that is placed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlaceSays {
+    #[serde(flatten)]
+    pub is: manage::Place,
+    /// Where its door is, in words, and how many metres from the administrator.
     pub place: String,
-    /// The group it is the base of.
-    pub group: Option<String>,
-    /// It is somebody's.
-    pub owned: bool,
-    /// For groups to buy; else a home of a player.
-    pub base: bool,
-    /// A building where flats are sold: how many interiors, `price` being that of the cheapest.
-    #[serde(default)]
-    pub kinds: usize,
-    pub zone: bool,
-    pub garage: bool,
-    /// How many parking places.
-    pub spots: usize,
+    pub far: i64,
 }
 
 /// A map of an activity; `id` 0 is a new one.
@@ -568,15 +685,6 @@ impl TrackSays {
     }
 }
 
-/// A drop point of the deliveries ([`crate::haul::Drop`]).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct DropSays {
-    pub id: i64,
-    /// Where it is, in words, and how far from the player, in metres.
-    pub place: String,
-    pub far: i32,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GarageSays {
     pub home: i64,
@@ -616,6 +724,8 @@ pub struct ReadySays {
     pub kind: Kind,
     pub storeys: usize,
     pub rooms: usize,
+    /// How many points open its storage.
+    pub stores: usize,
     /// The walls of its ground floor, seen from above: from, to, and how thick.
     pub walls: Vec<[i32; 5]>,
 }
@@ -741,7 +851,7 @@ pub fn openings() -> Vec<Style> {
 fn ready(m: &Model) -> ReadySays {
     let ground = m.plan(Size::guess_of);
     let walls = ground.walls.iter().map(|w| [w.a[0], w.a[1], w.b[0], w.b[1], w.thick]).collect();
-    ReadySays { key: m.key.into(), name: m.name.into(), about: m.about.into(), kind: m.kind, storeys: m.storeys(), rooms: m.rooms(), walls }
+    ReadySays { key: m.key.into(), name: m.name.into(), about: m.about.into(), kind: m.kind, storeys: m.storeys(), rooms: m.rooms(), stores: ground.storages().len(), walls }
 }
 
 impl Stock {
@@ -777,7 +887,13 @@ pub enum Tool {
     Remove,
     /// Cuts a wall in two where it is clicked: each half and the new corner move by themselves.
     Cut,
-    Stair { flight: Flight, wide: i32 },
+    /// `ladder`: a ladder instead, `flight` and `wide` being what an older game shows there.
+    Stair {
+        flight: Flight,
+        wide: i32,
+        #[serde(default)]
+        ladder: bool,
+    },
     /// Where the home's storage is opened.
     Stash,
     /// `leaf`, `frame`: the finishes it comes with; its usual ones without.
@@ -892,6 +1008,9 @@ pub enum Do {
     Storey { to: usize },
     /// A storey over the last one, and to it. Refused without stairs on the last one.
     StoreyAdd,
+    /// The same with its way up, made with it where it fits: stairs, or a ladder. `mezzanine`: it has
+    /// a floor over a part of the room under it only. All of it is one step back.
+    Up { ladder: bool, mezzanine: bool },
     /// Takes away the last storey and all that is in it.
     StoreyRemove,
 }
@@ -903,7 +1022,11 @@ pub enum Set {
     /// To the ceiling, of the storey one is on.
     Height { to: i32 },
     /// Of the stairs; their width is `Wide`, their finish `Floor`.
-    Flight { flight: Flight },
+    Flight {
+        flight: Flight,
+        #[serde(default)]
+        ladder: bool,
+    },
     Thick { to: i32 },
     /// The finish of the side selected, or of all the walls of the room.
     Wall { finish: u8 },
@@ -921,6 +1044,8 @@ pub enum Set {
     Frame { finish: u8 },
     /// How a door between two rooms stands open; `None`: only its frame is there.
     Swing { to: Option<u8> },
+    /// Whether such a door is closed when one comes in.
+    Shut { on: bool },
     /// How round the corner picked is, or all of them.
     Round { to: i32 },
     /// How much higher than the ceiling around it, below 0 lower.
@@ -944,7 +1069,7 @@ pub enum Chosen {
     Wall { long: i32, thick: i32, finish: u8, way: i32 },
     Room { room: usize, #[serde(flatten)] says: RoomSays },
     /// `inner`: between two rooms, where a door can stand open as `swing` says.
-    Opening { hole: Hole, style: u8, wide: i32, high: i32, sill: i32, leaf: u8, frame: u8, inner: bool, swing: Option<u8> },
+    Opening { hole: Hole, style: u8, wide: i32, high: i32, sill: i32, leaf: u8, frame: u8, inner: bool, swing: Option<u8>, shut: bool },
     Item {
         #[serde(with = "key")]
         model: u64,
@@ -954,7 +1079,7 @@ pub enum Chosen {
     },
     Light { colour: [u8; 3], power: u8, reach: i32, lift: i32 },
     Entry { turn: i32 },
-    Stair { flight: Flight, wide: i32, finish: u8, turn: i32 },
+    Stair { flight: Flight, wide: i32, finish: u8, turn: i32, ladder: bool },
     Stash,
     /// `round`: of the corner picked (`corner`), else the most round one's. `least`, `most`: of `up`.
     /// `way`: how much its finish is turned.
@@ -1011,6 +1136,8 @@ pub struct View {
     pub storeys: usize,
     /// Why there cannot be one more now ("place d'abord un escalier"); `None`: there can.
     pub no_storey: Option<String>,
+    /// It is only for want of stairs or of a ladder: [`Do::Up`] makes one with the storey.
+    pub no_way_up: bool,
     pub height: i32,
     /// Of what is being drawn or pulled ("4,50 m").
     pub measure: Option<String>,

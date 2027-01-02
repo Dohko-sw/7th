@@ -299,7 +299,7 @@ pub(crate) mod tests {
     use crate::marks::Marks;
     use crate::remotes::fake::FakeGame;
     use seventh_proto::look::HAT;
-    use seventh_proto::wardrobe::JASON;
+    use seventh_proto::wardrobe::MAN;
 
     struct Run {
         g: FakeGame,
@@ -319,20 +319,20 @@ pub(crate) mod tests {
     }
 
     fn dressed(slots: &[u8]) -> Look {
-        let mut look = Look { model: JASON, man: true, ..Look::default() };
+        let mut look = Look { model: MAN, man: true, ..Look::default() };
         slots.iter().for_each(|&s| look.wear(s, Some(Worn { item: piece(s, 0), variant: 3 })));
         look
     }
 
     /// A game in which that man has a body, and can wear what the wardrobe has for him.
     pub(crate) fn fitted(g: &mut FakeGame) {
-        g.loaded_models.insert(JASON);
+        g.loaded_models.insert(MAN);
         for slot in CLOTHES.into_iter().chain([HAT]) {
             g.wearable.extend(wardrobe::pieces(slot, true).map(|p| (p.item, crate::dress::category_of(slot))));
         }
         g.wearable.extend(wardrobe::plain(true, false).iter().map(|&i| (i, crate::clothes::joaat("", "undies"))));
         let d = |item, category: &str| Drawn { item, category: crate::clothes::joaat("", category), state: 0 };
-        g.people.insert(JASON, vec![d(1, "bodyuppers"), d(2, "bodylowers")]);
+        g.people.insert(MAN, vec![d(1, "bodyuppers"), d(2, "bodylowers")]);
     }
 
     impl Run {

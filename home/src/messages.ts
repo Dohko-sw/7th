@@ -18,8 +18,8 @@ export type Walls = 'up' | 'cut' | 'down'
 export type Use =
   | 'living' | 'kitchen' | 'dining' | 'bedroom' | 'bathroom' | 'toilet' | 'office' | 'hall' | 'corridor'
   | 'dressing' | 'laundry' | 'storage' | 'garage' | 'games' | 'gym' | 'bar' | 'other'
-export type Mode = 'none' | 'editor' | 'shells' | 'home_edit' | 'card' | 'admins' | 'bases' | 'site' | 'garage' | 'stash'
-  | 'arenas' | 'arena' | 'tracks' | 'track' | 'drops' | 'block' | 'tablet'
+export type Mode = 'none' | 'editor' | 'shells' | 'home_edit' | 'card' | 'admins' | 'bases' | 'site' | 'garage' | 'stash' | 'fridge'
+  | 'arenas' | 'arena' | 'tracks' | 'track' | 'drops' | 'things' | 'block' | 'tablet'
 export type Category =
   | 'living' | 'bedroom' | 'kitchen' | 'food' | 'bathroom' | 'office' | 'storage' | 'lighting'
   | 'electronics' | 'decoration' | 'outdoor' | 'sport' | 'leisure' | 'shop'
@@ -28,7 +28,8 @@ export type Tool =
   | { kind: 'select' | 'wall' | 'remove' | 'entry' | 'pick' | 'cut' | 'stash' }
   /** One drawn is for that; one clicked becomes it. */
   | { kind: 'room'; is: Use }
-  | { kind: 'stair'; flight: Flight; wide: number }
+  /** ladder: that instead; the rest is what an older game shows there. */
+  | { kind: 'stair'; flight: Flight; wide: number; ladder: boolean }
   /** leaf, frame: the finishes it comes with; its usual ones without. */
   | { kind: 'opening'; hole: Hole; style: number; wide: number; high: number; sill: number; leaf?: number; frame?: number }
   /** turn: degrees to the left, for who looks at it. */
@@ -46,16 +47,19 @@ export type Set =
   | { what: 'way'; on: Face; to: number }
   /** null: only the door's frame. */
   | { what: 'swing'; to: number | null }
+  | { what: 'shut'; on: boolean }
   | { what: 'use'; is: Use }
   /** look: its place in the stock's list. */
   | { what: 'look'; look: number }
   | { what: 'style'; style: number; wide: number; high: number; sill: number }
   | { what: 'colour'; to: Rgb }
-  | { what: 'flight'; flight: Flight }
+  | { what: 'flight'; flight: Flight; ladder: boolean }
 
 export type Do =
   | { do: 'tool'; tool: Tool }
   | { do: 'undo' | 'redo' | 'delete' | 'duplicate' | 'centre' | 'storey_add' | 'storey_remove' }
+  /** A storey more with its stairs or its ladder; a mezzanine is over a part of a room only. */
+  | { do: 'up'; ladder: boolean; mezzanine: boolean }
   /** 0: the ground's. */
   | { do: 'storey'; to: number }
   | { do: 'turn'; by: number }
@@ -69,12 +73,12 @@ export type Do =
 export type Chosen =
   | { kind: 'wall'; long: number; thick: number; finish: number; way: number }
   | ({ kind: 'room'; room: number } & RoomSays)
-  /** inner: between two rooms, where a door can stand open. */
-  | { kind: 'opening'; hole: Hole; style: number; wide: number; high: number; sill: number; leaf: number; frame: number; inner: boolean; swing: number | null }
+  /** inner: between two rooms, where a door opens and closes; shut: closed when one comes in. */
+  | { kind: 'opening'; hole: Hole; style: number; wide: number; high: number; sill: number; leaf: number; frame: number; inner: boolean; swing: number | null; shut: boolean }
   | { kind: 'item'; model: string; name: string; turn: number; lift: number }
   | { kind: 'light'; colour: Rgb; power: number; reach: number; lift: number }
   | { kind: 'entry'; turn: number }
-  | { kind: 'stair'; flight: Flight; wide: number; finish: number; turn: number }
+  | { kind: 'stair'; flight: Flight; wide: number; finish: number; turn: number; ladder: boolean }
   | { kind: 'stash' }
   /** round: of the corner picked, else the most round one's. least, most: of up. way: its finish's turn. */
   | {
@@ -104,6 +108,8 @@ export interface View {
   storey: number
   storeys: number
   no_storey: string | null
+  /** It is only for want of stairs: 'up' makes them too. */
+  no_way_up: boolean
   height: number
   measure: string | null
   refused: string | null
@@ -142,8 +148,10 @@ export interface HomeForm {
 /** What is sold in a building: interiors that were drawn, and garages (`bay`, from 1). */
 export interface Block {
   kinds: { shell: number; price: number }[]
-  bays?: { bay: number; price: number }[]
+  /** `name`: what it is called there, when that is not the usual. */
+  bays?: BaySold[]
 }
+export interface BaySold { bay: number; price: number; name?: string; about?: string }
 export interface Bay { bay: number; name: string; places: number }
 /** Someone's flat in a building. */
 export interface Resident { home: number; who: string }
@@ -205,14 +213,23 @@ export type Step = 'zone' | 'doors' | 'door' | 'garage' | 'exit' | 'spots' | 'ch
 /** What is placed on the map of an activity. */
 export type MapStep = 'zone' | 'defence' | 'attack' | 'more' | 'loot' | 'outs' | 'points' | 'settings'
 export type TrackStep = 'start' | 'gates' | 'settings'
+/** There is nothing else to place there. */
+export type DropsStep = 'drops'
+export type ThingsStep = 'things'
 export type SiteDo =
-  | { do: 'step'; step: Step | MapStep | TrackStep }
+  | { do: 'step'; step: Step | MapStep | TrackStep | DropsStep | ThingsStep }
   | { do: 'undo' | 'redo' | 'delete' | 'clear' | 'all' | 'centre' }
   | { do: 'turn'; by: number }
   | { do: 'top'; on: boolean }
   /** Of a track: it comes back to its start; and the gate picked, in metres more. */
   | { do: 'round'; on: boolean }
   | { do: 'widen'; by: number }
+  /** To this one of those placed, from 1. */
+  | { do: 'see'; n: number }
+  /** Each click lays down one more of this object; null: a click takes what is there. */
+  | { do: 'hold'; what: number | null }
+  /** The object in hand or picked, in centimetres. */
+  | { do: 'raise'; by: number }
   /** What is placed from there on is for this flat alone. */
   | { do: 'of'; flat: number; step: 'doors' | 'way' | 'chest' }
   | { do: 'add_flat' }
@@ -250,25 +267,43 @@ export interface SiteView {
   /** Why it cannot be kept as it is. */
   refused: string | null
 }
-/** A base, or the home of a player. */
-export interface Base {
+export type PlaceKind = 'home' | 'house' | 'base' | 'block' | 'unit' | 'flat'
+/** One of all that is placed on the map (crates/seventh-house/src/manage.rs says what each means). */
+export interface Place {
   id: number
+  kind: PlaceKind
+  /** What it is a flat of: its name, its photo and its door are that one's. */
+  of?: number
   name: string
+  about: string
   price: number
   rent: number
   sale: boolean
-  place: string
-  group: string | null
-  owned: boolean
-  /** For groups to buy. */
-  base: boolean
-  /** A building where flats are sold: how many interiors, `price` being that of the cheapest. */
-  kinds: number
-  zone: boolean
+  tier: number
+  shell: number
+  /** What its interior is called. */
+  inside: string
+  who?: string
+  rented: boolean
+  photo: number
+  /** Something is stored there. */
+  stored: boolean
   garage: boolean
-  /** How many parking places. */
+  cars: number
   spots: number
+  /** The garage of a flat that was bought; 0: none. */
+  bay: number
+  block?: Block
+  /** How many live in a building. */
+  homes: number
+  /** Where its door is, in words, and metres away. */
+  place: string
+  far: number
 }
+/** Only what changes. */
+export interface Change { id: number; name?: string; about?: string; price?: number; rent?: number; sale?: boolean; tier?: number; shell?: number; bay?: number; block?: Block }
+/** An interior seen from above; `walls`: from, to, and how thick. `stores`: how many points open its storage. */
+export interface Room { storeys: number; rooms: string[]; area: number; walls: [number, number, number, number, number][]; stores: number }
 /** A map of an activity; id 0: a new one. */
 export interface Arena {
   id: number
@@ -283,12 +318,38 @@ export interface Arena {
   /** The names of the activities played on it. */
   plays: string[]
 }
-/** A drop point of the deliveries: where it is in words, and how far in metres. */
-export interface DropPoint {
-  id: number
-  place: string
-  far: number
+/** Mirrors crates/seventh-house/src/deal.rs: what lies around Jason and Lucia, and how far from them. */
+export const MOST_THINGS = 64
+export const THINGS_REACH = 30
+export type ThingSort = 'drugs' | 'tools' | 'money' | 'tables' | 'crates'
+export interface ThingSays { name: string; sort: ThingSort }
+export interface ThingsView {
+  placed: number
+  /** The object each click lays down, and the one picked: their place in the list. */
+  hand: number | null
+  chosen: number | null
+  turned_away: number
+  undo: boolean
+  redo: boolean
+  dirty: boolean
+  top: boolean
 }
+/** The drop points of the deliveries as they are placed, in metres on the map. */
+export interface DropsView {
+  points: [number, number][]
+  /** The one picked, from 1; 0: none. */
+  chosen: number
+  /** What is looked at. */
+  here: [number, number]
+  /** How often a point did not stay, too near another one. */
+  turned_away: number
+  undo: boolean
+  redo: boolean
+  top: boolean
+}
+export const MOST_DROPS = 17
+/** In metres. */
+export const DROPS_APART = 300
 
 /** A track of the races; id 0: a new one. */
 export interface Track {
@@ -352,7 +413,7 @@ export interface Garage {
   most: number
 }
 /** Something one owns; `n` alike. `kind`: of the client's table of names. */
-export interface Good { id: number; hash: number; weapon: boolean; kind: string; name: string; n: number; rounds: number | null }
+export interface Good { id: number; hash: number; weapon: boolean; kind: string; name: string; n: number; rounds: number | null; photo?: string }
 /** The storage of a home, with what is on the player. */
 export interface Stash {
   name: string
@@ -363,8 +424,34 @@ export interface Stash {
   me: Good[]
   there: Good[]
 }
+export type FoodLook = 'water' | 'soda' | 'juice' | 'milk' | 'apple' | 'sandwich' | 'pizza' | 'salad' | 'yoghurt' | 'eggs' | 'cheese' | 'ready' | 'dish' | 'can' | 'pack'
+/** health: given back, in hundredths. bag: it can be carried away. */
+export interface Food { id: number; name: string; look: FoodLook; n: number; price: number; health: number; drink: boolean; bag: boolean }
+/** Sorts of food in one dish, at least and at most. */
+export const COOKED = [2, 3] as const
+/** The fridge of a home, and the food on the player. */
+export interface Fridge {
+  /** Opened at the oven. */
+  cooks: boolean
+  /** One may put in, order and cook; take for one's bag. Else one may only eat there. */
+  fills: boolean
+  takes: boolean
+  /** Places that are free, of so many. */
+  room: number
+  most: number
+  cook_ms: number
+  foods: Food[]
+  me: Food[]
+  /** What can be ordered. */
+  sold: Food[]
+  cash: number
+  /** null: the bank did not say yet. */
+  bank: number | null
+}
 /** One kind of it; grams and price are of one. */
-export interface LootGood { what: string; kind: string; name: string; n: number; grams: number; price: number }
+export interface LootGood { what: string; kind: string; name: string; n: number; grams: number; price: number; photo?: string }
+/** A bag put there, with what is in it. */
+export interface LootSack { id: number; name: string; photo?: string | null; load: LootGood[] }
 /** room: in grams; 0: there is no bag. */
 export interface LootSide { name: string; load: LootGood[]; room: number }
 /** The loot of a storage, or of the boot of a vehicle, which has nothing else. */
@@ -374,6 +461,9 @@ export interface LootView {
   take: boolean
   bag: LootSide
   there: LootSide
+  /** The photo of the bag on the player's back; none: they have none. */
+  wears?: string
+  sacks?: LootSack[]
   /** How to carry away what is there, when one vehicle does not take it. */
   more?: string
 }
@@ -401,8 +491,11 @@ export interface Ready {
   kind: 'house' | 'base'
   storeys: number
   rooms: number
+  stores: number
   walls: [number, number, number, number, number][]
 }
+
+export interface Places { places: Place[] | null; old: boolean; bays: Bay[]; tiers: string[]; stores: number[] }
 
 /** What the client says by itself. */
 export type Push =
@@ -424,7 +517,8 @@ export type Push =
   | { push: 'card'; card: Card }
   | { push: 'block'; block: BlockSays }
   | { push: 'admins'; me: string; admins: Admin[] }
-  | { push: 'bases'; bases: Base[] }
+  /** places null: not known yet. old: the server cannot change them from here. */
+  | ({ push: 'places' } & Places)
   | { push: 'site'; view: SiteView }
   | { push: 'arenas'; arenas: Arena[] }
   /** The map to be drawn, then what is drawn of it. */
@@ -433,9 +527,14 @@ export type Push =
   | { push: 'tracks'; tracks: Track[] }
   | { push: 'track'; track: Track }
   | { push: 'traced'; view: TrackView }
-  | { push: 'drops'; drops: DropPoint[] }
+  | { push: 'placed'; view: DropsView; saved: boolean }
+  /** The shore of the map, in metres, piece by piece. */
+  | { push: 'chart'; coast: [number, number, number, number][] }
+  | { push: 'objects'; objects: ThingSays[] }
+  | { push: 'things'; view: ThingsView }
   | { push: 'garage'; garage: Garage }
   | { push: 'stash'; stash: Stash }
+  | { push: 'fridge'; fridge: Fridge }
   | { push: 'loot'; loot: LootView | null }
   | { push: 'told'; text: string; good: boolean }
 
@@ -497,11 +596,15 @@ export interface Says {
   /** The phone opens on what is for sale in a building. */
   'block.phone': { id: number }
   bases: Record<string, never>
+  /** The homes whose photo there is room for now. */
+  'place.photos': { ids: number[] }
   'site.do': SiteDo
   'site.leave': Record<string, never>
   arenas: Record<string, never>
   tracks: Record<string, never>
+  /** To the drop points, drawn with site.do and site.leave as the rest; and the view goes there. */
   drops: Record<string, never>
+  'drops.go': { x: number; y: number }
 }
 
 /** What the page asks, and what it is answered. */
@@ -522,6 +625,12 @@ export interface Asks {
   'home.ring': [{ id: number }, null]
   'home.key': [{ id: number; who: string; give: boolean }, null]
   'home.lock': [{ id: number; on: boolean }, null]
+  /** One taken from where the administrator stands: it is sent with the card. */
+  'place.photo': [{ id: number }, null]
+  'place.save': [{ change: Change; ready?: string; photo: boolean }, null]
+  'place.room': [{ id: number }, Room]
+  'place.see': [{ id: number; shell?: number }, null]
+  'place.go': [{ id: number }, null]
   'site.new': [{ shell?: number; house?: boolean; block?: boolean }, null]
   'site.open': [{ id: number }, null]
   /** A map is drawn with site.do and site.leave, as a base. */
@@ -533,17 +642,26 @@ export interface Asks {
   'track.open': [{ id: number }, null]
   'track.save': [{ name: string; laps: number; prize: number }, null]
   'track.delete': [{ id: number }, null]
-  /** Where the player stands: a new one, or this one moved there. */
-  'drop.put': [{ id: number | null }, null]
-  'drop.delete': [{ id: number }, null]
+  /** They are kept as they are placed: answered once all of them are. */
+  'drops.save': [Record<string, never>, null]
+  'things.save': [Record<string, never>, null]
   /** From the tablet: a question of the phone's (crates/larp-online/src/tablet.rs says which). */
   tab: [{ route: string; data?: object }, unknown]
   'garage.out': [{ id: number }, null]
   'garage.drop': [{ id: number }, null]
   'stash.put': [{ weapon: number } | { item: number; n: number }, null]
   'stash.take': [{ id: number } | { item: number; n: number }, null]
+  'fridge.put': [{ item: number; n: number }, null]
+  'fridge.take': [{ item: number; n: number }, null]
+  'fridge.eat': [{ item: number }, null]
+  'fridge.buy': [{ basket: { item: number; n: number }[]; card: boolean }, null]
+  /** Answered once it is cooked. */
+  'fridge.cook': [{ foods: number[] }, null]
   'loot.move': [{ what: string; n: number; take: boolean }, null]
   'loot.pour': [{ take: boolean }, null]
+  'loot.lay': [Record<string, never>, null]
+  'loot.wear': [{ id: number }, null]
+  'loot.empty': [{ id: number }, null]
   'admin.set': [{ who: string; on: boolean }, null]
 }
 

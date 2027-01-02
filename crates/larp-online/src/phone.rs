@@ -533,7 +533,7 @@ mod tests {
     const SIZE: (i32, i32) = (1920, 1080);
 
     fn world() -> Shared {
-        let look = seventh_proto::Look::plain(seventh_proto::wardrobe::JASON);
+        let look = seventh_proto::Look::plain(seventh_proto::wardrobe::MAN);
         Shared {
             state: ConnState::Welcomed { id: 3 },
             playing: Some(Entry { id: 40, name: "Ana".into(), look, money: 0, xp: 0, manner: Default::default() }),

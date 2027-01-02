@@ -112,7 +112,8 @@ pub(crate) fn hear(t: &mut Told, says: &Says, now: u64) -> bool {
 /// What the panel says on the right of its line.
 fn line(s: &Sight) -> Option<String> {
     let from = |s: &haul::Store| (!s.kinds.is_empty()).then(|| format!("{} kg à {}", s.kinds.iter().map(|k| k.grams * i64::from(k.n)).sum::<i64>() / KG, s.name));
-    s.on.as_ref().map(|_| "En cours".into()).or_else(|| s.store.as_ref().and_then(from))
+    let bag = || (!s.bag.is_empty()).then(|| format!("{} kg dans ton sac", (s.bag.iter().map(|k| k.grams * i64::from(k.n)).sum::<i64>() / KG).max(1)));
+    s.on.as_ref().map(|_| "En cours".into()).or_else(|| s.store.as_ref().and_then(from)).or_else(bag)
 }
 
 /// The key that takes from a heap, between the tick and the keys.

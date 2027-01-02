@@ -50,6 +50,9 @@ pub const RENT: &str = "rent";
 pub const ENTER: &str = "enter";
 /// Nothing asked: back in front of the door.
 pub const LEAVE: &str = "leave";
+/// [`Swing`]: a door of the interior one is in, opened or closed for all who are there
+/// ([`Push::Door`]). Only for a game and a server that know ([`Knows::doors`]).
+pub const SWING: &str = "door.swing";
 /// [`Lock`]: for who has the keys, at the door or inside. Not locked, anyone goes in.
 pub const LOCK: &str = "lock";
 /// [`Bolt`]: doors of the world on the grounds of a home, for who lives there or is of the group
@@ -156,6 +159,15 @@ pub struct Knows {
     /// The activities with their teams, lives and lent weapons (`crate::heist::Kind`).
     #[serde(default)]
     pub acts: bool,
+    /// Every sort of loot ([`crate::loot::Loot::is_late`]), and Jason and Lucia ([`crate::deal`]).
+    #[serde(default)]
+    pub drugs: bool,
+    /// The doors inside that one opens and closes ([`SWING`]).
+    #[serde(default)]
+    pub doors: bool,
+    /// The bags off one's back ([`crate::sack::LAY`]).
+    #[serde(default)]
+    pub sacks: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -292,7 +304,7 @@ pub struct Site {
     /// stays in the world, locked, for everyone to see ([`Push::Stands`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spots: Vec<[f32; 4]>,
-    /// The doors of the world that are locked as long as it is somebody's, until they are opened.
+    /// The doors of the world that are locked until whoever has it opens them: nobody does before.
     /// Every other one on the grounds is as they leave it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub doors: Vec<Leaf>,
@@ -788,6 +800,10 @@ pub enum Push {
     Homes(Vec<Home>),
     /// The player goes in: `shell` 0 while drawing.
     Inside { home: i64, shell: i64, rev: i64, as_: As },
+    /// Just before it, to a game that knows of them: the doors someone there moved already.
+    Doors(Vec<Swing>),
+    /// A door of where the player is was just opened or closed, by them or by someone with them.
+    Door(Swing),
     /// The player is back outside, at `at`.
     Outside { at: [f32; 4] },
     /// Whether the player is an administrator changed.
@@ -798,8 +814,13 @@ pub enum Push {
     RangOff { who: u16 },
     /// Someone else changed the storage of the home one is in, for who asked for it ([`STASH`]).
     Stash { home: i64, now: StashNow },
+    /// Someone changed the fridge of the home one is in, for who asked for it ([`crate::food::GET`]).
+    Fridge { home: i64, foods: Vec<crate::food::Lot> },
     /// The loot of the place whose loot one looks at changed ([`crate::sack::GET`]).
     Loot(crate::sack::Pile),
+    /// The bags on the ground close by, and the player's own wherever it is, all of them, when
+    /// something of it changed; for who knows of them ([`Knows::sacks`]).
+    Lying(Vec<crate::sack::Lying>),
     /// The guards of the bases close by, all of them, when something of it changed; for who asked
     /// for them ([`GUARDS`]).
     Guards(Vec<Watch>),
@@ -810,6 +831,15 @@ pub enum Push {
     /// place of [`crate::block::places`]. `aboard`: the one they just drove in, and sit in.
     /// `waiting`: how many more there is no place for.
     Bay { home: i64, cars: Vec<Stand>, #[serde(default)] aboard: Option<i64>, #[serde(default)] waiting: usize },
+    /// Something of what is placed changed, once for each time it was asked for ([`crate::manage::ALL`]).
+    Places {},
+}
+
+/// A door of an interior, by its number ([`crate::shape::doors`]): open from now on, or closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Swing {
+    pub door: u16,
+    pub open: bool,
 }
 
 /// The guards of one base ([`crate::guards`]).

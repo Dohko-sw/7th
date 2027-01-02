@@ -368,7 +368,7 @@ pub fn on_keys(d: Down) -> Keys {
         return Keys::default();
     }
     // The photos of what is sold are being taken: one can only stop them.
-    if crate::homes::cars_keys(d.keys) || crate::homes::goods_keys(d.keys) {
+    if crate::homes::cars_keys(d.keys) || crate::homes::goods_keys(d.keys) || crate::homes::census_keys(d.keys) {
         latched(&mut LATCH.lock().unwrap_or_else(|e| e.into_inner()), d.keys, true);
         return Keys { all: true, menu: true, admin: true, pad: u32::MAX, ..Keys::default() };
     }
@@ -652,6 +652,7 @@ pub fn paint(p: &mut Painter, behind: bool) {
     }
     if crate::homes::is_shooting() {
         crate::homes::paint_cars(p);
+        crate::homes::paint_census(p);
         return crate::homes::paint_goods(p);
     }
     let now = crate::now_ms();

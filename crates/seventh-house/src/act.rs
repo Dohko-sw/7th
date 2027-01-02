@@ -8,7 +8,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalogue;
 use crate::edit::Size;
+use crate::made::uses::{self, EATS};
 use crate::plan::{Hole, Item, Opening, Wall};
+
+pub mod seat;
 
 /// What one does at a place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -22,6 +25,15 @@ pub enum Does {
     Lean,
     Train,
     Dance,
+    /// At a tap.
+    Hands,
+    Drink,
+    /// Nowhere in particular: what one has in hand.
+    Eat,
+    Bath,
+    /// These two open a screen, and hold nobody.
+    Cook,
+    Fridge,
 }
 
 /// How the body is held there.
@@ -29,6 +41,8 @@ pub enum Does {
 pub enum Held {
     /// Its hips on a seat.
     Seat,
+    /// Sitting on a floor, its legs before it.
+    Low,
     /// Its back on a mattress.
     Flat,
     /// On the floor of the storey, whatever it does there.
@@ -47,6 +61,12 @@ impl Does {
             Does::Lean => "S'accouder",
             Does::Train => "S'entraîner",
             Does::Dance => "Danser",
+            Does::Hands => "Se laver les mains",
+            Does::Drink => "Boire",
+            Does::Eat => "Manger",
+            Does::Bath => "Prendre un bain",
+            Does::Cook => "Cuisiner",
+            Does::Fridge => "Ouvrir le frigo",
         }
     }
 
@@ -55,7 +75,8 @@ impl Does {
         match self {
             Does::Sit | Does::Lie | Does::Sleep => "Se lever",
             Does::Wash => "Sortir de la douche",
-            Does::Look | Does::Lean | Does::Train | Does::Dance => "Arrêter",
+            Does::Bath => "Sortir du bain",
+            _ => "Arrêter",
         }
     }
 
@@ -70,15 +91,27 @@ impl Does {
             Does::Lean => "On peut s'y accouder",
             Does::Train => "On peut s'y entraîner",
             Does::Dance => "On peut danser devant",
+            Does::Hands => "On peut s'y laver les mains",
+            Does::Drink => "On peut y boire",
+            Does::Eat => "On peut y manger",
+            Does::Bath => "On peut y prendre un bain",
+            Does::Cook => "On peut y cuisiner ce qu'il y a dans le frigo",
+            Does::Fridge => "Il s'ouvre : on y range à boire et à manger",
         }
     }
 
     pub fn held(self) -> Held {
         match self {
             Does::Sit => Held::Seat,
+            Does::Bath => Held::Low,
             Does::Lie | Does::Sleep => Held::Flat,
             _ => Held::Floor,
         }
+    }
+
+    /// Opens a screen: the body stays the player's.
+    pub fn opens(self) -> bool {
+        matches!(self, Does::Cook | Does::Fridge)
     }
 }
 
@@ -97,15 +130,15 @@ impl Move {
     }
 }
 
-const fn both(name: &'static str, hash: u32) -> Move {
+pub(crate) const fn both(name: &'static str, hash: u32) -> Move {
     Move { name, female: hash, male: hash }
 }
 
-const fn her(name: &'static str, female: u32) -> Move {
+pub(crate) const fn her(name: &'static str, female: u32) -> Move {
     Move { name, female, male: 0 }
 }
 
-const fn his(name: &'static str, male: u32) -> Move {
+pub(crate) const fn his(name: &'static str, male: u32) -> Move {
     Move { name, female: 0, male }
 }
 
@@ -154,9 +187,9 @@ static LOUNGER: [Move; 5] = [
     both("beach chair flat faceup", 0xAED6_A34C),
     both("beach chair flat facedown", 0x256E_182A),
 ];
-static SHOWER: [Move; 2] = [both("apply sun lotion", 0x663E_823F), both("wait", 0x2780_0188)];
-static MIRROR: [Move; 3] = [both("mirror tall", 0x9A39_4245), her("mirror over sink", 0x1F80_8E07), both("mirror selfie", 0x4902_EAC8)];
-static COUNTER: [Move; 2] = [both("lean counter", 0xE713_B2CA), both("lean counter texting", 0xBCD3_62C5)];
+pub(crate) static SHOWER: [Move; 2] = [both("apply sun lotion", 0x663E_823F), both("wait", 0x2780_0188)];
+pub(crate) static MIRROR: [Move; 3] = [both("mirror tall", 0x9A39_4245), her("mirror over sink", 0x1F80_8E07), both("mirror selfie", 0x4902_EAC8)];
+pub(crate) static COUNTER: [Move; 2] = [both("lean counter", 0xE713_B2CA), both("lean counter texting", 0xBCD3_62C5)];
 static MAT: [Move; 5] = [
     both("yoga", 0xEF7C_9ECA),
     both("situps", 0x30CF_8238),
@@ -167,6 +200,34 @@ static MAT: [Move; 5] = [
 static BARBELL: [Move; 3] = [his("barbell curls", 0xF468_EA13), her("stretch", 0x6559_1ABB), his("stretch arms", 0xD9FB_3C93)];
 static DUMBBELL: [Move; 3] = [his("dumbbell raises", 0xEC7A_3741), her("stretch", 0x6559_1ABB), his("dumbbell shrug", 0x21DB_11A2)];
 static DANCES: [Move; 4] = [both("dance hiphop", 0x2D4B_22B4), both("dance techno", 0x7785_B0CE), both("dance rock", 0x6BDD_E801), both("dance latin", 0x562C_B17D)];
+
+/// How a place is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Known {
+    /// From the object's size alone.
+    #[default]
+    Guessed,
+    /// The height alone was measured in the game.
+    Height,
+    Measured,
+    /// Told exactly by who made the object: never measured.
+    Stated,
+}
+
+/// What a seat has around the hips of who sits there, in centimetres along the way one looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Room {
+    /// How far behind them the front face of its back is, at their height and at the shoulders';
+    /// `None`: it has no back. Of a bed, the head of it.
+    pub back: Option<[i32; 2]>,
+    /// The top of that back, over the seat.
+    pub top: i32,
+    /// How far before them the seat ends; 0: not known.
+    pub front: i32,
+    /// How far before them what fills the room under the seat begins; `None`: there is room for feet.
+    pub base: Option<i32>,
+    pub known: Known,
+}
 
 /// A place at an object.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -179,6 +240,7 @@ pub struct Spot {
     /// the left.
     pub turn: i32,
     pub moves: &'static [Move],
+    pub room: Room,
 }
 
 /// Sorts of furniture, as their places are found.
@@ -208,7 +270,7 @@ enum Sort {
 }
 
 /// How models begin, after `prop_am_`: the first that fits counts.
-const SORTS: [(&str, Sort); 29] = [
+const SORTS: [(&str, Sort); 31] = [
     ("sofa_corner_", Sort::Sofa(3)),
     ("sofa_ratan_corner_", Sort::Sofa(3)),
     ("sofa_", Sort::Sofa(0)),
@@ -238,6 +300,8 @@ const SORTS: [(&str, Sort); 29] = [
     ("dj_desk_", Sort::Before(Does::Dance, 100, &DANCES)),
     ("stereo_", Sort::Before(Does::Dance, 100, &DANCES)),
     ("counter_", Sort::Counter),
+    ("fridge_", Sort::Before(Does::Fridge, 45, &EATS)),
+    ("hotel_fridge_", Sort::Before(Does::Fridge, 45, &EATS)),
 ];
 
 fn sort(model: &str) -> Option<Sort> {
@@ -247,36 +311,56 @@ fn sort(model: &str) -> Option<Sort> {
 
 /// Whether anything can be done at an object of this model.
 pub fn is_used(model: u64) -> bool {
-    catalogue::find(model).is_some_and(|o| sort(o.model).is_some())
+    catalogue::find(model).is_some_and(|o| sort(o.model).is_some() || !uses::spots(o.model).is_empty())
 }
+
+/// The animation of each seat of a sofa, from the left.
+fn sofa(i: usize, n: usize) -> &'static [Move] {
+    match i {
+        _ if n == 1 => &ARMCHAIR,
+        0 => &SOFA_LEFT,
+        i if i == n - 1 => &SOFA_RIGHT,
+        _ => &SOFA_MIDDLE,
+    }
+}
+
+/// How many seats the model's name says.
+fn named(model: &str) -> Option<i32> {
+    model.rsplit('_').next()?.strip_suffix('s')?.parse().ok()
+}
+
+/// From the front face of a back to the hips: half a pelvis, and clothes.
+const BEFORE_BACK: i32 = 20;
+/// From the hips to the seat's front edge at most, or the feet do not reach the floor before it.
+const THIGH: i32 = 42;
 
 /// The places of an object, from its own point and turned with it: x to its left as it looks, y
 /// behind it. For [`Held::Floor`] the height is not said: the floor's.
 fn own(model: &str, size: &Size) -> Vec<Spot> {
-    let Some(sort) = sort(model) else { return Vec::new() };
+    let Some(sort) = sort(model) else { return uses::spots(model) };
     let (low, high) = (size.min, size.max);
     let [wide, deep, tall] = [0, 1, 2].map(|k| high[k] - low[k]);
     let [mid_x, mid_y] = [0, 1].map(|k| (low[k] + high[k]) / 2);
     // Feet above the object's lowest point.
     let at = |x: i32, y: i32, z: i32| [x, y, low[2] + z];
-    let spot = |does, at, moves| Spot { does, at, turn: 0, moves };
-    // A back takes about half the height; the hips are a little before it.
+    let spot = |does, at, moves| Spot { does, at, turn: 0, moves, room: Room::default() };
     let half = |least: i32, most: i32| (tall / 2).clamp(least, most).min(tall);
-    let before_back = |deep: i32| high[1] - (deep * 47 / 100).clamp(22, 48).min(deep / 2 + 4);
+    let seat = |least: i32, most: i32| (tall * 53 / 100).clamp(least, most).min(tall);
+    // A chair's back is thin. A sofa's, its cushions with it, takes a third of its depth, and what
+    // is under the seat is full: one sits far enough forward for the feet to be before it.
+    let sits = |x: i32, z: i32, deep: i32, soft: bool, moves| {
+        let thick = if soft { (deep * 33 / 100).clamp(15, 38) } else { (deep * 12 / 100).clamp(5, 12) };
+        let from = (thick + BEFORE_BACK).max(deep - THIGH).min(deep - 18);
+        let front = deep - from;
+        let room = Room { back: Some([from - thick, from - thick + 2]), top: tall - z, front, base: soft.then_some(front - 5), known: Known::Guessed };
+        Spot { room, ..spot(Does::Sit, at(x, high[1] - from, z), moves) }
+    };
     // Side by side along the width, from the left as one sits there, arms left out.
     let along = |n: i32, arms: i32| {
         let room = wide - 2 * arms;
         (0..n).map(move |i| mid_x + room / 2 - room * (2 * i + 1) / (2 * n))
     };
-    let sofa = |i: i32, n: i32| -> &'static [Move] {
-        match i {
-            _ if n == 1 => &ARMCHAIR,
-            0 => &SOFA_LEFT,
-            i if i == n - 1 => &SOFA_RIGHT,
-            _ => &SOFA_MIDDLE,
-        }
-    };
-    let bench = |moves: &'static [Move], y: i32, z: i32| along((wide / 60).max(1), 5).map(|x| spot(Does::Sit, at(x, y, z), moves)).collect();
+    let bench = |z: i32| along((wide / 60).max(1), 5).map(|x| sits(x, z, deep, false, &BENCH)).collect();
     let two = |does, y: i32, z: i32, moves: [&'static [Move]; 2]| {
         let n = if wide >= 120 { 2 } else { 1 };
         along(n, 0).zip(moves).map(|(x, m)| spot(does, at(x, y, z), m)).collect()
@@ -284,7 +368,7 @@ fn own(model: &str, size: &Size) -> Vec<Spot> {
     // Lying, the head is towards the back and the hips a good metre before it.
     let hips = high[1] - (deep / 2).max(100).min(deep - 20);
     match sort {
-        Sort::Seat(moves) => vec![spot(Does::Sit, at(mid_x, before_back(deep), half(38, 50)), moves)],
+        Sort::Seat(moves) => vec![sits(mid_x, seat(42, 48), deep.min(100), *moves == ARMCHAIR[..], moves)],
         Sort::Block(moves) => vec![spot(Does::Sit, at(mid_x, mid_y, tall), moves)],
         Sort::Stool => {
             // One higher than a bar's has a back.
@@ -293,16 +377,14 @@ fn own(model: &str, size: &Size) -> Vec<Spot> {
         }
         Sort::Deck => vec![spot(Does::Sit, at(mid_x, mid_y + deep / 10, 35.min(tall)), &DECK)],
         Sort::Sofa(n) => {
-            let named = model.rsplit('_').next().and_then(|s| s.strip_suffix('s')).and_then(|s| s.parse().ok());
-            let n = if n > 0 { n } else { named.unwrap_or((wide / 85).max(1)) };
+            let n = if n > 0 { n } else { named(model).unwrap_or((wide / 85).max(1)) };
             // Of one with a corner, only the side along its back is known to be a seat.
-            let y = before_back(deep.min(100));
-            along(n, (wide / 11).clamp(8, 20)).enumerate().map(|(i, x)| spot(Does::Sit, at(x, y, half(38, 46)), sofa(i as i32, n))).collect()
+            along(n, (wide / 11).clamp(8, 20)).enumerate().map(|(i, x)| sits(x, seat(40, 48), deep.min(100), true, sofa(i, n as usize))).collect()
         }
-        Sort::Bench => bench(&BENCH, before_back(deep), half(40, 48)),
+        Sort::Bench => bench(seat(42, 48)),
         // One that is high has a back after all.
-        Sort::BenchNoBack if tall > 62 => bench(&BENCH, before_back(deep), 45),
-        Sort::BenchNoBack => bench(&BENCH_NO_BACK, mid_y, tall),
+        Sort::BenchNoBack if tall > 62 => bench(45),
+        Sort::BenchNoBack => along((wide / 60).max(1), 5).map(|x| spot(Does::Sit, at(x, mid_y, tall), &BENCH_NO_BACK)).collect(),
         Sort::WeightBench => vec![spot(Does::Sit, at(mid_x, low[1] + 35.min(deep / 2), half(38, 46)), &WEIGHTS_BENCH)],
         // What is higher than a mattress is the head of the bed.
         Sort::Bed => two(Does::Sleep, hips, if tall > 70 { half(45, 60) } else { tall }, [&BED, &BED]),
@@ -315,15 +397,24 @@ fn own(model: &str, size: &Size) -> Vec<Spot> {
     }
 }
 
+/// Every object of use, by its key and its model.
+#[cfg(test)]
+pub(crate) fn all_used() -> impl Iterator<Item = (u64, &'static str)> {
+    catalogue::all().iter().filter(|o| is_used(o.key)).map(|o| (o.key, o.model))
+}
+
 /// The places of an object where it stands on its storey: `at` from the plan's own point and the
 /// storey's floor, `turn` as an object's.
 pub fn spots(item: &Item, size: &Size) -> Vec<Spot> {
-    let Some(o) = catalogue::find(item.model) else { return Vec::new() };
+    catalogue::find(item.model).map_or(Vec::new(), |o| stand(item, own(o.model, size)))
+}
+
+/// The places given from an object's own point, as [`seat::Found`] has them, where it stands.
+pub fn stand(item: &Item, mut all: Vec<Spot>) -> Vec<Spot> {
     let (sin, cos) = (item.turn as f64).to_radians().sin_cos();
-    let mut all = own(o.model, size);
     for s in &mut all {
         let [x, y] = [s.at[0] as f64, s.at[1] as f64];
-        let up = if s.does.held() == Held::Floor { 0 } else { item.at[2] + s.at[2] };
+        let up = s.at[2] + if s.does.held() == Held::Floor { 0 } else { item.at[2] };
         s.at = [item.at[0] + (x * cos - y * sin).round() as i32, item.at[1] + (x * sin + y * cos).round() as i32, up];
         s.turn = crate::edit::round_turn((s.turn + item.turn) as f64) as i32;
     }
@@ -353,8 +444,14 @@ pub fn says(model: u64) -> Option<String> {
     let o = catalogue::find(model)?;
     let all = own(o.model, &Size::guess_of(model));
     let does = all.first()?.does;
-    let places = if all.len() > 1 { format!(" : {} places", all.len()) } else { String::new() };
-    Some(format!("{}{places}", does.says()))
+    let n = all.iter().filter(|s| s.does == does).count();
+    let places = if n > 1 { format!(" : {n} places") } else { String::new() };
+    let also = all.iter().find(|s| s.does != does).map_or("", |s| match s.does {
+        Does::Drink => " et y boire",
+        Does::Look => " et se regarder",
+        _ => "",
+    });
+    Some(format!("{}{places}{also}", does.says()))
 }
 
 #[cfg(test)]
@@ -363,7 +460,11 @@ mod tests {
     use crate::catalogue::{all, find, key};
 
     fn at(model: &str) -> Vec<Spot> {
-        own(model, &Size::guess_of(key(model)))
+        own(model, &Size::guess_of(key_of(model)))
+    }
+
+    fn key_of(model: &str) -> u64 {
+        all().iter().find(|o| o.model == model).unwrap().key
     }
 
     #[test]
@@ -406,11 +507,13 @@ mod tests {
                         assert!(out(0) <= -30 && size.max[1] - s.at[1] >= 85 && s.at[1] - size.min[1] >= 45, "{} {s:?}", o.model);
                         assert!((20..=65).contains(&s.at[2]) && s.at[2] <= size.max[2], "{} {s:?}", o.model);
                     }
-                    Held::Floor => assert!(s.at[2] == 0 && out(0) <= 0 && out(1) <= 100, "{} {s:?}", o.model),
+                    // In a bath: its back at one end, its legs along it.
+                    Held::Low => assert!(s.at[2] < 20 && out(0) <= -35 && out(1) <= -30, "{} {s:?}", o.model),
+                    Held::Floor => assert!((0..=5).contains(&s.at[2]) && out(0) <= 0 && out(1) <= 100, "{} {s:?}", o.model),
                 }
             }
             for (i, a) in spots.iter().enumerate() {
-                let near = |b: &Spot| (a.at[0] - b.at[0]).abs() < 45;
+                let near = |b: &Spot| (a.at[0] - b.at[0]).abs() < 45 && (a.does == b.does || a.at != b.at);
                 assert!(!spots[..i].iter().any(near), "{}: no one sits on another's knees", o.model);
             }
             // Someone of either sex always has something to do there, first of all.
@@ -455,6 +558,47 @@ mod tests {
     }
 
     #[test]
+    fn a_kitchen_and_a_bathroom_of_ours_are_used_where_they_are_drawn() {
+        let says = |model: &str| says(key_of(model)).unwrap_or_default();
+        assert_eq!(says("7th_kitchen_sink_pale"), "On peut s'y laver les mains et y boire");
+        assert_eq!(says("7th_bath_basin"), "On peut s'y laver les mains et se regarder");
+        assert_eq!(says("7th_bath_tub"), "On peut y prendre un bain");
+        assert_eq!(says("7th_bath_toilet"), "On peut s'y asseoir");
+        assert_eq!(says("7th_bath_bidet"), "");
+        assert!(says("7th_kitchen_fridge").starts_with("Il s'ouvre") && says("prop_am_fridge_01a").starts_with("Il s'ouvre"));
+        // What is stood before is outside of its boxes, what is sat on is under the body.
+        for o in crate::made::objects() {
+            for s in at(o.model) {
+                let boxes = &crate::made::mesh(o.key).unwrap().boxes;
+                let inside = |z: f64| boxes.iter().any(|[a, b]| (0..2).all(|k| a[k] - 10.0 < s.at[k] as f64 && (s.at[k] as f64) < b[k] + 10.0) && a[2] < z && z < b[2]);
+                assert_eq!(s.at[2] > 0, inside(s.at[2] as f64 - 2.0), "{} {s:?}", o.model);
+                assert!(!inside(s.at[2] as f64 + 12.0), "{} {s:?}", o.model);
+            }
+        }
+        // The shower's tray is stood on, wherever it is.
+        let shower = key_of("7th_bath_shower");
+        assert_eq!(spots(&Item { model: shower, at: [0; 3], turn: 90 }, &Size::guess_of(shower))[0].at, [4, 8, 4]);
+    }
+
+    #[test]
+    fn a_guess_leaves_room_for_the_back_and_the_feet() {
+        for o in all() {
+            for s in at(o.model) {
+                let r = s.room;
+                if r.known == Known::Stated {
+                    continue;
+                }
+                let Some([hips, shoulders]) = r.back else { continue };
+                assert!(hips >= BEFORE_BACK && shoulders >= hips && (18..=THIGH).contains(&r.front), "{} {s:?}", o.model);
+                // The back is in the object, and a sofa's is as thick as sofas have it.
+                let behind = Size::guess_of(o.key).max[1] - s.at[1] - hips;
+                let soft = r.base.is_some();
+                assert!(behind >= if soft { 12 } else { 4 } && soft == (s.moves == sofa(0, 1)) | o.model.contains("sofa"), "{} {s:?}", o.model);
+            }
+        }
+    }
+
+    #[test]
     fn a_place_turns_and_rises_with_its_object() {
         let model = key("prop_am_chair_wood_01a");
         let size = Size::guess_of(model);
@@ -476,7 +620,7 @@ mod tests {
         // Its own point at a corner, and a lower seat than the catalogue's guess.
         let size = Size { min: [0, 0, 0], max: [230, 100, 70] };
         let s = own("prop_am_sofa_01a_3s", &size);
-        assert!(s.iter().all(|s| (0..230).contains(&s.at[0]) && s.at[1] == 100 - 47 && s.at[2] == 38), "{s:?}");
+        assert!(s.iter().all(|s| (0..230).contains(&s.at[0]) && s.at[1] == THIGH && s.at[2] == 40), "{s:?}");
         let bed = own("prop_am_bed_queen_01a", &Size { min: [-90, -110, 0], max: [90, 110, 50] });
         assert!(bed.len() == 2 && bed.iter().all(|s| s.at[2] == 50 && s.at[1] == 0), "{bed:?}");
     }

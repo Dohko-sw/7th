@@ -795,6 +795,8 @@ pub(crate) mod fake {
         pub presets: BTreeMap<Entity, u32>,
         pub aircraft: std::collections::BTreeSet<u64>,
         pub cinema: bool,
+        /// How high the whole map is, from afar.
+        pub far: Option<f32>,
         pub paints: BTreeMap<Entity, [u32; 2]>,
         /// Another variant is not put on.
         pub keeps_colours: bool,
@@ -835,6 +837,10 @@ pub(crate) mod fake {
         /// Models the creation refuses.
         pub(crate) refused_models: BTreeSet<u64>,
         pub(crate) next_handle: u64,
+        /// What objects are made of, for lines that meet them: boxes from a model's own point.
+        pub(crate) built: BTreeMap<u64, Vec<[[f32; 3]; 2]>>,
+        /// Lines cast to meet them.
+        pub(crate) touches: u32,
         pub(crate) scripts: Vec<(u32, u32)>,
         /// Everything called, in order: a name and a few numbers.
         pub(crate) log: Vec<String>,
@@ -848,6 +854,8 @@ pub(crate) mod fake {
         pub(crate) exits: Vec<u32>,
         pub(crate) gate: bool,
         pub(crate) pause_held: bool,
+        /// Nothing can be taken by hand.
+        pub(crate) hands_off: bool,
         /// Frames the one player's things were kept off.
         pub(crate) solo_off: u64,
         pub(crate) models: BTreeMap<Entity, u64>,
@@ -954,6 +962,12 @@ pub(crate) mod fake {
         /// The parts of the weapons we made go on them, and what was put on.
         pub(crate) parts_go_on: bool,
         pub(crate) parts: BTreeMap<Entity, Vec<u32>>,
+        /// The thing in the player's hand or in someone's, and the parts such things are made of.
+        pub(crate) things: BTreeMap<Entity, Entity>,
+        pub(crate) made: BTreeMap<Entity, Vec<u32>>,
+        /// The program of the place they are at, and whether one that is started is there.
+        pub(crate) program: Option<crate::gunshop::Program>,
+        pub(crate) programs_start: bool,
         pub(crate) skeletons: BTreeMap<Entity, usize>,
         pub(crate) nothing_comes: bool,
         /// Weapons that take no round: with one they are not given.
@@ -1002,6 +1016,8 @@ pub(crate) mod fake {
         pub(crate) sizes: BTreeMap<u64, ([f32; 3], [f32; 3])>,
         /// The doors of the world, what each was last asked to be, and how often one was.
         pub map_doors: Vec<crate::natives::MapDoor>,
+        /// The map's interiors, and those that are loaded when one stands within 50 m.
+        pub interiors: Vec<(crate::house::Interior, Option<crate::house::Inside>)>,
         pub bolted: Vec<(u64, Option<bool>)>,
     }
 
@@ -1131,6 +1147,14 @@ pub(crate) mod fake {
         fn map_doors(&mut self, here: [f32; 3], reach: f32) -> Option<Vec<crate::natives::MapDoor>> {
             let far = |d: &crate::natives::MapDoor| (0..3).map(|k| (d.at[k] - here[k]).powi(2)).sum::<f32>().sqrt();
             Some(self.map_doors.iter().filter(|d| far(d) <= reach).copied().collect())
+        }
+        fn interiors(&mut self) -> Option<Vec<crate::house::Interior>> {
+            Some(self.interiors.iter().map(|i| i.0).collect())
+        }
+        fn interior(&mut self, of: &crate::house::Interior) -> Option<crate::house::Inside> {
+            let here = self.player.and_then(|p| self.coords.get(&p).copied())?;
+            let near = (here[0] - of.at[0]).hypot(here[1] - of.at[1]) < 50.0;
+            self.interiors.iter().find(|i| near && i.0 == *of).and_then(|i| i.1.clone())
         }
         fn set_map_door(&mut self, door: u64, locked: Option<bool>) {
             use crate::natives::MapDoor;
@@ -1399,17 +1423,38 @@ pub(crate) mod fake {
             self.copies_hold.insert(ped, weapon);
         }
         fn weapon_thing(&mut self, ped: Entity) -> Option<Entity> {
+            if let Some(is) = self.things.get(&ped) {
+                return Some(*is);
+            }
             let weapon = *self.copies_hold.get(&ped)?;
             let e = [weapon as u64, 9];
             self.models.insert(e, weapon as u64);
             Some(e)
         }
         fn weapon_parts(&mut self, weapon: Entity) -> Option<Vec<u32>> {
+            if let Some(made) = self.made.get(&weapon) {
+                return Some(made.clone());
+            }
             (weapon[1] == 9 || self.from_hand.contains(&weapon)).then(|| vec![self.models[&weapon] as u32, 7])
         }
         fn add_parts(&mut self, weapon: Entity, parts: &[u32]) -> bool {
+            if let Some(made) = self.made.get_mut(&weapon).filter(|_| self.parts_go_on) {
+                made.extend(parts);
+            }
             self.parts.insert(weapon, parts.to_vec());
             self.parts_go_on
+        }
+        fn take_parts(&mut self, weapon: Entity, parts: &[u32]) -> bool {
+            let made = self.made.get_mut(&weapon).filter(|_| self.parts_go_on);
+            made.map(|m| m.retain(|p| !parts.contains(p))).is_some()
+        }
+        fn program(&mut self, _name: u32, _at: [f32; 3]) -> Option<crate::gunshop::Program> {
+            self.program
+        }
+        fn start_program(&mut self, is: [u64; 2]) -> Option<i32> {
+            self.log.push(format!("start program {is:?}"));
+            self.program.as_mut()?.live = self.programs_start;
+            Some(if self.programs_start { 5 } else { 3 })
         }
         fn open_hand(&mut self, ped: Entity) -> Option<Entity> {
             if self.hands_shut {
@@ -1490,12 +1535,40 @@ pub(crate) mod fake {
         fn heal(&mut self, _ped: Entity, part: f32) {
             self.facts.health = self.facts.health.map(|h| (h + part).min(1.0));
         }
+        fn far_height(&mut self, _x: f32, _y: f32) -> Option<f32> {
+            self.far
+        }
         fn ground(&mut self, from: [f32; 3]) -> Option<f32> {
             let on = self.counter.filter(|c| (c.0..=c.1).contains(&from[0])).map_or(0.0, |c| c.2);
             self.ground.map(|z| if z + on <= from[2] { z + on } else { z })
         }
         fn sees(&mut self, _from: [f32; 3], _to: [f32; 3]) -> Option<bool> {
             Some(!self.walled)
+        }
+        fn touch(&mut self, from: [f32; 3], to: [f32; 3]) -> Option<Option<crate::natives::Touch>> {
+            self.touches += 1;
+            let mut first: Option<(f32, Entity)> = None;
+            for (e, model) in self.models.iter().filter(|m| self.existing.contains(m.0) && self.placed.get(m.0) == Some(&true)) {
+                let (Some(at), Some(turn)) = (self.coords.get(e), self.headings.get(e)) else { continue };
+                let (sin, cos) = (-turn.to_radians()).sin_cos();
+                let own = |p: [f32; 3]| {
+                    let d: [f32; 3] = std::array::from_fn(|k| p[k] - at[k]);
+                    [d[0] * cos - d[1] * sin, d[0] * sin + d[1] * cos, d[2]]
+                };
+                let (a, b) = (own(from), own(to));
+                for boxed in self.built.get(model).into_iter().flatten() {
+                    let (mut near, mut far) = (0.0f32, 1.0f32);
+                    for k in 0..3 {
+                        let way = if (b[k] - a[k]).abs() < 1e-6 { 1e-6 } else { b[k] - a[k] };
+                        let [p, q] = [0, 1].map(|i| (boxed[i][k] - a[k]) / way);
+                        (near, far) = (near.max(p.min(q)), far.min(p.max(q)));
+                    }
+                    if near > 0.0 && near <= far && first.is_none_or(|f| near < f.0) {
+                        first = Some((near, *e));
+                    }
+                }
+            }
+            Some(first.map(|(t, entity)| crate::natives::Touch { at: std::array::from_fn(|k| from[k] + (to[k] - from[k]) * t), entity }))
         }
         fn repair(&mut self, _vehicle: Entity) {
             self.facts.vehicle = self.facts.vehicle.map(|(v, _)| (v, 1.0));
@@ -1586,6 +1659,9 @@ pub(crate) mod fake {
             self.aims.push((ped, to, at, pace));
         }
         fn no_phone(&mut self) {}
+        fn hands_off(&mut self, _now: u64, on: bool) {
+            self.hands_off = on;
+        }
         fn no_solo(&mut self, _player_ped: Option<Entity>) {
             self.solo_off += 1;
         }

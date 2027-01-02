@@ -285,16 +285,16 @@ impl Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wardrobe::{JASON, LUCIA};
+    use crate::wardrobe::{MAN, WOMAN};
 
     #[test]
     fn every_message_comes_back_and_a_cut_one_does_not() {
         let entry = |id, name: &str, model| Entry { id, name: name.into(), look: Look::plain(model), money: id * 100, xp: 7, manner: Manner { walk: 3, mood: u32::MAX } };
-        let r = Roster { max: 5, last: 9, characters: vec![entry(4, "Ana", LUCIA), entry(9, "Zoë", JASON)] };
+        let r = Roster { max: 5, last: 9, characters: vec![entry(4, "Ana", WOMAN), entry(9, "Zoë", MAN)] };
         assert_eq!(Roster::decode(&r.encode()), Some(r.clone()));
         assert_eq!(Roster::decode(&Roster::default().encode()), Some(Roster::default()));
         assert_eq!(Roster::decode(&r.encode()[..20]), None);
-        let look = Look::plain(LUCIA);
+        let look = Look::plain(WOMAN);
         for (n, ask) in [
             Ask::Create { name: "Ana".into(), look },
             Ask::Change { id: 3, look },

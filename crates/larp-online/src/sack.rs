@@ -125,9 +125,9 @@ pub(crate) fn kind(what: Loot) -> &'static str {
         Loot::Jewel | Loot::Gem => "gem",
         Loot::Watch => "watch",
         Loot::Gold => "gold",
-        Loot::Weed => "weed",
-        Loot::Coke => "powder",
-        Loot::Pills => "drug",
+        Loot::Weed | Loot::Joint | Loot::VapeOil => "weed",
+        Loot::Coke | Loot::HalfCoke | Loot::CutCoke | Loot::CokeBag | Loot::Crystal => "powder",
+        Loot::Pills | Loot::Acid | Loot::AcidBag | Loot::Drank | Loot::Shrooms | Loot::Steroids | Loot::Ecstasy | Loot::Molly => "drug",
     }
 }
 

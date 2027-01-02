@@ -9,14 +9,20 @@ use std::sync::{Mutex, MutexGuard};
 
 /// The furniture one uses.
 mod act;
+mod census;
+mod fridge;
 mod arena;
+mod doors;
 mod drops;
+mod things;
 mod track;
 mod bay;
+mod manage;
 mod guards;
 mod stands;
 mod locks;
 mod stash;
+mod ladder;
 mod loot;
 
 /// The desk is one for the whole program, and so is the picture without anything of ours.
@@ -303,7 +309,7 @@ fn an_interior_is_drawn_saved_and_kept_through_a_lost_connection() {
 fn the_drawing_comes_back_as_it_was_after_the_furniture_is_photographed() {
     let mut r = Run::new(true);
     let draw = |r: &mut Run| {
-        r.h.draft = Some(Draft { id: 0, name: "Loft".into(), editor: Editor::new(Plan::default()), sent: None });
+        r.h.draft = Some(Draft { id: 0, name: "Loft".into(), editor: Editor::new(Plan::default()), sent: None, falls: 0 });
         r.push(&Push::Inside { home: 0, shell: 0, rev: 0, as_: As::Editor });
     };
     draw(&mut r);
@@ -462,7 +468,7 @@ fn the_shops_goods_are_photographed_from_the_panel_and_the_player_goes_back() {
     let (pistol, dir) = (Good::Weapon(0x5875_B5DC), studio::tests::folder("panel-goods"));
     let mut r = Run::new(true);
     let me = r.g.player.unwrap();
-    r.g.loaded_models.extend([seventh_proto::wardrobe::JASON, 0x5875_B5DC]);
+    r.g.loaded_models.extend([seventh_proto::wardrobe::MAN, 0x5875_B5DC]);
     studio::tests::leaves(1);
     desk().dead = true;
     for how in ["done", "escape", "lost"] {
@@ -657,8 +663,7 @@ fn a_base_is_drawn_from_above_and_the_administrator_is_back_where_they_stood() {
     let me = r.g.player.unwrap();
     r.g.ground = Some(9.0);
     let stood = r.g.coords[&me];
-    wish(Wish::Bases);
-    r.frame();
+    manage::open_old(&mut r);
     assert_eq!(desk().mode(), Mode::Bases);
     let shells = r.call(talk::SHELLS);
     r.answer(&shells, &vec![ShellCard { id: 7, name: "Dock".into(), rev: 1, homes: 0 }]);
@@ -756,13 +761,12 @@ fn a_home_is_given_a_garage_and_parking_places_from_the_list() {
     r.g.ground = Some(9.0);
     let loft = Home { door: [0.0, -8.0, 9.0, 0.5], ..home(Owner::Other) };
     r.push(&Push::Homes(vec![loft.clone(), Home { id: 5, ..base() }]));
-    wish(Wish::Bases);
-    r.frame();
+    manage::open_old(&mut r);
     let shells = r.call(talk::SHELLS);
     r.answer(&shells, &vec![ShellCard { id: 7, name: "Dock".into(), rev: 1, homes: 0 }]);
     let told = r.told();
-    assert!(told.contains("\"base\":false,\"kinds\":0,\"zone\":false,\"garage\":false,\"spots\":0"), "the home too: {told}");
-    assert!(told.contains("\"base\":true,\"kinds\":0,\"zone\":true,\"garage\":true,\"spots\":0"));
+    assert!(told.contains("\"kind\":\"home\"") && told.contains("\"garage\":false,\"cars\":0,\"spots\":0"), "the home too: {told}");
+    assert!(told.contains("\"kind\":\"base\"") && told.contains("\"garage\":true,\"cars\":0,\"spots\":0"));
     r.page(1, FromPage::SiteOpen { id: 4 });
     assert!(desk().mode() == Mode::Site && r.told().contains("\"step\":\"garage\""));
     let save = FromPage::HomeSave { id: 4, shell: 7, name: "Loft".into(), about: "Calme.".into(), price: 5_000, here: false, base: false, tier: None, rent: None, sale: None, block: None };
@@ -805,9 +809,8 @@ fn a_home_is_given_a_garage_and_parking_places_from_the_list() {
 
     // What the server has now is what the list says, and what is drawn again.
     r.push(&Push::Homes(vec![Home { site: Some(site), ..loft }]));
-    wish(Wish::Bases);
-    r.frame();
-    assert!(r.told().contains("\"garage\":true,\"spots\":3"));
+    manage::open_old(&mut r);
+    assert!(r.told().contains("\"garage\":true,\"cars\":0,\"spots\":3"));
     r.page(6, FromPage::SiteOpen { id: 4 });
     let told = r.told();
     assert!(told.contains("\"spots\":3,\"chests\":0") && told.contains("\"dirty\":false"), "{told}");

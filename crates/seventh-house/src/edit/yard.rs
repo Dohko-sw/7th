@@ -34,6 +34,8 @@ const TURNS: f64 = 90.0;
 const FROM_OVER: f64 = 250.0;
 const FOLLOWS_EVERY: f32 = 0.12;
 const KEPT: usize = 60;
+/// Farther than this the camera does not fly.
+const VISITS: f64 = 40_000.0;
 /// Along the look to a roof: how far apart it is looked for, and how often at least and at most.
 const LOOKS_EVERY: f64 = 200.0;
 const LOOKS: (f64, f64) = (8.0, 60.0);
@@ -75,6 +77,10 @@ pub enum Step {
     Start,
     Gates,
     Settings,
+    /// Where the deliveries go.
+    Drops,
+    /// The objects around Jason and Lucia.
+    Things,
 }
 
 /// Something one places at a step, once or more.
@@ -103,6 +109,8 @@ pub(super) enum Form {
     Block([f64; 2]),
     /// So long, and as wide as each says by itself.
     Bar(f64),
+    /// As big as the object each is ([`super::things`]).
+    Thing,
 }
 
 const DOOR: usize = 0;
@@ -150,6 +158,12 @@ pub enum Do {
     Round { on: bool },
     /// The gate picked, in metres more.
     Widen { by: i32 },
+    /// To this one of those of the step, from 1.
+    See { n: usize },
+    /// Each click lays down one more of this object; `None`: a click takes what is there.
+    Hold { what: Option<u16> },
+    /// The object picked, or in hand, in centimetres.
+    Raise { by: i32 },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -198,9 +212,11 @@ pub(super) struct Spot {
     pub(super) at: [f64; 3],
     pub(super) turn: f64,
     /// The flat it is of; 0: none.
-    flat: u8,
+    pub(super) flat: u8,
     /// Of a gate; 0: as its kind is.
     pub(super) wide: f64,
+    /// The object it is, where it is one.
+    pub(super) what: u16,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -219,7 +235,7 @@ pub(super) struct Drawn {
 
 /// What the pointer has.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Held {
+pub(super) enum Held {
     Corner(usize),
     /// One of those of this step, and how far its middle is from where it was taken.
     Spot(usize, [f64; 3]),
@@ -244,14 +260,17 @@ pub struct Yard {
     kept: Drawn,
     before: Vec<Drawn>,
     after: Vec<Drawn>,
-    held: Option<Held>,
+    pub(super) held: Option<Held>,
     /// As it was when something was taken.
     taken: Option<Drawn>,
     /// A corner, or one of the things of this step.
-    chosen: Option<usize>,
-    hover: Option<[f64; 3]>,
-    last: Pointer,
+    pub(super) chosen: Option<usize>,
+    pub(super) hover: Option<[f64; 3]>,
+    pub(super) last: Pointer,
     follows: f32,
+    /// How often something was let go too near another one, and did not stay.
+    pub(super) turned_away: u32,
+    pub(super) things: super::things::Things,
 }
 
 fn flat(q: [f64; 3]) -> P {
@@ -283,6 +302,7 @@ impl Kind {
                 let ahead = geo::turned([0.0, 1.0], s.turn);
                 geo::dot(to, ahead).abs() <= l * 0.5 && geo::cross(to, ahead).abs() <= s.wide * 0.5
             }
+            Form::Thing => false,
         }
     }
 }
@@ -312,7 +332,7 @@ impl Yard {
         let ways = site.flats.iter().filter_map(|f| Some((WAY, f.way?, f.n)));
         let chests = site.flats.iter().filter_map(|f| Some((CHEST, level(f.chest?), f.n)));
         for (kind, p, flat) in ways.chain(chests).chain(site.chests.iter().map(|c| (CHEST, level(*c), 0))) {
-            let s = Spot { at: y.of_world([p[0], p[1], p[2]]), turn: f64::from(p[3]).to_degrees(), flat, wide: 0.0 };
+            let s = Spot { at: y.of_world([p[0], p[1], p[2]]), turn: f64::from(p[3]).to_degrees(), flat, wide: 0.0, what: 0 };
             y.now.spots[kind].push(s);
         }
         y.know(&site.doors);
@@ -340,8 +360,10 @@ impl Yard {
             hover: None,
             last: Pointer::default(),
             follows: 0.0,
+            turned_away: 0,
+            things: Default::default(),
         };
-        let spot = |p: [f32; 4]| Spot { at: y.of_world([p[0], p[1], p[2]]), turn: f64::from(p[3]).to_degrees(), flat: 0, wide: 0.0 };
+        let spot = |p: [f32; 4]| Spot { at: y.of_world([p[0], p[1], p[2]]), turn: f64::from(p[3]).to_degrees(), flat: 0, wide: 0.0, what: 0 };
         y.now = Drawn {
             zone: zone.iter().map(|c| y.of_world(*c)).collect(),
             closed: !zone.is_empty(),
@@ -352,7 +374,7 @@ impl Yard {
         y
     }
 
-    fn of_world(&self, q: [f32; 3]) -> [f64; 3] {
+    pub(super) fn of_world(&self, q: [f32; 3]) -> [f64; 3] {
         [0, 1, 2].map(|k| (f64::from(q[k]) - self.origin[k]) * 100.0)
     }
 
@@ -483,6 +505,9 @@ impl Yard {
 
     /// Whether a vehicle there, of this kind and number, would stand in another one.
     fn is_crowded(&self, kind: usize, i: Option<usize>, s: &Spot) -> bool {
+        if self.kinds[kind].step == Step::Drops {
+            return self.is_too_near(i, s);
+        }
         let block = |k: usize| matches!(self.kinds[k].form, Form::Block(_));
         let others = (0..self.kinds.len()).filter(|k| block(*k)).flat_map(|k| self.now.spots[k].iter().enumerate().map(move |(j, o)| ((k, Some(j)), o)));
         block(kind) && others.into_iter().any(|(is, o)| is != (kind, i) && meet(s, o))
@@ -566,6 +591,12 @@ impl Yard {
         self.kinds.iter().any(|k| k.step == step)
     }
 
+    /// The one chosen, if there is one.
+    pub(super) fn chosen_now(&self) -> Option<usize> {
+        let k = self.kind()?;
+        self.chosen.filter(|i| *i < self.now.spots[k].len())
+    }
+
     /// The one chosen at this step, if it is the one being placed.
     pub(super) fn picked_of(&self, step: Step) -> Option<usize> {
         if self.step == step { self.picked() } else { None }
@@ -586,7 +617,7 @@ impl Yard {
         self.now.spots[kind].get_mut(i)
     }
 
-    fn change(&mut self, f: impl FnOnce(&mut Drawn)) {
+    pub(super) fn change(&mut self, f: impl FnOnce(&mut Drawn)) {
         let was = self.now.clone();
         f(&mut self.now);
         self.changed(was);
@@ -672,6 +703,10 @@ impl Yard {
                 let all = self.doors().into_iter().map(|d| (d.0, d.1.unwrap_or(own))).take(MOST_DOORS).collect();
                 self.change(|d| d.doors = all);
             }
+            Do::Hold { what } => self.hold_thing(what),
+            Do::Raise { by } if self.is_things() => self.raise_thing(f64::from(by)),
+            Do::Raise { .. } => {}
+            Do::Turn { by } if self.turn_hand(f64::from(by)) => {}
             Do::Turn { by } => {
                 if let (Some(k), Some(i)) = (kind.filter(|k| self.kinds[*k].turns), picked) {
                     self.change(|d| {
@@ -680,6 +715,14 @@ impl Yard {
                     });
                 }
             }
+            Do::See { n } => {
+                if let Some(s) = kind.and_then(|k| self.now.spots[k].get(n.checked_sub(1)?)).copied() {
+                    self.chosen = Some(n - 1);
+                    self.visit(self.world(s.at));
+                }
+            }
+            Do::Centre if self.is_things() => self.camera.go(self.chosen_now().map_or([0.0; 2], |i| flat(self.now.spots[0][i].at))),
+            Do::Centre if step == Step::Drops => self.command(Do::See { n: picked.map_or(0, |i| i + 1) }),
             Do::Centre => {
                 let z = &self.now.zone;
                 let n = z.len().max(1) as f64;
@@ -713,6 +756,8 @@ impl Yard {
                     self.now = was;
                 }
             }
+            vk::ESCAPE if self.is_things() => return self.empty_hand(),
+            b'E' | b'F' if self.is_things() && !mods.ctrl => self.command(Do::Raise { by: if key == b'E' { 5 } else { -5 } }),
             b'Z' if mods.ctrl && !mods.shift => self.command(Do::Undo),
             b'Z' | b'Y' if mods.ctrl => self.command(Do::Redo),
             _ if mods.ctrl => return false,
@@ -720,6 +765,7 @@ impl Yard {
             b'R' => self.command(Do::Turn { by: if mods.shift { -15 } else { 15 } }),
             b'T' => self.command(Do::Top { on: !self.camera.is_top() }),
             b'C' => self.command(Do::Centre),
+            b'N' | b'B' if self.step == Step::Drops => self.command(Do::See { n: self.beside(key == b'N') }),
             _ => return false,
         }
         true
@@ -746,7 +792,7 @@ impl Yard {
     }
 
     /// How high the ground is there, thought to be about so high.
-    fn height(&self, q: P, about: f64, ground: &mut dyn FnMut([f32; 3]) -> Option<f32>) -> Option<f64> {
+    pub(super) fn height(&self, q: P, about: f64, ground: &mut dyn FnMut([f32; 3]) -> Option<f32>) -> Option<f64> {
         let eye = self.camera.eye()[2];
         let mut from = |z: f64| ground(self.world([q[0], q[1], z])).map(|z| (f64::from(z) - self.origin[2]) * 100.0);
         from(about + FROM_OVER).or_else(|| from(eye.max(about + FROM_OVER)))
@@ -761,7 +807,12 @@ impl Yard {
                 return None;
             }
             let q = flat(ray.at(t));
-            let is = self.height(q, z, ground).unwrap_or(z);
+            let is = match self.height(q, z, ground) {
+                Some(is) => is,
+                // Just arrived over there, the map has yet to load: it would hang in the air.
+                None if self.step == Step::Drops => return None,
+                None => z,
+            };
             if (is - z).abs() < 4.0 {
                 return Some([q[0], q[1], is]);
             }
@@ -819,9 +870,13 @@ impl Yard {
         // What is placed, or held.
         let at = match (aim, end) {
             (Some(ray), Some(end)) if roofs => Some(self.seen(ray, end, ground)),
+            (Some(ray), end) if self.is_things() => self.on_things(ray, end),
             _ => end,
         };
         self.hover = at.filter(|_| !p.right);
+        if self.is_things() {
+            self.points_at(p.ray.filter(|_| !p.right));
+        }
         if p.wheel != 0 {
             self.camera.zoom(p.wheel, under.map(flat));
         }
@@ -840,14 +895,15 @@ impl Yard {
             self.held = None;
         }
         if pressed {
-            self.press(q);
+            self.press(q, ground);
         }
         // A gate has a turn of its own already: it takes a pull, not a shaken hand.
         let bar = self.kind().is_some_and(|k| matches!(self.kinds[k].form, Form::Bar(_)));
-        let turns = if bar { TURNS.max(self.camera.distance() * TAKES * 2.0) } else { TURNS };
+        let turns = if self.is_things() { TURNS * 0.25 } else if bar { TURNS.max(self.camera.distance() * TAKES * 2.0) } else { TURNS };
         match self.held {
             Some(Held::Corner(i)) => self.now.zone[i] = q,
             Some(Held::Spot(i, _)) => {
+                let q = if self.is_things() { self.pulled(i, q) } else { q };
                 if let Some(s) = self.held_spot(i).filter(|_| !pressed && p.ray != was.ray) {
                     s.at = q;
                 }
@@ -867,7 +923,29 @@ impl Yard {
     fn let_go(&mut self) {
         self.held = None;
         if let Some(was) = self.taken.take() {
+            if self.step == Step::Drops && self.any_too_near() || self.is_things() && self.any_too_far() {
+                (self.now, self.chosen) = (was, None);
+                self.turned_away += 1;
+                return;
+            }
             self.changed(was);
+        }
+    }
+
+    /// Something is being moved: what is drawn is not as it will be.
+    pub fn holds(&self) -> bool {
+        self.taken.is_some()
+    }
+
+    /// The camera over this point of the world: at once when it is far, for what is on the way not
+    /// to be loaded.
+    pub fn visit(&mut self, at: [f32; 3]) {
+        let q = self.of_world(at);
+        let far = geo::far(flat(self.camera.looked_at()), flat(q));
+        self.camera.go(flat(q));
+        self.camera.lift(q[2]);
+        if far > VISITS {
+            self.camera.arrive();
         }
     }
 
@@ -875,10 +953,12 @@ impl Yard {
         geo::far(flat(a), flat(b)) <= (self.camera.distance() * TAKES).max(35.0)
     }
 
-    fn press(&mut self, q: [f64; 3]) {
+    fn press(&mut self, q: [f64; 3], ground: &mut dyn FnMut([f32; 3]) -> Option<f32>) {
         let was = self.now.clone();
         self.chosen = None;
-        if let Some(k) = self.kind() {
+        if self.is_things() {
+            self.press_thing(q, ground);
+        } else if let Some(k) = self.kind() {
             let kind = &self.kinds[k];
             let (mut turn, wide, side) = (self.turn_at(k, q), self.put_wide(k), self.between(k, q));
             let all = &self.now.spots[k];
@@ -908,7 +988,7 @@ impl Yard {
                 // On the way between two gates: one more there.
                 let i = side.map_or(all.len(), |s| s.0);
                 turn = side.map_or(turn, |s| s.1);
-                all.insert(i, Spot { at: q, turn, flat: of, wide });
+                all.insert(i, Spot { at: q, turn, flat: of, wide, what: 0 });
                 self.held = Some(if kind.turns { Held::Turning(i) } else { Held::Spot(i, [0.0; 3]) });
                 self.chosen = (kind.most > 1).then_some(i);
             }
@@ -962,6 +1042,10 @@ impl Yard {
 
     pub fn overlay(&self) -> Overlay {
         let mut o = Overlay::default();
+        if self.is_things() {
+            self.things_over(&mut o);
+            return o;
+        }
         let up = |q: [f64; 3], h: f64| self.world([q[0], q[1], q[2] + h]);
         let mut line = |a: [f32; 3], b: [f32; 3], tint: Tint, wide: f32| o.lines.push(Line { from: a, to: b, tint, wide });
         let zone = &self.now.zone;
@@ -1023,7 +1107,7 @@ impl Yard {
         });
         let ghost = ghost.map(|(k, at)| {
             let turn = self.between(k, at).map_or_else(|| self.turn_at(k, at), |s| s.1);
-            (k, None, Spot { at, turn, flat: self.flat, wide: self.put_wide(k) })
+            (k, None, Spot { at, turn, flat: self.flat, wide: self.put_wide(k), what: 0 })
         });
         let placed = self.now.spots.iter().enumerate().flat_map(|(k, all)| all.iter().enumerate().map(move |(i, s)| (k, Some(i), *s)));
         for (k, i, s) in placed.chain(ghost) {
@@ -1054,6 +1138,7 @@ impl Yard {
                     }
                     vec![q(-w, -l), q(w, -l), q(w, l), q(-w, l)]
                 }
+                Form::Thing => vec![],
                 Form::Ring(r) => (0..28).map(|k| f64::from(k) * std::f64::consts::TAU / 28.0).map(|a| q(a.cos() * r, a.sin() * r)).collect(),
             };
             for k in 0..shape.len() {
@@ -1251,6 +1336,12 @@ pub(super) mod tests {
 
         pub fn click_at(&mut self, at: [f32; 3]) {
             for left in [false, true, false] {
+                self.over(at, left);
+            }
+        }
+
+        pub fn drag_at(&mut self, a: [f32; 3], b: [f32; 3]) {
+            for (at, left) in [(a, false), (a, true), (b, true), (b, false)] {
                 self.over(at, left);
             }
         }

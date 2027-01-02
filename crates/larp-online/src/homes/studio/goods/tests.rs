@@ -117,6 +117,8 @@ fn the_clothes_are_photographed_on_someone_and_go_on_where_they_were_stopped() {
     // One that is no use on anyone.
     let Good::Piece(odd) = but[1] else { unreachable!() };
     t.g.wearable.remove(&odd);
+    // Of what covers the woman, only the second goes on.
+    t.g.wearable.insert(TANKS[1], crate::dress::category_of(TOP));
     assert!(t.c.want(t.now, Sort::Clothes));
     let start = Instant::now();
     while !but.iter().any(|g| t.c.have.contains(&g.key())) {
@@ -135,6 +137,7 @@ fn the_clothes_are_photographed_on_someone_and_go_on_where_they_were_stopped() {
     assert!(ms < 40_000, "{ms} ms");
     let is: Vec<&str> = but.iter().map(|g| if is_photo(&dir, *g, "jpg") { "jpg" } else if is_photo(&dir, *g, "none") { "none" } else { "" }).collect();
     assert_eq!(is, ["jpg", "none", "jpg", "jpg", "jpg"]);
+    assert!(t.c.other);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -178,5 +181,23 @@ fn what_is_held_up_fills_its_photo_and_its_picture_is_whole() {
     for slot in [HAIR, HAT, GLASSES, TOP, BOTTOM, SHOES, WATCH, BAG, DRESS] {
         let shot = room::held_up(1, &on_body(slot), &BODY, SCREEN).shot([0.0; 3]);
         assert!((0.3..4.0).contains(&-shot.pos[1]) && STANDS_M + shot.pos[2] > 0.05, "{slot}: {shot:?}");
+    }
+}
+
+#[test]
+fn nobody_is_photographed_with_nothing_on() {
+    let has = |item: u32, slot: u8| wardrobe::piece(item).is_some_and(|p| p.slot == slot && p.fits(false));
+    assert!(TANKS.iter().all(|&i| has(i, TOP)));
+    for good in seventh_proto::goods::pieces() {
+        let Good::Piece(item) = good else { unreachable!() };
+        for other in [false, true] {
+            let (look, slot) = wearing(item, other).unwrap();
+            assert_eq!(look.worn[slot as usize].map(|w| w.item), Some(item));
+            let on = |s: u8| look.worn[s as usize].is_some_and(|w| w.item != 0);
+            assert!(look.man || slot == DRESS || on(UNDERWEAR) && (on(TOP) || on(SHIRT)), "{item:08x}");
+            // Without what covers her, there is no photo of an open piece.
+            assert_eq!(is_covered(&look, slot, |s| s == UNDERWEAR), look.man || !matches!(slot, TOP | SHIRT));
+            assert_eq!(is_covered(&look, slot, |s| matches!(s, UNDERWEAR | TOP)), look.man || slot == DRESS);
+        }
     }
 }

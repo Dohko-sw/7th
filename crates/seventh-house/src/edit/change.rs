@@ -237,6 +237,7 @@ pub fn set(plan: &Plan, closed: &[Closed], sizes: &Sizes, what: Option<Thing>, s
         (Thing::Opening(i), Set::Leaf { finish }) => dress(&mut new, i, Face::Leaf, finish)?,
         (Thing::Opening(i), Set::Frame { finish }) => dress(&mut new, i, Face::Frame, finish)?,
         (Thing::Opening(i), Set::Swing { to }) => new.openings[i].swing = to,
+        (Thing::Opening(i), Set::Shut { on }) if new.openings[i].kind == Hole::Door => new.openings[i].shut = on,
         (Thing::Opening(i), set) => {
             let o = &mut new.openings[i];
             match set {
@@ -255,8 +256,14 @@ pub fn set(plan: &Plan, closed: &[Closed], sizes: &Sizes, what: Option<Thing>, s
         (Thing::Stair(i), set) => {
             let s = &mut new.stairs[i];
             match set {
-                Set::Flight { flight } => s.flight = flight,
-                Set::Wide { to } => s.wide = to.clamp(*FLIGHTS.start(), *FLIGHTS.end()),
+                Set::Flight { flight, ladder } => {
+                    // A ladder has a finish of its own kind, and gives the steps' back.
+                    if ladder != s.ladder {
+                        s.finish = if ladder { stairs::WOOD } else { graph::BARE_FLOOR };
+                    }
+                    (s.flight, s.ladder) = (flight, ladder);
+                }
+                Set::Wide { to } if !s.ladder => s.wide = to.clamp(*FLIGHTS.start(), *FLIGHTS.end()),
                 Set::Turn { to } => s.turn = geo::round_turn(to as f64) as i32,
                 _ => return Err(NOTHING),
             }

@@ -41,6 +41,7 @@ impl Editor {
             storey: self.at,
             storeys: self.house.storeys(),
             no_storey: self.no_storey.map(String::from),
+            no_way_up: self.no_storey == Some(super::storeys::NO_STAIRS),
             height: plan.height,
             measure: self.measure.clone(),
             refused: self.refused.clone(),
@@ -83,7 +84,7 @@ impl Editor {
                 let o = plan.openings.get(i)?;
                 let inner = [true, false].iter().all(|l| self.closed.iter().any(|c| c.sides.contains(&(o.wall, *l))));
                 let (leaf, frame) = (o.leaf.unwrap_or(finish::LEAF), o.frame.unwrap_or(finish::FRAME));
-                Chosen::Opening { hole: o.kind, style: o.style, wide: o.wide, high: o.high, sill: o.sill, leaf, frame, inner, swing: o.swing }
+                Chosen::Opening { hole: o.kind, style: o.style, wide: o.wide, high: o.high, sill: o.sill, leaf, frame, inner, swing: o.swing, shut: o.shut }
             }
             Thing::Item(i) => {
                 let item = plan.items.get(i)?;
@@ -97,7 +98,7 @@ impl Editor {
             Thing::Entry => Chosen::Entry { turn: plan.facing },
             Thing::Stair(i) => {
                 let s = plan.stairs.get(i)?;
-                Chosen::Stair { flight: s.flight, wide: s.wide, finish: s.finish, turn: s.turn }
+                Chosen::Stair { flight: s.flight, wide: s.wide, finish: s.finish, turn: s.turn, ladder: s.ladder }
             }
             Thing::Stash(_) => Chosen::Stash,
             Thing::Hollow { layer, index } => {
@@ -516,6 +517,7 @@ impl Editor {
             let (ahead, z) = match s.does.held() {
                 act::Held::Seat => (65.0, item.at[2] as f64),
                 act::Held::Flat => (85.0, at[2]),
+                act::Held::Low => (40.0, at[2]),
                 act::Held::Floor => (0.0, 0.0),
             };
             let q = geo::add([at[0], at[1]], geo::mul(way, ahead));

@@ -22,6 +22,25 @@ fn over(below: &Plan, rooms: &[Closed]) -> Plan {
     new
 }
 
+/// The house with a storey over its last one.
+pub(super) fn one_more(house: &Plan) -> Option<Plan> {
+    let n = house.storeys();
+    let mut below = house.storey(n - 1)?;
+    let mut new = over(&below, &closed(&below.walls));
+    let lights = house.lights.len() + house.above.iter().map(|s| s.lights.len()).sum::<usize>();
+    if lights >= MOST_LIGHTS {
+        new.lights.clear();
+    }
+    let mut house = house.clone();
+    // What went up in the last ceiling has a slab over it now.
+    below.ceilings.iter_mut().for_each(|h| h.up = h.up.min(SLAB - 5));
+    below.lights.iter_mut().for_each(|l| l.at[2] = l.at[2].min(below.height));
+    below.items.iter_mut().for_each(|i| i.at[2] = i.at[2].min(below.height));
+    house.put(n - 1, below);
+    house.put(n, new);
+    Some(house)
+}
+
 impl Editor {
     /// The storey one is on, 0 the ground's: what [`Editor::down`] and the places in lists that
     /// [`Editor::in_hand`] says are of.
@@ -40,7 +59,8 @@ impl Editor {
         if to == self.at || to >= self.house.storeys() {
             return;
         }
-        self.at = to;
+        // What was chosen is a place in the lists of the storey one leaves.
+        (self.at, self.chosen) = (to, None);
         if to > 0 && self.tool == Tool::Entry {
             self.tool = Tool::Select;
         }
@@ -80,20 +100,7 @@ impl Editor {
             return;
         }
         let n = self.house.storeys();
-        let Some(below) = self.house.storey(n - 1) else { return };
-        let mut new = over(&below, &closed(&below.walls));
-        let lights = self.house.lights.len() + self.house.above.iter().map(|s| s.lights.len()).sum::<usize>();
-        if lights >= MOST_LIGHTS {
-            new.lights.clear();
-        }
-        let mut house = self.house.clone();
-        // What went up in the last ceiling has a slab over it now.
-        let mut below = below;
-        below.ceilings.iter_mut().for_each(|h| h.up = h.up.min(SLAB - 5));
-        below.lights.iter_mut().for_each(|l| l.at[2] = l.at[2].min(below.height));
-        below.items.iter_mut().for_each(|i| i.at[2] = i.at[2].min(below.height));
-        house.put(n - 1, below);
-        house.put(n, new);
+        let Some(house) = one_more(&self.house) else { return };
         match house.check().and_then(|()| stairs::fit(&house).map_err(String::from)) {
             Ok(()) => self.keep_house(house, n, n),
             Err(why) => self.refused = Some(why),

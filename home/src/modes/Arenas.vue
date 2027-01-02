@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // The maps of the activities, and what each is played at.
-import { MapPinned, Pencil, Plus, Trash2, Trophy, Truck } from 'lucide-vue-next'
+import { MapPinned, Pencil, Plus, Trash2, Trophy } from 'lucide-vue-next'
 import { ask, say } from '@/host'
 import type { Arena } from '@/messages'
 import Sheet from '@/parts/Sheet.vue'
@@ -23,7 +23,6 @@ const about = (a: Arena): string => [`${money(a.money)} à gagner`, a.place].fil
   <Sheet title="Maps des activités" about="Les lieux où l'on joue, depuis le téléphone." wide="60rem" @close="say('ui.close', {})">
     <div class="top">
       <button class="button main" @click="attempt(() => ask('arena.new', {}))"><Plus size="1.25rem" />Nouvelle map ici</button>
-      <button class="button away" @click="say('drops', {})"><Truck size="1.125rem" />Points de livraison</button>
       <button class="button" @click="say('tracks', {})"><Trophy size="1.125rem" />Circuits de course</button>
     </div>
     <p v-if="!arenas" class="none soft">La liste arrive…</p>
@@ -47,9 +46,6 @@ const about = (a: Arena): string => [`${money(a.money)} à gagner`, a.place].fil
 .top {
   display: flex;
   gap: 0.625rem;
-}
-.away {
-  margin-left: auto;
 }
 ul {
   overflow-y: auto;

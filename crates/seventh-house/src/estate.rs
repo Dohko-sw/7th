@@ -90,6 +90,8 @@ pub struct BayAd {
     pub name: String,
     pub places: usize,
     pub price: i64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub about: String,
 }
 
 /// The garage of a flat.

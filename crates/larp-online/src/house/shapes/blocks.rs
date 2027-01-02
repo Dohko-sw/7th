@@ -48,6 +48,7 @@ pub(crate) fn drawn_as(part: &Part) -> u64 {
         Skin::Night => 2,
         Skin::Finish(id) => 3 + u64::from(id),
         Skin::Grey(tone) => 1_000 + u64::from(tone),
+        Skin::Made => 2_000,
     };
     let mix = |h: u64, w: u32| (h.rotate_left(5) ^ u64::from(w)).wrapping_mul(0x517C_C1B7_2722_0A95);
     let corners = part.corners.iter().flat_map(|c| c.at.iter().chain(&c.normal).chain(&c.uv));

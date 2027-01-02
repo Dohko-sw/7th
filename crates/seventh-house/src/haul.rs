@@ -1,5 +1,6 @@
-//! The deliveries of loot: what leaves a storage in vehicles or behind rented trucks for one of the
-//! fence's drop points, and may be taken on the way by anyone. Here is what both ends say and the
+//! The deliveries of loot, the one way to sell it: what leaves a storage in vehicles or behind rented
+//! trucks, or goes in the bag of who has it, for one of the fence's drop points, and may be taken on
+//! the way by anyone. Where the points are is shown to nobody but who delivers there. Here is what both ends say and the
 //! rules both know; they are kept by `online/server/src/core/haul.rs`. See `docs/online-loot.md`.
 
 use serde::{Deserialize, Serialize};
@@ -17,10 +18,10 @@ pub const STOP: &str = "haul.stop";
 pub const MADE: &str = "haul.made";
 /// A bag's worth of a heap on the ground.
 pub const PICK: &str = "haul.pick";
-/// The drop points, for administrators.
+/// The drop points, for administrators; and all of them as they are from now on, instead of those
+/// there were.
 pub const DROPS: &str = "haul.drops";
-pub const DROP_PUT: &str = "haul.drop.put";
-pub const DROP_DEL: &str = "haul.drop.del";
+pub const DROPS_PUT: &str = "haul.drops.put";
 
 /// The numbers of what the server says by itself: [`Now`] or null, every [`Sign`], a [`Build`].
 pub const NOW: u32 = HAUL;
@@ -39,9 +40,11 @@ pub const DROP_M: f32 = 9.0;
 pub const DROP_MS: u64 = 5_000;
 /// No drop point nearer than this to the storage is chosen, while there is one farther.
 pub const LEAST_M: f32 = 2_500.0;
-/// The others know of it this long after it left, and where it was this often.
-pub const HIDDEN_MS: u64 = 60_000;
-pub const SIGN_MS: u64 = 20_000;
+/// The others know of it this long after it left, and where it was this often: a ping, which the map
+/// shows for so long.
+pub const HIDDEN_MS: u64 = 30_000;
+pub const SIGN_MS: u64 = 15_000;
+pub const PING_MS: u64 = 5_000;
 /// A load not delivered by then falls where it is, and lies there this long.
 pub const LASTS_MS: u64 = 30 * 60_000;
 pub const LIES_MS: u64 = 10 * 60_000;
@@ -51,7 +54,7 @@ pub const ALONE_MS: u64 = 3 * 60_000;
 pub const IDLE_MS: u64 = 15 * 60_000;
 /// One takes from a heap this near.
 pub const PICK_M: f32 = 3.0;
-/// In hundredths of what the fence pays at his desk.
+/// In hundredths of the price of the loot, as the group's perks make it.
 pub const PAYS: i64 = 110;
 /// How many vehicles one delivery fills at most, trucks or not.
 pub const MOST: u32 = 12;
@@ -74,6 +77,8 @@ pub enum By {
     #[default]
     Own,
     Truck,
+    /// What the player has on them, from wherever they are.
+    Bag,
 }
 
 /// What pays the trucks.
@@ -138,6 +143,9 @@ pub struct Store {
 pub struct Sight {
     pub store: Option<Store>,
     pub on: Option<Going>,
+    /// What the player has in their bag.
+    #[serde(default)]
+    pub bag: Vec<Kind>,
 }
 
 /// The delivery of the player's side.
@@ -264,15 +272,23 @@ pub struct Drop {
     pub at: [f32; 3],
 }
 
-pub const MOST_DROPS: usize = 60;
+pub const MOST_DROPS: usize = 17;
+/// Two of them are never nearer than this.
+pub const APART_M: f32 = 300.0;
 
-/// The first ones: forecourts, where trucks go in and out.
-pub const FIRST: [[f32; 3]; 16] = [
-    [-6383.6, -6400.4, 4.6], [-1276.0, 6350.8, 40.4], [-1670.8, -2185.2, 5.0], [-5759.8, 6615.9, 14.9],
-    [-3371.2, 2815.2, 12.8], [-6227.8, -776.7, 7.8], [-4846.2, -3381.5, 6.0], [-1296.0, 1004.2, 4.0],
-    [160.5, 4033.9, 4.7], [-5308.8, 1098.1, 57.7], [-5281.3, 3579.3, 65.3], [-3559.9, 830.9, 21.9],
-    [-2584.2, -3047.6, 11.0], [1608.3, 125.0, 3.7], [-2661.8, 4155.5, 23.7], [-4096.8, -2372.6, 25.0],
-];
+/// Whether these may be all the drop points there are.
+pub fn check_drops(all: &[Drop]) -> Result<(), String> {
+    if all.len() > MOST_DROPS {
+        return Err(format!("il y a {MOST_DROPS} points de livraison au maximum"));
+    }
+    if !all.iter().all(|d| d.at.iter().all(|v| v.is_finite() && v.abs() < 20_000.0)) {
+        return Err("un point est hors de la carte".into());
+    }
+    if all.iter().enumerate().any(|(i, a)| all[..i].iter().any(|b| flat(a.at, b.at) < APART_M)) {
+        return Err(format!("deux points sont à moins de {APART_M} m l'un de l'autre"));
+    }
+    Ok(())
+}
 
 pub fn flat(a: [f32; 3], b: [f32; 3]) -> f32 {
     (a[0] - b[0]).hypot(a[1] - b[1])
@@ -292,9 +308,9 @@ pub fn far_drop(all: &[Drop], from: [f32; 3], n: usize) -> Option<[f32; 3]> {
     Some(fine[n % fine.len()].at)
 }
 
-/// What is paid for a load the fence would give this for at his desk.
-pub fn pays(at_desk: i64) -> i64 {
-    at_desk * PAYS / 100
+/// What is paid for a load worth this much.
+pub fn pays(worth: i64) -> i64 {
+    worth * PAYS / 100
 }
 
 /// The experience of each who delivers this much money's worth.
@@ -315,20 +331,27 @@ mod tests {
     }
 
     #[test]
-    fn the_first_points_are_spread_over_the_map() {
-        for (i, a) in FIRST.iter().enumerate() {
-            assert!(FIRST[..i].iter().all(|b| flat(*a, *b) > 1_000.0), "{a:?}");
-        }
-        let all: Vec<Drop> = FIRST.iter().enumerate().map(|(i, at)| Drop { id: i as i64 + 1, at: *at }).collect();
-        // From anywhere there is a choice, and never one close by.
-        for from in FIRST {
-            let to: Vec<_> = (0..all.len()).filter_map(|n| far_drop(&all, from, n)).collect();
-            assert!(to.iter().all(|t| flat(*t, from) >= LEAST_M));
+    fn a_far_point_is_chosen_while_there_is_one() {
+        let all: Vec<Drop> = (0..MOST_DROPS).map(|i| Drop { id: i as i64 + 1, at: [1_200.0 * i as f32, 0.0, 5.0] }).collect();
+        for Drop { at: from, .. } in &all {
+            let to: Vec<_> = (0..all.len()).filter_map(|n| far_drop(&all, *from, n)).collect();
+            assert!(to.iter().all(|t| flat(*t, *from) >= LEAST_M));
             assert!(to.iter().any(|t| *t != to[0]));
         }
         assert_eq!(far_drop(&[], [0.0; 3], 3), None);
         let near = [Drop { id: 1, at: [10.0, 0.0, 0.0] }, Drop { id: 2, at: [900.0, 0.0, 0.0] }];
         assert_eq!(far_drop(&near, [0.0; 3], 7), Some([900.0, 0.0, 0.0]), "the farthest when none is far");
+    }
+
+    #[test]
+    fn there_are_so_many_points_and_each_is_apart() {
+        let at = |x: f32| Drop { id: 0, at: [x, 0.0, 5.0] };
+        let mut all: Vec<Drop> = (0..MOST_DROPS).map(|i| at(APART_M * i as f32)).collect();
+        assert_eq!((check_drops(&[]), check_drops(&all)), (Ok(()), Ok(())));
+        all.push(at(-9_000.0));
+        assert!(check_drops(&all).unwrap_err().contains("17"));
+        assert!(check_drops(&[at(0.0), at(299.0)]).unwrap_err().contains("300 m"));
+        assert!(check_drops(&[at(f32::NAN)]).is_err() && check_drops(&[at(30_000.0)]).is_err());
     }
 
     #[test]
@@ -339,7 +362,7 @@ mod tests {
     }
 
     #[test]
-    fn the_road_pays_a_tenth_more_than_the_desk() {
+    fn a_delivery_pays_a_tenth_more_than_the_price() {
         assert_eq!((pays(90_000), pays(0)), (99_000, 0));
         assert_eq!((xp(0), xp(100_000), xp(10_000_000)), (150, 350, 900));
     }

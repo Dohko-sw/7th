@@ -7,10 +7,9 @@ use std::sync::Arc;
 
 use seventh_house::edit::{Pointer, Yard, YardDo, YardStep};
 use seventh_house::block::Block;
-use seventh_house::page::{ArenaSays, BaseSays, BaySays, HomeForm, Mode, Push as Tells, TrackSays};
+use seventh_house::page::{ArenaSays, BaySays, HomeForm, Mode, Push as Tells, ThingSays, TrackSays};
 use seventh_house::talk::{self, Leaf, Owner, Site};
 
-use super::calls::For;
 use super::page::{self, desk, Desk};
 use super::{near, tiers, whereabouts, xyz, Form, Homes, BODY_M, SHOOTING};
 use crate::natives::{Entity, Game, Shot};
@@ -32,13 +31,18 @@ pub(super) enum Of {
     Map(ArenaSays),
     /// The track of a race.
     Track(TrackSays),
+    /// The drop points of the deliveries, and whether the server has them as they are.
+    Drops { saved: bool },
+    /// What lies around Jason and Lucia.
+    Things,
 }
 
 impl Of {
     /// Told to the page before what is drawn of it.
     pub fn tells(&self) -> Option<Tells> {
         match self {
-            Of::Home => None,
+            Of::Home | Of::Drops { .. } => None,
+            Of::Things => Some(Tells::Objects { objects: ThingSays::all() }),
             Of::Map(arena) => Some(Tells::Arena { arena: arena.clone() }),
             Of::Track(track) => Some(Tells::Track { track: track.clone() }),
         }
@@ -64,41 +68,16 @@ impl Works {
             Of::Home => Tells::Site { view: self.yard.view() },
             Of::Map(_) => Tells::Drawn { view: self.yard.arena_view() },
             Of::Track(_) => Tells::Traced { view: self.yard.track_view() },
+            Of::Drops { saved } => Tells::Placed { view: self.yard.drops_view(), saved },
+            Of::Things => Tells::Things { view: self.yard.things_view() },
         }
     }
 }
 
 impl Homes {
-    /// All the bases and homes: each may have a garage and parking places.
-    pub(super) fn say_bases(&self) -> Tells {
-        let one = |h: &talk::Home| BaseSays {
-            id: h.id,
-            name: h.name.clone(),
-            price: h.block.as_ref().map_or(h.price, |b| b.from()),
-            rent: h.rent,
-            sale: !h.rent_only,
-            place: whereabouts(xyz(h.door)),
-            kinds: h.block.as_ref().map_or(0, |b| b.kinds.len()),
-            group: h.group.clone(),
-            owned: h.owner != Owner::Free,
-            base: h.base,
-            zone: h.site.as_ref().is_some_and(|s| !s.zone.is_empty()),
-            garage: h.site.as_ref().is_some_and(|s| s.garage.is_some()),
-            spots: h.site.as_ref().map_or(0, |s| s.spots.len()),
-        };
-        Tells::Bases { bases: self.all.iter().filter(|h| h.unit == 0).map(one).collect() }
-    }
-
-    pub(super) fn list_bases(&mut self, now: u64, d: &mut Desk) {
-        // The form needs them.
-        self.calls.ask(talk::SHELLS, &(), For::Shells, now);
-        d.push(&self.say_bases());
-        d.show(Mode::Bases);
-    }
-
     /// An administrator looks at the world from above, their body unseen under the camera.
     pub fn draws_outside(&self) -> bool {
-        self.works.is_some()
+        self.works.is_some() || self.census.is_on()
     }
 
     /// Goes to draw what is outside this home, or a new one around the player: a base, or a home
@@ -168,6 +147,8 @@ impl Homes {
             Of::Home => Mode::Site,
             Of::Map(_) => Mode::Arena,
             Of::Track(_) => Mode::Track,
+            Of::Drops { .. } => Mode::Drops,
+            Of::Things => Mode::Things,
         };
         of.tells().iter().for_each(|t| d.push(t));
         let works = Works { yard, of, from, body: xyz(from), body_at: 0, doors_at: 0, said: None, over: false };
@@ -191,7 +172,7 @@ impl Homes {
         (self.held, self.point, self.form, self.shoot, d.overlay) = (None, None, None, None, None);
         SHOOTING.store(false, Ordering::Relaxed);
         d.set_aside(false);
-        if matches!(d.mode(), Mode::Site | Mode::Arena | Mode::Track) {
+        if matches!(d.mode(), Mode::Site | Mode::Arena | Mode::Track | Mode::Drops | Mode::Things) {
             d.show(Mode::None);
         }
         Some(w.from)
@@ -205,15 +186,19 @@ impl Homes {
 
     pub(super) fn building(&mut self, g: &mut impl Game, now: u64, ped: Entity, seconds: f32, d: &mut Desk) {
         self.hold(g, now, ped, true);
+        self.survey(g, now, d);
+        self.lay_things(g);
         let Some(w) = &mut self.works else { return };
         if d.dead {
             w.over = true;
             let what = match w.of {
-                Of::Home => "de la base",
-                Of::Map(_) => "de la map",
-                Of::Track(_) => "du circuit",
+                Of::Home => "La création de la base",
+                Of::Map(_) => "La création de la map",
+                Of::Track(_) => "La création du circuit",
+                Of::Drops { .. } => "Le placement des points",
+                Of::Things => "Le placement du décor",
             };
-            return super::tell(&format!("La création {what} s'arrête : sa page ne répond plus."));
+            return super::tell(&format!("{what} s'arrête : sa page ne répond plus."));
         }
         let hands = d.take_hands();
         let shooting = self.shoot.is_some();

@@ -48,6 +48,26 @@ const ORIGIN: Picto = &[
 ];
 const NOTHING: Picto = &[Ring(Line, [0.0, 0.0, 8.4]), Path(Blue, &[[-5.9, 5.9], [5.9, -5.9]])];
 
+// What Jason and Lucia sell: a leaf, a wrapped brick, tablets.
+pub(crate) const LEAF: Picto = &[
+    Path(Line, &[[0.0, 9.0], [0.0, -8.6]]),
+    Curves(Line, &[[0.0, -8.6], [-2.4, -4.0], [-1.8, 0.0], [0.0, 3.4]]),
+    Curves(Line, &[[0.0, 3.4], [-3.4, 1.6], [-7.6, -3.6], [-8.4, -5.0]]),
+    Curves(Line, &[[-8.4, -5.0], [-4.4, -4.4], [-1.9, -0.8]]),
+    Curves(Blue, &[[0.0, 5.0], [-3.4, 3.2], [-7.4, 4.0], [-4.2, 6.2], [0.0, 5.0]]),
+];
+pub(crate) const BRICK: Picto = &[
+    Frame(Line, [-8.4, -5.4, 16.8, 10.8], 1.6),
+    Path(Blue, &[[0.0, -5.4], [0.0, 5.4]]),
+    Path(Blue, &[[-8.4, 0.0], [8.4, 0.0]]),
+];
+pub(crate) const PILLS: Picto = &[
+    Ring(Line, [-4.2, 3.4, 4.4]),
+    Path(Blue, &[[-7.0, 3.4], [-1.4, 3.4]]),
+    Ring(Line, [4.4, -3.6, 4.4]),
+    Path(Blue, &[[4.4, -6.4], [4.4, -0.8]]),
+];
+
 // What a gun shop sells, the barrels to the right.
 pub(crate) const ROUNDS: Picto = &[
     Path(Line, &[[-8.0, 8.4], [-8.0, -2.0]]),
@@ -137,12 +157,6 @@ pub(crate) const CLONER: Picto = &[
     Curve(Blue, &[[2.0, -6.2], [5.0, -5.6], [6.4, -2.6]]),
     Curve(Line, &[[2.4, -9.6], [7.4, -8.4], [9.8, -3.0]]),
 ];
-pub(crate) const GEM: Picto = &[
-    Path(Line, &[[-8.0, -3.0], [-4.6, -7.6], [4.6, -7.6], [8.0, -3.0], [0.0, 8.0], [-8.0, -3.0]]),
-    Path(Blue, &[[-8.0, -3.0], [8.0, -3.0]]),
-    Paths(Blue, &[[-2.8, -3.0], [0.0, 8.0]]),
-];
-pub(crate) const NOTES: Picto = &[Frame(Line, [-9.0, -5.0, 18.0, 10.0], 1.6), Ring(Blue, [0.0, 0.0, 2.6])];
 pub(crate) const BLADE: Picto = &[
     Path(Line, &[[-2.8, 3.8], [8.4, -8.4], [9.0, -4.4], [0.4, 6.6], [-2.8, 3.8]]),
     Path(Line, &[[-4.6, 2.2], [1.8, 8.4]]),

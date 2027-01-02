@@ -1,6 +1,6 @@
 //! What a player has in hand, on their copy in the others' games: the WEAPON node, sent when it
 //! changes, and the same weapon given to the copy, without a round, taken away again when it is
-//! put away. How the aim looks is in the bones ([`crate::pose`]). The commands and their order are
+//! put away; what is fitted on it is [`crate::fittings`]' part. How the aim looks is in the bones ([`crate::pose`]). The commands and their order are
 //! FasterMP's (`mods/sixm/src/world.rs`, GPL-3.0-or-later). See CREDITS.md.
 //!
 //! What they do with it is [`crate::fight`]'s.
@@ -33,6 +33,8 @@ pub struct Arms {
     session: u32,
     told: Option<(Option<u32>, bool)>,
     hands: BTreeMap<u16, Hand>,
+    /// The parts of what they hold.
+    parts: crate::fittings::Copies,
 }
 
 impl Arms {
@@ -51,10 +53,15 @@ impl Arms {
         }
         self.next = now + LOOK_EVERY_MS;
         self.hands.retain(|id, _| net.remotes.contains_key(id));
+        self.parts.keep(|id| net.remotes.contains_key(&id));
         for (id, r) in &net.remotes {
             let Some(ped) = peds.get(*id).or_else(|| passers.get(*id)).and_then(|p| p.ped).filter(|&p| p != own && !r.dead) else { continue };
             let wants = net.weapons.get(id).map(|w| w.0);
-            self.hands.entry(*id).or_default().bring(g, now, *id, ped, wants);
+            let hand = self.hands.entry(*id).or_default();
+            hand.bring(g, now, *id, ped, wants);
+            if let Some(w) = hand.has {
+                self.parts.step(g, now, *id, ped, w, net);
+            }
         }
         let held = g.held_weapon(own);
         let is = (held, held.is_some() && g.aims());

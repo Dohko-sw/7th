@@ -169,7 +169,7 @@ fn deliveries_over_a_server() {
     both(&mut a, &mut b, "seen on his map", 70, &|_, b| !b.shared.lock().unwrap().haul.signs.is_empty());
     let sign = b.shared.lock().unwrap().haul.signs[0].clone();
     println!("seen {:?} after it left, at {:?}", left.elapsed(), sign.at);
-    assert!(left.elapsed() > Duration::from_secs(55) && !sign.own && (sign.at[1] - door[1] - 700.0).abs() < 15.0);
+    assert!(left.elapsed().as_millis() as u64 + 2_000 > haul::HIDDEN_MS && !sign.own && (sign.at[1] - door[1] - 700.0).abs() < 15.0);
 
     // Beto comes, sees the same truck and trailer, and takes them.
     b.g.coords.insert(b_me, [sign.at[0] + 4.0, sign.at[1], sign.at[2]]);
@@ -187,16 +187,25 @@ fn deliveries_over_a_server() {
     // On the move too, the trailer stays at its place behind.
     let begin = Instant::now();
     let (from, mut worst) = (a.g.coords[&me(&a)], 0.0f32);
+    let (mut last, mut seen, mut off) = (Instant::now(), 0, 0);
     while begin.elapsed() < Duration::from_secs(4) {
         let y = from[1] + begin.elapsed().as_secs_f32() * 25.0;
         place(&mut a, [from[0], y, from[2]], 25.0);
         frames(&mut a, &mut b, 1);
         b.g.coords.insert(b_me, [from[0] + 4.0, y, from[2]]);
+        // His game rolls them at the speed they were given, as the real one does.
+        let dt = std::mem::replace(&mut last, Instant::now()).elapsed().as_secs_f32();
+        for e in [truck, trailer] {
+            let v = b.g.velocities.get(&e).copied().unwrap_or_default();
+            let at = b.g.coords.get_mut(&e).unwrap();
+            (0..3).for_each(|k| at[k] += v[k] * dt);
+        }
         if begin.elapsed() > Duration::from_secs(1) {
-            worst = worst.max((b.g.coords[&truck][1] - b.g.coords[&trailer][1] - 9.5).abs());
+            let d = (b.g.coords[&truck][1] - b.g.coords[&trailer][1] - 9.5).abs();
+            (worst, seen, off) = (worst.max(d), seen + 1, off + u32::from(d > 0.6));
         }
     }
-    println!("at 25 m/s the trailer is off by {worst:.2} m at most");
+    println!("at 25 m/s the trailer is off by {worst:.2} m at most, {off} frame(s) of {seen} too far");
     assert!(worst < 0.6, "{worst}");
     let at = a.g.coords[&me(&a)];
     place(&mut a, at, 0.0);

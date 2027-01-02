@@ -88,9 +88,19 @@ chat coupe ce partage s'il pose problème.
 **Nouveau dans la 0.9.9.9, en ligne :**
 
 - **Braquages :** ce sont maintenant ceux du jeu. Vous cassez les vitrines et ouvrez les caisses et les
-  coffres comme en mode histoire. Sans sac, vous ne gardez rien.
-- **Carte :** en vert, ce qui est à vendre ou se braque ; en bleu, vos maisons et vos bases ; un Y rose
-  pour Yasmani. Ses hommes peuvent aussi vendre et racheter ailleurs, là où un administrateur les place.
+  coffres comme en mode histoire. Sans sac, vous ne pouvez rien casser ni prendre.
+- **Sac à dos :** il s'enlève. Vous le rangez, plein ou vide, dans le coffre de votre véhicule ou dans le
+  stockage de votre logement ou de votre base, ou vous le posez au sol. Seuls vous et votre groupe pouvez
+  reprendre un sac posé au sol.
+- **Stockages :** chaque objet a son image : sa photo dans le jeu, ou un dessin.
+- **Livraisons :** c'est la seule façon de vendre le butin. Vous la lancez depuis le téléphone, même avec
+  votre seul sac, et le trajet s'affiche. Après 30 secondes, les autres joueurs voient passer la livraison
+  sur leur carte toutes les 15 secondes.
+- **Jason et Lucia :** là où un administrateur les place, ils vendent toutes les drogues du jeu, en espèces
+  seulement. Il faut un sac.
+- **Carte :** en vert, ce qui est à vendre ou se braque ; en bleu, vos maisons et vos bases ;
+  un Y rose pour Yasmani et ses hommes, qui vendent les sacs et les outils. La liste à droite de la carte
+  mène à vos lieux et aux plus proches.
 - **Heure et météo :** les administrateurs peuvent les changer et les figer pour tout le monde.
 
 **Depuis la 0.9.9.8 :** avec la génération d'images NVIDIA, la 0.9.9.7 pouvait s'arrêter dès qu'un de
@@ -101,8 +111,8 @@ la ville ne volent plus.
 
 - **Courses et activités :** braquage, affrontement, contrôle, course au butin, dernier debout et le
   magot, de 2 à 12 joueurs, seul ou en équipes. Courses avec voiture prêtée, louée ou la vôtre.
-- **Braquages :** avec un sac, vous videz les bijouteries et les banques, puis vous revendez le butin à
-  Yasmani. Il vend aussi les sacs et les outils.
+- **Braquages :** avec un sac, vous videz les bijouteries et les banques. Yasmani vend les sacs et
+  les outils.
 - **Livraisons :** le butin se transporte en voiture ou en camion avec remorque. Les autres joueurs
   peuvent le voler en route.
 - **Bases de groupe :** une tablette avec ses améliorations (stockage, membres, gardes, alarme) et des

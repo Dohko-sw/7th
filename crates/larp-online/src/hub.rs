@@ -65,6 +65,8 @@ pub enum Row {
     Piece(u8),
     AllOn,
     Bag,
+    /// Off one's back, on the ground.
+    Lay,
     Loot(Loot),
     Worth,
     Tool(Tool),
@@ -345,7 +347,7 @@ impl Hub {
                 rows
             }
             Page::Sack => {
-                let mut rows = vec![if k.kit.bag.is_some() { Row::Bag } else { Row::Nothing("Tu n'as pas de sac") }];
+                let mut rows = if k.kit.bag.is_some() { vec![Row::Bag, Row::Lay] } else { vec![Row::Nothing("Tu n'as pas de sac sur le dos")] };
                 rows.extend(k.kit.load.0.keys().map(|l| Row::Loot(*l)));
                 rows.extend((!k.kit.load.is_empty()).then_some(Row::Worth));
                 rows.extend(k.kit.tools.iter().map(|t| Row::Tool(t.0)));
@@ -396,11 +398,12 @@ impl Hub {
             Row::Piece(slot) => (k.piece(slot).map_or(String::new(), |p| p.name.clone()), crate::menu::slot_name(slot).into()),
             Row::AllOn => ("Tout remettre".into(), String::new()),
             Row::Bag => (k.kit.bag.map_or(String::new(), |b| b.sold().name.into()), crate::sack::of_kit(&k.kit)),
+            Row::Lay => ("Enlever le sac".into(), "Au sol".into()),
             Row::Loot(l) => {
                 let n = k.kit.load.n(l);
                 (l.info().name.into(), format!("×{} · {} kg", crate::ui::spaced(n.into()), crate::sack::kilos(l.info().grams * i64::from(n))))
             }
-            Row::Worth => ("Valeur chez le receleur".into(), crate::shops::dollars(k.kit.load.price())),
+            Row::Worth => ("Valeur en livraison".into(), crate::shops::dollars(k.kit.load.price())),
             Row::Tool(t) => {
                 let n = k.kit.uses(t);
                 (t.sold().name.into(), format!("{n} usage{}", if n > 1 { "s" } else { "" }))
@@ -473,8 +476,9 @@ impl Hub {
             },
             Row::AllOn => "Tout ce que tu as enlevé revient comme c'était.".into(),
             Row::Bag => format!("Il reste {} kg de place.", crate::sack::kilos(k.kit.room_left())),
-            Row::Nothing(_) if self.page == Page::Sack => "Il en faut un pour porter du butin : le receleur en vend.".into(),
-            Row::Loot(l) => format!("{} pièce chez le receleur.", crate::shops::dollars(l.info().price)),
+            Row::Nothing(_) if self.page == Page::Sack => "Il en faut un pour porter du butin. Yasmani en vend.".into(),
+            Row::Lay => "Il reste au sol avec son contenu. Pour le ranger, ouvre un coffre de véhicule ou un stockage.".into(),
+            Row::Loot(l) => format!("{} pièce, en livraison.", crate::shops::dollars(l.info().price)),
             Row::Worth => "Avant le bonus de ton groupe.".into(),
             Row::Tool(_) => "Il casse quand il n'a plus d'usages.".into(),
             Row::Open(Page::Group) if k.group().is_none() => "Crée un groupe pour jouer avec tes amis.".into(),
@@ -482,7 +486,7 @@ impl Hub {
             Row::Open(Page::Invites) => "Les groupes qui veulent de toi.".into(),
             Row::Open(Page::Activities) => "À faire seul ou avec ton groupe.".into(),
             Row::Heist => "Deux équipes, de 3 contre 3 à 6 contre 6. Ouvre l'appli Activités de ton téléphone.".into(),
-            Row::Haul => "Envoie ton butin à Yasmani : il paie plus cher, mais on peut te le voler.".into(),
+            Row::Haul => "Vends ton butin en le livrant. En route, on peut te le voler.".into(),
             Row::Tablet => "Ta base, ses améliorations, les membres et le compte du groupe.".into(),
             Row::Soon(_) => "Pas encore disponible.".into(),
             Row::Open(Page::Invite) => match k.group().map(|g| g.invited.join(", ")).filter(|s| !s.is_empty()) {
@@ -598,6 +602,10 @@ impl Hub {
             Row::Tablet => {
                 self.close();
                 crate::tablet::open();
+            }
+            Row::Lay => {
+                self.close();
+                crate::homes::lay_bag();
             }
             Row::Soon(_) => self.say("Pas encore disponible.", false, now),
             _ => {}
@@ -775,7 +783,7 @@ pub(crate) mod tests {
         let member = |id, name: &str, level, net| Member { id, name: name.into(), level, net };
         let members =
             vec![member(4, "Ana", 128, 1), member(5, "Zoë", 31, 2), member(6, "Marcus", 1000, 0)];
-        let look = Look::plain(seventh_proto::wardrobe::LUCIA);
+        let look = Look::plain(seventh_proto::wardrobe::WOMAN);
         Known {
             me: Some(Entry { id: 4, name: "Ana".into(), look, money: 0, xp: 170_000, manner: Manner::default() }),
             party: Party {
@@ -901,12 +909,12 @@ pub(crate) mod tests {
         r.tap(0x74);
         r.choose(Row::Open(Page::Sack));
         let says = |h: &Hub| h.rows().into_iter().map(|row| h.text(row)).map(|(l, r)| format!("{l}: {r}")).collect::<Vec<_>>();
-        let all = ["Sac de sport: 10,1 / 30 kg", "Billets marqués: ×9 · 9 kg", "Montre de luxe: ×4 · 0,8 kg", "Pierres précieuses: ×3 · 0,3 kg"];
-        assert_eq!(says(&r.h)[..4], all);
-        assert_eq!(says(&r.h)[4..], ["Valeur chez le receleur: 14 100 $", "Pied-de-biche: 21 usages", "Pistolet à crocheter: 1 usage"]);
+        let all = ["Sac de sport: 10,1 / 30 kg", "Enlever le sac: Au sol", "Billets marqués: ×9 · 9 kg", "Montre de luxe: ×4 · 0,8 kg", "Pierres précieuses: ×3 · 0,3 kg"];
+        assert_eq!(says(&r.h)[..5], all);
+        assert_eq!(says(&r.h)[5..], ["Valeur en livraison: 14 100 $", "Pied-de-biche: 21 usages", "Pistolet à crocheter: 1 usage"]);
         r.k.kit = Kit::default().into();
         r.poll(&[]);
-        assert_eq!(r.h.rows(), [Row::Nothing("Tu n'as pas de sac")]);
+        assert_eq!(r.h.rows(), [Row::Nothing("Tu n'as pas de sac sur le dos")]);
         r.tap(vk::BACK);
         r.choose(Row::Open(Page::Clothes));
         assert_eq!(r.h.rows(), [Row::Piece(JACKET), Row::Piece(BOTTOM), Row::Piece(SHOES), Row::Piece(WATCH), Row::AllOn]);

@@ -33,6 +33,8 @@ pub(super) struct Laid {
     wide: f64,
     riser: f64,
     finish: u8,
+    /// It is a ladder that goes up so much.
+    ladder: Option<f64>,
     runs: Vec<Run>,
     /// The landing in its own rectangle (from and to, along x then y), how high it is, and which of
     /// its sides are open: south, east, north, west.
@@ -59,6 +61,7 @@ impl Laid {
         let (turn, up_to) = (first as f64 * STEP, first as f64 * riser);
         let run = |at, d, from, steps, more, last| Run { at, d, from, steps, more, last };
         let (runs, landing, arrival) = match s.flight {
+            _ if s.ladder => (Vec::new(), None, (2, [0.0, w])),
             Flight::Straight => (vec![run(p(wide * 0.5, 0.0), y, 0.0, n, 0.0, true)], None, (2, [0.0, wide])),
             Flight::Quarter => {
                 let over = second as f64 * STEP;
@@ -77,7 +80,7 @@ impl Laid {
                 (runs, Some(([0.0, w, turn, h], up_to, [false, true, true, true])), (0, [0.0, wide]))
             }
         };
-        Laid { corner: corners[0], x, size: [w, h], wide, riser, finish: s.finish, runs, landing, arrival }
+        Laid { corner: corners[0], x, size: [w, h], wide, riser, finish: s.finish, ladder: s.ladder.then_some(f64::from(rise)), runs, landing, arrival }
     }
 
     fn at(&self, a: f64, b: f64) -> P2 {
@@ -105,8 +108,18 @@ impl Laid {
         vec![[at[0].min(at[1]), at[0].max(at[1])]]
     }
 
+    /// Whether one comes out of them that way.
+    pub(super) fn goes(&self, out: P2) -> bool {
+        let (w, i) = (self.well(), self.arrival.0);
+        let way = rooms::unit(sub(w[(i + 1) % 4], w[i]));
+        way[1] * out[0] - way[0] * out[1] > 0.9
+    }
+
     /// Drawn on the storey they start from, `on`.
     pub(super) fn draw(&self, b: &mut Build, on: &Level, bumps: &mut Vec<Solid>) {
+        if let Some(rise) = self.ladder {
+            return super::ladder::draw(b, self.middle(), self.x, rise, self.finish, bumps);
+        }
         for r in &self.runs {
             self.flight(b, r);
             self.ramp(b.base, r, bumps);
@@ -131,6 +144,9 @@ impl Laid {
     /// the floor of that room for a mezzanine. There is one rail between the two, not one each.
     pub(super) fn guard(&self, b: &mut Build, on: &Level, voids: &[Well], bumps: &mut Vec<Solid>) {
         let w = self.well();
+        if self.ladder.is_some() {
+            self.bar_the_way(b.base, bumps);
+        }
         for i in 0..4 {
             let (p, q) = (w[i], w[(i + 1) % 4]);
             let (d, len) = (rooms::unit(sub(q, p)), far(p, q));

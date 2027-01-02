@@ -22,7 +22,7 @@ const ZOOM_NOTCH: f32 = 0.2;
 /// The shops whose list is shown so.
 pub(crate) fn has(kind: Kind) -> bool {
     use Kind::*;
-    matches!(kind, Guns | Grocery | Fuel | Liquor | Food | Bar | Barber | Tattoo | Clothes | Fence)
+    matches!(kind, Guns | Grocery | Fuel | Liquor | Food | Bar | Barber | Tattoo | Clothes | Fence | Deal)
 }
 
 /// What the pointer is on.
@@ -34,6 +34,8 @@ pub(crate) enum Hit {
     Cards,
     Buy,
     Pay(Pay),
+    /// So many of a drug: one of [`Desk::amounts`].
+    Many(usize),
     Back,
 }
 
@@ -71,6 +73,12 @@ pub(crate) fn just_closed() -> bool {
     CLOSED.swap(false, Ordering::Relaxed)
 }
 
+/// Nothing of ours goes on: no list is shown.
+pub(crate) fn close() {
+    *desk() = None;
+    closed();
+}
+
 /// Such a list is open: pointer, keys and pad are its own.
 pub fn is_open() -> bool {
     desk().as_ref().is_some_and(Desk::is_shown)
@@ -87,8 +95,7 @@ pub(crate) fn good(line: &Line) -> Option<Good> {
     match line.give {
         Give::Weapon { item, .. } => Some(Good::Weapon(item)),
         Give::Rounds(_) => Good::article("Munitions"),
-        Give::Heal(_) | Give::Ware(_) | Give::Loot(Some(_), _) => Good::article(line.name),
-        Give::Loot(None, _) => Good::article("Sac de sport"),
+        Give::Heal(_) | Give::Ware(_) | Give::Drug(..) => Good::article(line.name),
         Give::Piece { item, .. } => Some(Good::Piece(item)),
         _ => None,
     }
@@ -224,6 +231,10 @@ impl Desk {
             Hit::Buy if self.paying.is_none() => self.pressed(vk::ENTER, now),
             Hit::Pay(pay) if self.paying.is_some() => {
                 self.pay = pay;
+                self.pressed(vk::ENTER, now);
+            }
+            Hit::Many(n) if self.paying.is_some() => {
+                self.many = n;
                 self.pressed(vk::ENTER, now);
             }
             Hit::Back => self.pressed(vk::ESCAPE, now),

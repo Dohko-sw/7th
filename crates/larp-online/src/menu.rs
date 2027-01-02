@@ -15,7 +15,7 @@ use seventh_proto::look::{
 };
 use seventh_proto::roster::{Answer, Ask, Entry, Roster};
 use seventh_proto::starts::Starts;
-use seventh_proto::wardrobe::{self, JASON, LUCIA};
+use seventh_proto::wardrobe::{self, MAN, WOMAN};
 use seventh_proto::{Look, MAX_NAME};
 
 use crate::stage::{Part, Seen, View};
@@ -678,7 +678,7 @@ impl Menu {
             Screen::Sex => Some(self.of_sex(self.focus == 1)),
             Screen::Start | Screen::Person | Screen::Edit | Screen::Name => Some(self.draft.look),
             Screen::List | Screen::Delete => {
-                self.chosen().map(|c| c.look).or(self.known.roster.is_some().then(|| Look::plain(LUCIA)))
+                self.chosen().map(|c| c.look).or(self.known.roster.is_some().then(|| Look::plain(WOMAN)))
             }
         };
         let part = match (self.screen, self.rows().get(self.focus)) {
@@ -747,7 +747,7 @@ impl Menu {
     fn of_sex(&self, man: bool) -> Look {
         match self.draft.look {
             l if l.model != 0 && l.man == man => l,
-            _ => Look::plain(if man { JASON } else { LUCIA }),
+            _ => Look::plain(wardrobe::people(man).next().map_or(if man { MAN } else { WOMAN }, |p| p.model)),
         }
     }
 
@@ -1246,9 +1246,10 @@ mod tests {
         assert_eq!(r.m.rows(), vec![Row::New]);
         r.tap(vk::ENTER);
         // First a woman or a man: whichever is pointed at is shown.
-        assert_eq!((r.m.screen, r.look), (Screen::Sex, Some(Look::plain(LUCIA))));
+        let first = |man| Some(Look::plain(wardrobe::people(man).next().unwrap().model));
+        assert_eq!((r.m.screen, r.look), (Screen::Sex, first(false)));
         r.go(Row::Sex(true));
-        assert_eq!(r.look, Some(Look::plain(JASON)));
+        assert_eq!(r.look, first(true));
         r.tap(vk::ENTER);
         // Then who of the men.
         assert_eq!((r.m.screen, r.m.position(Row::Person).unwrap().0), (Screen::Person, 1));
@@ -1327,13 +1328,13 @@ mod tests {
     #[test]
     fn one_who_never_played_chooses_where_to_begin_the_others_do_not() {
         use seventh_proto::starts::Start;
-        let mut r = Run::new(&[(1, "Ana", LUCIA), (2, "Bob", JASON)]);
+        let mut r = Run::new(&[(1, "Ana", WOMAN), (2, "Bob", MAN)]);
         let place = |name: &str| Start { name: name.into(), ..Start::default() };
         r.starts = Arc::new(Starts { fresh: vec![2], places: vec![place("La plage"), place("Le centre"), place("Le nord")] });
         r.frame();
         r.go(Row::Character(1));
         r.tap(vk::ENTER);
-        assert_eq!((r.m.screen, r.asked.is_none(), r.look.unwrap().model), (Screen::Start, true, JASON));
+        assert_eq!((r.m.screen, r.asked.is_none(), r.look.unwrap().model), (Screen::Start, true, MAN));
         assert_eq!(r.m.rows().len(), 4);
         // Back, and in again.
         r.tap(vk::ESCAPE);
@@ -1363,14 +1364,14 @@ mod tests {
 
     #[test]
     fn a_character_is_changed_or_deleted_after_a_question() {
-        let mut r = Run::new(&[(1, "Ana", LUCIA), (2, "Bob", JASON)]);
+        let mut r = Run::new(&[(1, "Ana", WOMAN), (2, "Bob", MAN)]);
         assert_eq!(r.m.focus, 1, "the last one played");
         r.tap(vk::RIGHT);
         r.tap(vk::ENTER);
         assert_eq!((r.m.screen, r.m.draft.id), (Screen::Edit, Some(2)));
         r.go(Row::Button(Do::Save));
         r.tap(vk::ENTER);
-        assert_eq!(r.asked.as_ref().unwrap().1, Ask::Change { id: 2, look: Look::plain(JASON) });
+        assert_eq!(r.asked.as_ref().unwrap().1, Ask::Change { id: 2, look: Look::plain(MAN) });
         r.say(Ok(2));
         assert_eq!((r.m.screen, r.m.focus, r.m.button), (Screen::List, 1, 0));
         for _ in 0..3 {
@@ -1391,7 +1392,7 @@ mod tests {
         r.say(Ok(2));
         assert_eq!((r.m.screen, r.m.rows()), (Screen::List, vec![Row::Character(0), Row::New]));
         // Five: no sixth.
-        r.roster.characters = Run::new(&[(1, "a", LUCIA), (2, "b", LUCIA), (3, "c", LUCIA), (4, "d", LUCIA), (5, "e", LUCIA)]).roster.characters;
+        r.roster.characters = Run::new(&[(1, "a", WOMAN), (2, "b", WOMAN), (3, "c", WOMAN), (4, "d", WOMAN), (5, "e", WOMAN)]).roster.characters;
         r.frame();
         assert!(!r.m.rows().contains(&Row::New));
     }
@@ -1428,7 +1429,7 @@ mod tests {
 
     #[test]
     fn the_pointer_turns_the_person_and_presses_what_is_painted() {
-        let mut r = Run::new(&[(1, "Ana", LUCIA)]);
+        let mut r = Run::new(&[(1, "Ana", WOMAN)]);
         r.m.size = (1000.0, 500.0);
         r.m.zones = vec![
             (Rect::new(0.0, 0.0, 300.0, 500.0), Hit::Panel),
@@ -1459,7 +1460,7 @@ mod tests {
 
     #[test]
     fn the_body_is_shaped_and_what_was_chosen_stays_on_another_person() {
-        let mut r = Run::new(&[(1, "Ana", LUCIA)]);
+        let mut r = Run::new(&[(1, "Ana", WOMAN)]);
         r.tap(vk::RIGHT);
         r.tap(vk::ENTER);
         r.tap(vk::TAB);
@@ -1495,7 +1496,7 @@ mod tests {
         r.go(Row::Button(Do::Random));
         r.tap(vk::ENTER);
         let look = r.look.unwrap();
-        assert!(look.figure == figure && look.model != LUCIA && !look.man && look.allowed());
+        assert!(look.figure == figure && look.model != WOMAN && !look.man && look.allowed());
         r.tap(vk::ESCAPE);
         assert_eq!((r.m.screen, r.m.tab), (Screen::Edit, BODY_TAB));
         r.go(Row::Button(Do::Reset));
@@ -1505,7 +1506,7 @@ mod tests {
 
     /// The editor of a character there is, on a tab.
     fn editing(man: bool, tab: usize) -> Run {
-        let mut r = Run::new(&[(1, "Ana", if man { JASON } else { LUCIA })]);
+        let mut r = Run::new(&[(1, "Ana", if man { MAN } else { WOMAN })]);
         r.tap(vk::RIGHT);
         r.tap(vk::ENTER);
         for _ in 0..tab {
@@ -1536,7 +1537,7 @@ mod tests {
             };
             // The cut they came with, then a shaved head: no colour.
             colour(&mut r);
-            assert!(r.m.off(HAIR_COLOUR) && r.look.unwrap() == Look::plain(JASON));
+            assert!(r.m.off(HAIR_COLOUR) && r.look.unwrap() == Look::plain(MAN));
             r.m.draft.look.wear(HAIR, Some(Worn::default()));
             colour(&mut r);
             assert!(r.m.off(HAIR_COLOUR) && r.item(HAIR_COLOUR).is_none());
@@ -1674,7 +1675,7 @@ mod tests {
         let mut r = editing(false, 4);
         r.click(Hit::Tile(2));
         let on = r.look.unwrap();
-        r.seen = Seen { ready: true, model: LUCIA, look: 3, on, refused: 1 << HAT, ..Seen::default() };
+        r.seen = Seen { ready: true, model: WOMAN, look: 3, on, refused: 1 << HAT, ..Seen::default() };
         r.frame();
         assert!(r.m.refused(HAT));
         // The next one is not marked by the answer to the one before.

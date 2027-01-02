@@ -22,6 +22,21 @@ pub enum Loot {
     Weed = 6,
     Coke = 7,
     Pills = 8,
+    // What Jason and Lucia sell besides ([`crate::deal`]). Games from before do not know these:
+    // [`Loot::is_late`].
+    Acid = 9,
+    AcidBag = 10,
+    Drank = 11,
+    Crystal = 12,
+    Shrooms = 13,
+    VapeOil = 14,
+    Steroids = 15,
+    HalfCoke = 16,
+    CutCoke = 17,
+    Ecstasy = 18,
+    Molly = 19,
+    CokeBag = 20,
+    Joint = 21,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,10 +53,37 @@ pub struct Info {
 }
 
 impl Loot {
-    pub const ALL: [Loot; 8] = [Loot::Bills, Loot::Jewel, Loot::Watch, Loot::Gem, Loot::Gold, Loot::Weed, Loot::Coke, Loot::Pills];
+    pub const ALL: [Loot; 21] = [
+        Loot::Bills,
+        Loot::Jewel,
+        Loot::Watch,
+        Loot::Gem,
+        Loot::Gold,
+        Loot::Weed,
+        Loot::Coke,
+        Loot::Pills,
+        Loot::Acid,
+        Loot::AcidBag,
+        Loot::Drank,
+        Loot::Crystal,
+        Loot::Shrooms,
+        Loot::VapeOil,
+        Loot::Steroids,
+        Loot::HalfCoke,
+        Loot::CutCoke,
+        Loot::Ecstasy,
+        Loot::Molly,
+        Loot::CokeBag,
+        Loot::Joint,
+    ];
 
     pub fn of(id: u8) -> Option<Loot> {
         Loot::ALL.into_iter().find(|l| *l as u8 == id)
+    }
+
+    /// Not known by the games from before it: one in a message and they read none of it.
+    pub const fn is_late(self) -> bool {
+        self as u8 > Loot::Pills as u8
     }
 
     pub const fn info(self) -> Info {
@@ -54,6 +96,19 @@ impl Loot {
             Loot::Weed => ("Herbe", 1_000, 500, 0xBEFB_879F, "prop_am_com_drugs_weed_bagged_01a"),
             Loot::Coke => ("Cocaïne", 1_000, 1_800, 0xE60D_02F5, "prop_am_com_drugs_coke_bagged_mymy_01a"),
             Loot::Pills => ("Pilules", 200, 350, 0x8F9D_8CFA, "prop_am_com_drugs_pharma_bagged_01a"),
+            Loot::Acid => ("Acide", 100, 500, 0x1447_376B, "prop_am_medicine_bottle_01a"),
+            Loot::AcidBag => ("Sachet d'acide", 50, 200, 0xAFE9_DBAA, "prop_am_bags_resealable_01a"),
+            Loot::Drank => ("Purple Drank", 500, 150, 0x2344_AD8C, "prop_am_cup_polystyrene_01a"),
+            Loot::Crystal => ("Cristal", 500, 900, 0x446B_2FFD, "prop_am_crack_ingredient_01a"),
+            Loot::Shrooms => ("Champignons", 200, 160, 0x849E_FA14, "prop_am_com_drugs_mushrooms_bagged_01a"),
+            Loot::VapeOil => ("Huile à vapoter", 100, 180, 0xB090_43FB, "prop_am_vape_01b"),
+            Loot::Steroids => ("Anabolisants", 200, 260, 0xB86E_6A13, "prop_am_rub_drugs_syringe_01a"),
+            Loot::HalfCoke => ("Demi-pain de cocaïne", 500, 950, 0xC406_8DE5, "prop_am_com_drugs_coke_bagged_01a"),
+            Loot::CutCoke => ("Pain de cocaïne entamé", 800, 1_400, 0xD298_FD10, "prop_am_com_drugs_coke_bagged_01b"),
+            Loot::Ecstasy => ("Ecstasy", 200, 420, 0xED5F_EE9F, "prop_am_pill_packet_01a"),
+            Loot::Molly => ("Molly", 200, 480, 0xF7E3_4C21, "prop_am_com_pills_bottle_02a"),
+            Loot::CokeBag => ("Sachet de coke", 50, 100, 0x86C4_F67D, "prop_am_coke_bag_01a"),
+            Loot::Joint => ("Joint", 10, 20, 0xA1DE_5A95, "prop_am_joint_01a"),
         };
         Info { name, grams, price, item, model }
     }
@@ -96,6 +151,11 @@ impl Load {
             self.0.insert(what, had - n);
         }
         n
+    }
+
+    /// What a game from before the late kinds reads of it ([`Loot::is_late`]).
+    pub fn early(&self) -> Load {
+        Load(self.0.iter().filter(|(l, _)| !l.is_late()).map(|(l, n)| (*l, *n)).collect())
     }
 
     /// The best of it that fits in `room` grams, dearest for its weight first.

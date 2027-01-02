@@ -1,8 +1,8 @@
-<script setup lang="ts" generic="S extends Step | MapStep | TrackStep">
+<script setup lang="ts" generic="S extends Step | MapStep | TrackStep | DropsStep | ThingsStep">
 // What frames a drawing over the world from above: its steps on the left, the way it is seen on the right.
 import { Check, LogOut, Redo2, Scan, Undo2, type LucideIcon } from 'lucide-vue-next'
 import { computed } from 'vue'
-import type { MapStep, Step, TrackStep } from '@/messages'
+import type { DropsStep, MapStep, Step, ThingsStep, TrackStep } from '@/messages'
 import Switch from '@/parts/Switch.vue'
 import { lay } from '@/store'
 
@@ -24,7 +24,7 @@ const KEYS: [string, string][] = [
       <h1>{{ title }}</h1>
       <button class="button square" title="Quitter" @click="$emit('leave')"><LogOut size="1.25rem" /></button>
     </header>
-    <nav :class="{ four: steps.length === 4 }">
+    <nav v-if="steps.length > 1" :class="{ four: steps.length === 4 }">
       <button v-for="s in steps" :key="s.is" :class="{ on: s.is === view.step }" @click="lay({ do: 'step', step: s.is })">
         <component :is="s.icon" size="1.375rem" /><b>{{ s.label }}</b>
         <Check v-if="s.done" class="done" size="1rem" />

@@ -130,6 +130,11 @@ pub const NODE_CONDITION: u8 = 9;
 pub const NODE_PAINT: u8 = 10;
 /// On a vehicle, from its owner: the net id of the trailer behind it (u16), 0 for none.
 pub const NODE_TOW: u8 = 11;
+/// On a player: a weapon of theirs (u32) and the parts it is made of (a u32 each), said for the one
+/// in hand. A server from before it drops it.
+pub const NODE_PARTS: u8 = 12;
+/// As many as the game puts on one weapon.
+pub const MOST_PARTS: usize = 40;
 
 // Event kinds (things that happen at a moment).
 pub const EVENT_JUMP: u8 = 1;
@@ -485,6 +490,7 @@ pub fn node_ok(node: u8, data: &[u8]) -> bool {
         NODE_CONDITION => condition::Condition::decode(data).is_some(),
         NODE_PAINT => data.len() == 8,
         NODE_TOW => data.len() == 2,
+        NODE_PARTS => read_parts(data).is_some(),
         _ => false,
     }
 }
@@ -715,6 +721,16 @@ pub fn read_paint(d: &[u8]) -> Option<[u32; 2]> {
 
 pub fn read_weapon(d: &[u8]) -> Option<(u64, bool)> {
     Some((u64::from_le_bytes(d.get(0..8)?.try_into().ok()?), d.get(8).is_some_and(|b| b & 1 != 0)))
+}
+
+pub fn parts(weapon: u32, parts: &[u32]) -> Vec<u8> {
+    std::iter::once(&weapon).chain(parts.iter().take(MOST_PARTS)).flat_map(|n| n.to_le_bytes()).collect()
+}
+
+pub fn read_parts(d: &[u8]) -> Option<(u32, Vec<u32>)> {
+    let mut all = d.chunks_exact(4).map(|n| u32::from_le_bytes([n[0], n[1], n[2], n[3]]));
+    let weapon = all.next().filter(|_| d.len() % 4 == 0 && d.len() <= 4 * (MOST_PARTS + 1))?;
+    Some((weapon, all.collect()))
 }
 
 /// HEALTH: health points and dead.
@@ -1075,6 +1091,10 @@ mod tests {
     fn node_data_round_trips() {
         assert_eq!(read_vehicle(&vehicle(300, -1)), Some((300, -1)));
         assert_eq!(read_weapon(&weapon(0xDEAD_BEEF_0000_0001, true)), Some((0xDEAD_BEEF_0000_0001, true)));
+        assert_eq!(read_parts(&parts(7, &[1, 2])), Some((7, vec![1, 2])));
+        let full = parts(7, &[9; 60]);
+        assert!(full.len() <= MAX_DATA && node_ok(NODE_PARTS, &full) && node_ok(NODE_PARTS, &parts(7, &[])));
+        assert!(!node_ok(NODE_PARTS, &[]) && !node_ok(NODE_PARTS, &full[1..]) && !node_ok(NODE_PARTS, &[full.clone(), vec![0; 4]].concat()));
         assert_eq!(read_health(&health(-5, true)), Some((-5, true)));
         assert_eq!(read_shot(&shot([1.5, -2.0, 3.25])), Some([1.5, -2.0, 3.25]));
         assert_eq!(read_shot(&[0, 1]), None);

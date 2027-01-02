@@ -51,7 +51,7 @@ mod tests {
 
     #[test]
     fn the_fence_as_pictures() {
-        for (name, page, focus, tier, level) in [("bags", 0, 2, 1, 50), ("tools", 1, 1, 1, 5), ("sells", 2, 0, 1, 5)] {
+        for (name, page, focus, tier, level) in [("bags", 0, 2, 1, 50), ("tools", 1, 1, 1, 5)] {
             let d = std::cell::RefCell::new(crate::shops::tests::fenced(page, focus, tier, level));
             crate::ui::tests::shots(&format!("yas-{name}"), |p| crate::shops_paint::paint(p, &mut d.borrow_mut(), 10_000));
         }
@@ -60,6 +60,21 @@ mod tests {
         assert!(d.paying.is_some());
         let d = std::cell::RefCell::new(d);
         crate::ui::tests::shots("yas-pays", |p| crate::shops_paint::paint(p, &mut d.borrow_mut(), 10_000));
+    }
+
+    #[test]
+    fn jason_and_lucia_as_pictures() {
+        use seventh_house::loot::Bag;
+        let bag = Some(Bag::Sport);
+        for (name, page, focus, bag, asks) in [("herbe", 0, 0, bag, false), ("coke", 1, 2, bag, false), ("reste", 3, 1, None, false), ("combien", 1, 0, bag, true)] {
+            let mut d = crate::shops::tests::dealt(page, focus, bag);
+            if asks {
+                d.press_first(crate::menu::vk::ENTER, 9_100);
+                assert!(d.paying.is_some() && d.amounts(&d.paying.unwrap()).len() == 3);
+            }
+            let d = std::cell::RefCell::new(d);
+            crate::ui::tests::shots(&format!("deal-{name}"), |p| crate::shops_paint::paint(p, &mut d.borrow_mut(), 10_000));
+        }
     }
 
     #[test]

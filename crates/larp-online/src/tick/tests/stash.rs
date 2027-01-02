@@ -112,7 +112,7 @@ fn a_storage_over_a_server() {
         let mut g = world(&[]);
         g.bag = Some(Default::default());
         let mut p = Player { g, m: Machine::new(&ana_cfg), shared, tx, told: String::new() };
-        p.g.loaded_models.extend([seventh_proto::wardrobe::JASON, seventh_proto::wardrobe::LUCIA]);
+        p.g.loaded_models.extend([seventh_proto::wardrobe::MAN, seventh_proto::wardrobe::WOMAN]);
         p.m.homes.scene = Some(crate::house::scene::tests::fake().0);
         p.until("welcomed", &mut |p| p.shared.lock().unwrap().state.is_welcomed());
         p.tx.send(Outgoing::Ask { number: 1, ask: Ask::Play { id: ana_id } }).unwrap();

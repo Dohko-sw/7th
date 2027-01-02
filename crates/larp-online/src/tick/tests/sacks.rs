@@ -15,7 +15,7 @@ use seventh_proto::condition::Condition;
 use seventh_proto::look::{BAG, BOTTOM, SHIRT, SHOES, UNDERWEAR, Worn};
 use seventh_proto::phone::Call;
 use seventh_proto::roster::Ask;
-use seventh_proto::wardrobe::{self, JASON, LUCIA};
+use seventh_proto::wardrobe::{self, MAN, WOMAN};
 use seventh_proto::{Look, Pose};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -53,7 +53,7 @@ fn loot_and_clothes_over_a_server() {
     let model = vehicles::sold().iter().flat_map(|c| &c.cars).filter(|c| trunk(c.id) > 0).min_by_key(|c| c.price).unwrap();
     let (model, price) = (model.id, model.price);
     let item = |slot: u8| wardrobe::pieces(slot, true).next().unwrap().item;
-    let mut dressed = Look { model: JASON, man: true, ..Look::default() };
+    let mut dressed = Look { model: MAN, man: true, ..Look::default() };
     [SHIRT, BOTTOM, SHOES].into_iter().for_each(|s| dressed.wear(s, Some(Worn { item: item(s), variant: 0 })));
 
     *desk() = Desk::new();
@@ -63,7 +63,7 @@ fn loot_and_clothes_over_a_server() {
     g.ground = Some(9.0);
     wear::tests::fitted(&mut g);
     let mut p = Player { g, m: Machine::new(&ana_cfg), shared, tx, told: String::new() };
-    p.g.loaded_models.extend([JASON, LUCIA, model]);
+    p.g.loaded_models.extend([MAN, WOMAN, model]);
     p.m.homes.scene = Some(crate::house::scene::tests::fake().0);
     p.until("welcomed", &mut |p| p.shared.lock().unwrap().state.is_welcomed());
     p.tx.send(Outgoing::Ask { number: 1, ask: Ask::Change { id: ana_id, look: dressed } }).unwrap();
@@ -92,7 +92,7 @@ fn loot_and_clothes_over_a_server() {
         std::thread::sleep(Duration::from_millis(300));
     };
     stand(door);
-    raw(&theirs, &tx, 1, talk::HELLO, &json!({})).unwrap();
+    raw(&theirs, &tx, 1, talk::HELLO, &json!({ "sacks": true })).unwrap();
     let ana_look = || theirs.lock().unwrap().remotes.get(&ana_net).and_then(|r| r.look);
 
     // A bag and bills in it: on her back for the other one, not in the look that is kept.
@@ -208,6 +208,33 @@ fn loot_and_clothes_over_a_server() {
     p.until("the rest of it", &mut |p| sees(p) == Some((0, 11)));
     let told = |s: &Shared| s.homes.iter().any(|h| h.1.number == 0 && h.1.body.contains("\"bills\":11"));
     wait("told of it", &told);
+
+    // The bag itself goes in the boot with what is in it: off her back for the other one, who may not wear it
+    // over their own; they empty it there, and she takes it back.
+    let worn = || ana_look().and_then(|l| l.worn[BAG as usize]).map(|w| w.item) == on_back;
+    p.page(22, FromPage::LootMove { what: Loot::Bills, n: 5, take: true }).unwrap();
+    p.until("five again", &mut |p| sees(p) == Some((5, 6)));
+    p.page(23, FromPage::LootLay {}).unwrap();
+    p.until("off her back", &mut |p| !worn() && p.shared.lock().unwrap().kit.bag.is_none());
+    let pile = |n: u32| -> Pile { serde_json::from_value(raw(&theirs, &tx, n, sack::GET, &At { at: boot }).unwrap()).unwrap() };
+    let there = pile(12);
+    assert_eq!((there.sacks.len(), there.sacks[0].bag, there.sacks[0].load.n(Loot::Bills), there.load.n(Loot::Bills)), (1, Bag::Sport, 5, 6));
+    let id = there.sacks[0].id;
+    assert!(raw(&theirs, &tx, 13, sack::WEAR, &sack::Wear { sack: id, at: Some(boot) }).is_err(), "one bag on one back");
+    raw(&theirs, &tx, 14, sack::EMPTY, &sack::Empty { sack: id, at: boot }).unwrap();
+    let there = pile(15);
+    assert_eq!((there.sacks[0].load.n(Loot::Bills), there.load.n(Loot::Bills)), (0, 11));
+    p.page(24, FromPage::LootWear { id }).unwrap();
+    p.until("on her back again", &mut |p| worn() && p.shared.lock().unwrap().kit.bag == Some(Bag::Sport));
+    assert!(pile(16).sacks.is_empty());
+
+    // On the ground: seen by whoever is near, taken by its owner alone.
+    desk().hear(&serde_json::to_string(&Said { n: 0, what: FromPage::Close {} }).unwrap(), &mut 0);
+    raw(&p.shared, &p.tx, 900_010, sack::LAY, &sack::Lay { at: None }).unwrap();
+    wait("a bag on the ground", &|s| s.homes.iter().any(|h| h.1.number == 0 && h.1.body.contains("\"bag\":") && h.1.body.contains("\"may\":false")));
+    assert!(raw(&theirs, &tx, 17, sack::WEAR, &sack::Wear { sack: id, at: None }).is_err(), "not theirs");
+    press(&mut p, "Reprendre ton sac");
+    p.until("taken up", &mut |p| worn() && p.shared.lock().unwrap().kit.bag == Some(Bag::Sport));
 
     let kit = |s: &Shared| Kit::clone(&s.kit).load.n(Loot::Bills);
     assert_eq!((kit(&p.shared.lock().unwrap()), kit(&theirs.lock().unwrap())), (0, 1));

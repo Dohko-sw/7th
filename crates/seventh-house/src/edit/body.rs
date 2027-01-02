@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use super::geo::{self, P, p};
 use super::ray::Ray;
 use crate::catalogue::{self, Category, Place};
+use crate::made;
 use crate::plan::{Item, Light, Stair};
 
 /// An object's box around the point it is placed by, not turned, in centimetres. Its front looks
@@ -44,7 +45,8 @@ impl Sizes {
     }
 
     pub fn knows(&self, model: u64) -> bool {
-        self.0.contains_key(&model)
+        // Of ours, the catalogue's is no guess.
+        self.0.contains_key(&model) || made::is_ours(model)
     }
 
     pub fn of(&self, model: u64) -> Size {

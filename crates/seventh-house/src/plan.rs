@@ -32,6 +32,8 @@ pub const FLIGHTS: std::ops::RangeInclusive<i32> = 80..=200;
 /// The highest step, and how deep each is.
 pub const RISER: i32 = 18;
 pub const TREAD: i32 = 26;
+/// What a ladder takes of the floor, and of the one above: whoever climbs it has room in it.
+pub const LADDER: [i32; 2] = [70, 90];
 /// The furthest from the middle anything is.
 pub const REACH: i32 = 3_000;
 pub const HEIGHTS: std::ops::RangeInclusive<i32> = 220..=600;
@@ -137,6 +139,10 @@ pub struct Stair {
     /// Of one flight.
     pub wide: i32,
     pub finish: u8,
+    /// It is a ladder, whose bottom is to the south and whose top is at the north side: its size is
+    /// always [`LADDER`]. A program that does not know of them has the stairs the other words say.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ladder: bool,
 }
 
 /// A wall between two points of its middle line. Walls that share a point are joined.
@@ -188,6 +194,9 @@ pub struct Opening {
     /// frame. 1 more: hinged at its other end. 2 more: in the other room.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swing: Option<u8>,
+    /// Such a door is closed when one comes in, and opened by hand. A game from before shows it open.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shut: bool,
 }
 
 /// The ways a door can open.
@@ -251,6 +260,9 @@ impl Stair {
     /// The rectangle it takes on the floor before it is turned, x then y: a hole of the same size is
     /// left in the floor above. With two flights, the first has the steps left over.
     pub fn size(&self, rise: i32) -> [i32; 2] {
+        if self.ladder {
+            return LADDER;
+        }
         let n = Stair::steps(rise);
         let (first, second) = (n - n / 2, n / 2);
         match self.flight {
@@ -579,7 +591,7 @@ mod tests {
     }
 
     fn stair() -> Stair {
-        Stair { at: [200, 0], turn: 90, flight: Flight::Half, wide: 90, finish: 5 }
+        Stair { at: [200, 0], turn: 90, flight: Flight::Half, wide: 90, finish: 5, ladder: false }
     }
 
     #[test]
@@ -629,6 +641,19 @@ mod tests {
         assert_eq!(s.corners(305)[0], [155.0, -221.0]);
         let round = Stair { turn: 90, ..s }.corners(305);
         assert!((round[0][0] - 421.0).abs() < 1e-6 && (round[0][1] + 45.0).abs() < 1e-6, "{round:?}");
+    }
+
+    #[test]
+    fn who_does_not_know_ladders_reads_stairs_there() {
+        let ladder = Stair { ladder: true, flight: Flight::Straight, wide: 80, ..stair() };
+        let p = Plan { stairs: vec![ladder], above: vec![Storey::from(Plan::default())], ..Plan::default() };
+        assert_eq!(Plan::read(&p.write()), Ok(p.clone()));
+        assert_eq!((ladder.size(305), ladder.size(600)), (LADDER, LADDER));
+        // An older program drops the word it does not know.
+        let old = String::from_utf8(p.write()).unwrap().replace(r#","ladder":true"#, "");
+        let read = Plan::read(old.as_bytes()).unwrap();
+        assert_eq!(read.stairs, [Stair { ladder: false, ..ladder }]);
+        assert!(!String::from_utf8(read.write()).unwrap().contains("ladder"), "and stairs are written as they were");
     }
 
     #[test]

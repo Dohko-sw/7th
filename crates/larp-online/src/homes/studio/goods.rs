@@ -17,7 +17,7 @@ use seventh_house::page::Picture;
 use seventh_proto::Look;
 use seventh_proto::goods::{self, ARTICLES, Good};
 use seventh_proto::look::{
-    BAG, BEARD, BOTTOM, DRESS, GLASSES, GLOVES, HAIR, HAIR_COLOUR, HAT, JACKET, MASK, SHIRT, SHOES, TOP, WATCH, Worn,
+    BAG, BEARD, BOTTOM, DRESS, GLASSES, GLOVES, HAIR, HAIR_COLOUR, HAT, JACKET, MASK, SHIRT, SHOES, TOP, UNDERWEAR, WATCH, Worn,
 };
 use seventh_proto::wardrobe::{self, JASON, LUCIA};
 
@@ -127,15 +127,30 @@ pub(crate) fn paint(p: &mut Painter) {
     look::outlined_center(p, "Échap pour arrêter, tu reprendras où tu en es", w * 0.5, h * 0.92 + 24.0, look::SMALL, look::BLUE);
 }
 
+/// What a woman has on under or beside the piece that is photographed; the second when the first does
+/// not go on. Nobody is photographed with nothing on.
+const TANKS: [u32; 2] = [0x228A_D49D, 0x1546_D86B];
+
 /// Who wears a piece for its photo: with nothing over it.
-fn wearing(item: u32) -> Option<(Look, u8)> {
+fn wearing(item: u32, other: bool) -> Option<(Look, u8)> {
     let p = wardrobe::piece(item)?;
     let mut look = Look::plain(if p.man == Some(false) { LUCIA } else { JASON });
     for over in [HAT, MASK, GLASSES, JACKET, BAG] {
         look.wear(over, Some(Worn::default()));
     }
+    if p.man == Some(false) && p.slot != DRESS {
+        look.wear(UNDERWEAR, wardrobe::plain(false, true).get(usize::from(other)).map(|&item| Worn { item, variant: 0 }));
+        if !matches!(p.slot, TOP | SHIRT) {
+            look.wear(TOP, Some(Worn { item: TANKS[usize::from(other)], variant: 0 }));
+        }
+    }
     look.wear(p.slot, Some(Worn { item, variant: 0 }));
     Some((look, p.slot))
+}
+
+/// Whether a woman's chest is covered whatever the piece is, when these would not go on.
+fn is_covered(look: &Look, slot: u8, refuses: impl Fn(u8) -> bool) -> bool {
+    look.man || slot == DRESS || !refuses(UNDERWEAR) || !matches!(slot, TOP | SHIRT) && !refuses(TOP)
 }
 
 /// Where on someone a slot is, from the middle of the body, for a photo of it.
@@ -209,6 +224,9 @@ pub(in crate::homes) struct Goods {
     /// The cards shown just now that wait for their photo, and those being read for them.
     wanted: HashSet<u64>,
     showing: HashSet<u64>,
+    /// Those the page shows, until it has them, and what there is to say to it.
+    page: HashSet<u64>,
+    read: Vec<Picture>,
     /// An administrator wants to take them, since then.
     on: Option<(u64, Sort)>,
     pub over: bool,
@@ -218,6 +236,8 @@ pub(in crate::homes) struct Goods {
     out: usize,
     maker: Maker,
     figure: Figure,
+    /// The first of what is under the pieces does not go on.
+    other: bool,
 }
 
 impl Goods {
@@ -262,6 +282,19 @@ impl Goods {
 
     // ---- the photos, for everyone --------------------------------------------------------------
 
+    /// The page shows these.
+    pub fn ask_for_page(&mut self, keys: Vec<u64>) {
+        if !keys.is_empty() {
+            self.open();
+            self.page.extend(keys);
+        }
+    }
+
+    /// Those that came for the page since the last time.
+    pub fn read(&mut self) -> Vec<Picture> {
+        std::mem::take(&mut self.read)
+    }
+
     /// Every frame, wherever the player is.
     pub fn hear(&mut self, g: &mut impl Game) {
         self.maker.sweep(g);
@@ -282,6 +315,11 @@ impl Goods {
                 self.showing.insert(key);
                 a.ask(Errand::Show(key));
             }
+            let here: Vec<u64> = self.page.intersection(&self.have).copied().collect();
+            if !here.is_empty() {
+                self.page.retain(|k| !self.have.contains(k));
+                a.ask(Errand::Read(here));
+            }
         }
     }
 
@@ -295,7 +333,8 @@ impl Goods {
                     self.have.remove(&key);
                 }
             }
-            Word::Read(_) => {}
+            // One that cannot be read is as if there were none: the page draws it.
+            Word::Read(all) => self.read.extend(all),
             Word::Bytes { key, jpeg } => self.share.read(key, jpeg),
             Word::Came(p) => {
                 self.have.insert(p.key);
@@ -350,13 +389,14 @@ impl Goods {
         if !self.listed {
             return;
         }
-        let waits = self.wanted.iter().any(|k| !self.share.there.contains(k)) || !std::mem::replace(&mut self.fetches, true);
+        let waits = self.wanted.iter().chain(&self.page).any(|k| !self.share.there.contains(k)) || !std::mem::replace(&mut self.fetches, true);
         if waits && (self.list_at == 0 || now >= self.list_at + LIST_MS) {
             self.list_at = now;
             self.share.look_again();
         }
         if let Some(a) = &self.album {
-            self.share.step(now, &self.have, &self.wanted, admin, a, calls);
+            let wanted = self.wanted.union(&self.page).copied().collect();
+            self.share.step(now, &self.have, &wanted, admin, a, calls);
         }
         if now >= self.count_at {
             self.count_at = now + COUNT_MS;
@@ -544,7 +584,7 @@ impl Goods {
     fn make(&mut self, run: &Run, g: &mut impl Game, now: u64) {
         match run.good {
             Some(Good::Piece(item)) => {
-                let Some((look, slot)) = wearing(item) else { return };
+                let Some((look, slot)) = wearing(item, self.other) else { return };
                 // What is carried on the back is seen from there.
                 let heading = if slot == BAG { 0.0 } else { std::f32::consts::PI };
                 self.figure.step(g, now, &look, self.at(Sort::Clothes), heading);
@@ -564,12 +604,16 @@ impl Goods {
         let first = run.taken == 0;
         let still = |ms: u64| Step::Still { until: now + if first { FIRST_MS } else { ms }, frames: 0 };
         if let Good::Piece(item) = good {
-            let Some((look, slot)) = wearing(item) else { return Ok(self.did_not_come(run, good, true)) };
+            let Some((look, slot)) = wearing(item, self.other) else { return Ok(self.did_not_come(run, good, true)) };
             if self.figure.failed(&look) {
                 return Err("personne ne vient les porter".into());
             }
             if self.figure.wears(&look) {
-                if self.figure.refuses(slot) {
+                if !is_covered(&look, slot, |s| self.figure.refuses(s)) && !self.other {
+                    self.other = true;
+                    return Ok(Step::Coming { since: now });
+                }
+                if self.figure.refuses(slot) || !is_covered(&look, slot, |s| self.figure.refuses(s)) {
                     return Ok(self.did_not_come(run, good, true));
                 }
                 (run.came, run.misses) = (run.came + 1, 0);

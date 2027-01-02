@@ -393,12 +393,12 @@ impl Editor {
             }
             Tool::Opening { hole, style, wide, high, sill, leaf, frame } => {
                 let swing = (hole == Hole::Door).then_some(self.swing).flatten();
-                let o = Opening { wall: 0, kind: hole, style, at: 0, wide, sill, high, leaf, frame, swing };
+                let o = Opening { wall: 0, kind: hole, style, at: 0, wide, sill, high, leaf, frame, swing, shut: hole == Hole::Door && self.shut };
                 let (opening, good) = self.hang(o, index, ray, mods)?;
                 (Held::Opening { index, opening }, good)
             }
-            Tool::Stair { flight, wide } => {
-                let stair = Stair { at: [0; 2], turn: self.turn, flight, wide, finish: self.steps };
+            Tool::Stair { flight, wide, ladder } => {
+                let stair = Stair { at: [0; 2], turn: self.turn, flight, wide, finish: self.steps, ladder };
                 let (stair, good) = self.stair_at(stair, index, self.before(ray)?, mods);
                 (Held::Stair { index, stair }, good)
             }

@@ -228,7 +228,7 @@ fn plan(other: bool) -> Plan {
         p.items.push(item(0xBE6C_72B3_0FB3_C7AD, [-300, 300, 0], 45));
         return p;
     }
-    p.stairs = vec![Stair { at: [342, -79], turn: 0, flight: Flight::Straight, wide: 100, finish: 16 }];
+    p.stairs = vec![Stair { at: [342, -79], turn: 0, flight: Flight::Straight, wide: 100, finish: 16, ladder: false }];
     let mut above = Plan { height: 260, ..Plan::default() };
     above.walls.iter_mut().for_each(|w| w.left = 8);
     above.walls.push(Wall { a: [-400, 280], b: [400, 280], thick: 12, left: 6, right: 8, ..Default::default() });

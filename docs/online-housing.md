@@ -191,6 +191,9 @@ in red with why, and is not kept: a plan of the editor's always passes `Plan::ch
   the last, and starts with the walls around it, one room and a light; only the last can be taken
   away. Undo goes to the storey where the change was. The hole in a floor is that of the stairs below:
   no wall comes in it, and the stairs a storey is reached by cannot be deleted.
+- **An error of ours** in the editor costs neither the drawing nor the game: what was kept is taken up
+  again (`Homes::guarded`, `Editor::mended`), ten times at most, then the player goes out. Should the
+  whole online mode stop, every page gives the screen and the keys back (`stop` in `lib.rs`).
 - **Closed rooms** are found by `edit/closed.rs`, for the editor alone.
 - **Catalogue**: 1,634 objects of the game in 14 categories (`data/catalogue.txt`), made from their
   names by `tools/home_catalogue.py`, which also guesses their size until the game says it
@@ -210,13 +213,13 @@ kept or changed like any other.
   the interior is laid out again as sizes come (`Editor::lay`), until all are known, for 20 s at most, or
   until something is changed. It cannot be saved before.
 - What does not fit with its true size is left out; doors and passages stay free.
-- The game's objects have no toilet, no washbasin and no kitchen units: drawers stand for these.
+- Kitchens and bathrooms have our own units, toilets, showers and bathtubs ("Furniture of our own").
 - It uses only the 32 finishes 0.9.8.2 had.
 
 ## In the game
 
-- **Administrators** have "Logements" in their panel (F6, see `docs/online.md`): their interiors, the
-  bases, and who is an administrator. `/interieurs` and `/admins` in the chat do the same. The maps of
+- **Administrators** have "Tous les logements" in their panel (F6, see `docs/online.md` and below), and
+  "Intérieurs": their interiors, and who is an administrator. `/interieurs` and `/admins` in the chat do the same. The maps of
   the activities have a line of their own there.
 - **A door** has a circle on the ground and an icon on the map (free homes, one's own, a friend's).
   The key that uses things opens the home's card there; without the page (missing, or it stopped)
@@ -262,8 +265,8 @@ A home may have a `Site` (`seventh_house::talk`): a zone of 3 to 40 corners, a g
 place its vehicles come out at and up to 8 parking places (`spots`), all within 300 m of the door.
 Each part is optional, for a group's base and for a player's home alike.
 
-- **Where** (F6, Logements, "Bases, garages et parkings"): all the bases and homes, each with whether
-  it has a garage and how many parking places. "Garage et parking" in a home's form leads there too.
+- **Where** (F6, Tous les logements, a home, "Déplacer / zone"). "Garage et parking" in a home's form
+  leads there too.
 
 - **Drawing it** (`homes/site.rs`, `seventh_house::edit::yard`): an administrator looks at the world
   from above (6 to 250 m). Their body is unseen, held still and follows under the camera, so that the
@@ -374,6 +377,37 @@ together in `tick/tests/blocks.rs` (`a_building_over_a_server`, run as the stora
   They are the game's own again on leaving. An interior the game has no door or rooms for stays out
   of reach.
 
+## All that is placed, for the administrators
+
+F6, "Tous les logements" (`modes/Places.vue`, `parts/Place.vue`, `homes/manage.rs`): homes, houses of
+the map, bases, buildings, the flats bought in them, the flats of a base, and the garages a building
+sells, lived in or not. Words in `seventh_house::manage`, rules in `online/server/src/manage.rs`.
+
+- **The list** (`homes.all`) comes in pages of 40 at most, each under the limit of an answer; the photos
+  (`homes.photo`) are asked for the lines one sees, two at a time. Any change tells the games that have
+  the list (`Push::Places`, once, until they ask again).
+- **A card** sends only what was changed, in one `home.change`: all of it is written, or nothing.
+  Name, price, rent and description take effect at once; who lives there keeps everything, and what
+  they get back when they sell is still a part of what they paid.
+- **Another interior** loses nothing: things, weapons and the fridge belong to the home and not to a
+  storage point, so any point of the new interior opens all of it, and without a point it waits for
+  one. The card says so before saving. Who lives there and is inside is put at the door at once, with
+  a line that says why: they would otherwise walk in walls that are no longer the home's. Those who
+  are only visiting it finish their visit. The owner, or the members of the base, are told.
+  Refused during a raid.
+- **A garage** is one of `block::BAYS`. One with fewer places than the vehicles kept in it is refused.
+  The ones a building sells have a name and a description of their own (`BaySold`); who bought one
+  keeps it. A home's own garage has no interior: its point and parking places are in "Déplacer / zone".
+- **A flat** of a building has the name, the price and the photo of the building, and its card leads there.
+- **A house of the map** becomes a home with an interior of ours, or the reverse, only in "Déplacer /
+  zone": its entrance has to be placed.
+- **"Entrer"** (`home.see`) opens an instance of its own, without the people who live there, where the
+  storage does not open.
+- **An older server** does not know these routes: the page says so and lists what every game is told.
+
+Checks: `core/inside/tests/changes.rs` on the server, `homes/tests/manage.rs` in the game, and both
+together in `tick/tests/manage.rs` (`an_interior_changed_around_its_owner_over_a_server`).
+
 ## The maps of the activities
 
 "Activités" in the administrators' panel (F6) lists them (`seventh_house::heist::Arena`)
@@ -421,9 +455,29 @@ player is at it.
 
 - **Why the body is held.** The game does not know where our seats are. The body is frozen, without
   collision, where the furniture says, and put back there if the animation moves it.
+- **Where the seats are.** The size of an object does not say how thick its back is. So the object is
+  felt (`seventh-house/src/act/seat.rs`, pure; the lines are cast by `homes/act.rs` with the game's
+  synchronous line test): a grid of lines down on it, then for each seat lines from its front toward its
+  back at 12, 28 and about 48 cm over the cushion, and two under it at 9 and 22 cm over the floor. That
+  gives the cushion's height, the back's face at the hips and at the shoulders, the seat's front edge, and
+  whether there is room for feet under it. Once per model until the game is left, 16 lines a frame, the
+  nearest object first, within 12 m; who sits down before that has it done at once. Only what is met within
+  the object's own box, by its own model, counts. Nothing met: again after 4 s, then once more, then the
+  guess stays. Lines that meet it without showing a seat: the guess stays too, at the height found there.
+- **The hips** go 20 cm before the back's face, and never more than 42 behind the front edge: on a
+  deep sofa the feet must come before its base. Without a back: in the middle. A corner sofa gets places on
+  its other side, turned to face into the room, when that side has a back of its own; without one, a place
+  at its end. Of beds and loungers only the height is felt, and for beds where the head of it begins.
+- **An object can tell its seat itself**: a `Spot` whose `room.known` is `Known::Stated` is never felt
+  (`Room` says what is around the hips).
 - **Onto the seat.** Once it sits or lies, it is moved until its hips are 10 cm over the seat (12 over
   a mattress), by where the game says the bone is, and turned by quarters if its legs go another way.
   What was found is kept for that animation until the game is left.
+- **Out of the back.** With the hips in place, the chest, the neck and the head must be before the back's
+  face, and the feet before what fills the room under the seat. If not, the body goes forward by what is
+  missing, 35 cm at most, and 18 cm of seat stay before the hips. Checked for each animation, and while
+  one sits: who leans back later on goes forward a centimetre at a time. What was found is kept by
+  animation and by kind of seat (heights and depths to 4 cm).
 - **When one does not start** (0.9 s). Where the body is, already seated or lying; then the same with
   the way into it; then for a seat one clip that is known to look right; then the body is given back
   and the player is told. The game's own way to a place was first up to 0.9.9.1 and never started
@@ -434,19 +488,105 @@ player is at it.
 - **What it does.** Sleep gives 2 % of the health back every 6 seconds. A shower wets, and takes blood
   and earth off after 3 seconds. The game has no animation of a shower: the closest one, putting on
   sun lotion, is played.
-- **Not done**: toilets, sinks, bathtubs and mirrors on a wall have no place, the catalogue having
-  none one could use.
+- **Ours** ("Furniture of our own") say exactly where their places are (`made/uses.rs`), and are
+  never felt.
 - **Seen by others.** The bones are sent as always. Who is at a place says they do not move, and their
   copy is held where they are for as long as they do (`RemotePeds::resting`): one who walks stays on
-  its own floor, which is not where a seat is.
+  its own floor, which is not where a seat is. A body lower than one who stands is taken for seated up
+  to 95 cm from a place, as it may have been moved forward.
 
-The first use of each animation writes one line, `online: act: ..`: the object, the animation and the
-way it was started, what was asked, where the body, its hips, head and feet are 2 seconds later, and
-how often it had to be put back. The heights to correct are `SEAT_UP_M` and `BED_UP_M`, and the
-place itself is `own` in `seventh-house/src/act.rs`.
+Each model felt writes one line, `online: home: seats of ..`: how many lines hit it, its heights from
+front to back, its places. The first use of each animation at each model writes another, `online: act:
+..`: the object, the animation and the way it was started; the seat (felt, guessed or told, its height,
+its back behind the hips, its front edge and its base before them); then, 2 seconds later, the hips,
+chest, neck, head, knees and feet as centimetres ahead of the seat's middle and over the seat, how far
+the body was moved forward, and how often it had to be put back. To correct: `SEAT_UP_M`, `BED_UP_M`,
+`FLESH_M` and `HEEL_M` in `homes/act.rs`, `BEFORE_BACK` and `THIGH` in `seventh-house/src/act.rs`, where
+`own` has the guesses, which the editor shows. Not seen in the game yet: that the lines meet our
+objects and by which model, and the bones of the chest, the neck and the knees.
 
 In the editor a small figure marks such an object on the shelf, one line says what is done at it, and
 the feet of who would use it are drawn before it while it is in hand or chosen: they need that room.
+
+## Furniture of our own
+
+The game's objects have no toilet, no bathtub, no kitchen unit and no potted plant. These are drawn
+by code (`seventh-house/src/made/`): `mesh.rs` has the boxes, bevels, lathes, rods and leaves they are
+made of, `paint.rs` the one picture they all wear, `kitchen.rs`, `bath.rs` and `plants.rs` the pieces,
+about fifty. They are in the catalogue with the game's, with a size that is exactly known.
+
+- **A model of ours** is the number `7B0C_A5A0_0000_00xx`, which no object of the game has. The
+  numbers are kept in plans: never use one again for something else. A server of before keeps them
+  as any other model; a game of before does not find them, and shows the home without them.
+- **Drawn** with the walls: all those of a storey are one part (`Skin::Made`), so they cost one key of
+  the 128 together. The largest ready-made interior needs 38 with its doors, 104 while one plan takes
+  the place of another. The one held in the editor, and the door of a fridge that is open, are parts that
+  move (`house/movers.rs`), there only as long as they move.
+- **Kitchen units** are 60 cm deep and their worktop 90 high: side by side they make one line. What is
+  small is put on them as on any table.
+- **Pictures**: `homes/studio/` draws them without the game, on a thread.
+- **Used** as the game's are: hands are washed and water is drunk at a sink, one sits on the toilet,
+  dressed, looks in a mirror, takes a bath or a shower. A glass of water gives 5 % of the health back.
+
+### The fridge
+
+E at a fridge, ours or the game's, opens the page's `Fridge.vue`: what is in it and in the bag, the
+order that is delivered at once, and the oven. E at a hob opens the same on its oven.
+
+- **The food** (`food.rs`): the items of the game are the ones shops sell, so they go from a bag to
+  the fridge and back. Those the game has none of (milk, salad, yoghurt, eggs, cheese, the dish made
+  at home) have a number of ours, 1 to 6, and are only eaten there.
+- **Whose**: what it holds belongs to the home (`home_fridge`, `online/server/src/fridge.rs`), not to
+  the object: another interior keeps it, several fridges show the same. 60 pieces at most. It is
+  emptied when the home is left.
+- **Who**: whoever may use the storage puts in, orders and cooks, and takes if they may take there. A
+  guest who was let in only eats. Who visits touches nothing.
+- **Routes** `fridge`, `fridge.put`, `.take`, `.eat`, `.buy`, `.cook`; `Push::Fridge` to those inside who
+  opened it. What goes between the bag and the fridge goes through `chest.rs` as a storage's does.
+  The price is the server's, paid in cash or by card; what does not all fit is not sold.
+- **Cooking**: 2 or 3 sorts of food make one dish after 5 seconds. They go only when it is done: who
+  closes the screen loses nothing.
+- **The door** of ours opens while the screen is there and shows food as it is inside, three of a sort
+  at most. Each player sees their own open, not the others'. The game's fridges stay shut.
+- **A server of before** answers "route inconnue": the player is told, and nothing stays open.
+
+One line, `online: home: the fridge at ..`, says where its hinge is and how far it turns. **Not seen in
+the game yet**: all of these, from the light on them to the animations.
+
+## Doors inside
+
+Whoever is in a home opens and closes the doors between its rooms with the key that uses things: « Ouvrir
+la porte », « Fermer la porte », within 1.3 m, looked at, on one's own storey. The way out and the
+storage come before; between a seat and a door, the better looked at of the two.
+
+- **Which doors** (`shape/doors.rs` in `seventh-house`): those with a leaf (`Opening.swing`), whole,
+  between two rooms. A frame alone, an arch and the way out stay as they are. A door goes by its
+  place among all the openings of the plan, those of a storey after those under it: the server
+  counts them the same way (`numbers`).
+- **At first** they stand open as they are drawn, or closed: « Fermée au départ » in the editor's
+  panel of a door (`Opening.shut`, left out of the plan when it is not so; a game from before shows
+  such a door open). The editor itself always shows them open.
+- **The leaves** (`house/hung.rs`) are not in the walls of a home one visits (`View.hung`). Each look
+  and size is one model, drawn from its hinge, whichever way the doors swing; one handle serves all.
+  A model takes a key like a part of the walls, held by an object nobody sees or bumps into, and the
+  objects of the doors are made from it. The ready-made interiors need two keys each; 24 at most are
+  taken, and never more than half of the keys with the walls: past that the doors of the rarest
+  looks stand open in the walls as before, and are not offered.
+- **The swing** takes 0.35 s, a quarter turn around the hinge. The leaf is not solid while it turns,
+  and is solid again only once the player is out of its way: it goes through them, it never pushes
+  nor shuts them in.
+- **The same for all who are there** (`door.swing`, `core/inside/doors.rs`): the server holds the doors
+  someone moved for each instance, until the last one leaves. It checks that the player is in there,
+  not drawing, and that the plan has this door (read once for each version of an interior), 3 a
+  second at most. It tells all of them at once (`Push::Door`), and whoever comes in (`Push::Doors`,
+  just before `Push::Inside`). One's own door moves at once, and goes back if the server refuses.
+- **Older ones**: a game that does not say it knows of doors (`Knows.doors`) is told nothing. With a
+  server that says nothing of them the doors stand open in the walls, with no prompt.
+- **If they fail** (a model that is not there 5 s after the walls), the walls are made again with the
+  doors open in them, and after two such visits no more is tried until the game starts again.
+  `LARP_HOME_DOORS=0` does it from the start. The log says `online: home: doors: ...` at each visit,
+  and for the first door that moved where its hinge was asked and where the game has it.
+- Not seen in the game yet. There is no sound: nothing here plays one of the game's by its name.
 
 ## Photos of the furniture
 
@@ -512,6 +652,9 @@ while a photo is missing here and on the server.
   15 s, all of them come little by little behind the rest, so the folder has them before the app is
   opened; those the page shows come first, 3 at once and up to 12 while the server follows. The
   server counts them apart (`PICTURE_RATE`, 160 pieces a second).
+- **Nobody without clothes.** A woman who shows a piece has a top on, or plain underwear beneath a top;
+  if neither goes on, there is no photo. Those taken before have a key that is no longer asked for
+  (`goods::COVERED`).
 - **Not seen in the game yet.** Lamps: `room::RINGS` and `KEYS`; a better way is a higher `PHOTOS`.
 
 ## The homes' page
@@ -575,6 +718,37 @@ floor and the ceiling under it, `shape/stairs.rs` draws what goes up through the
 - **Going to another** (`house/storeys.rs`): its walls and objects come down 60 cm and fade in over
   350 ms, or the reverse for the one that leaves; what stands is moved, nothing is made again. The
   objects under are dimmed, their lamps weak.
+
+### A mezzanine in one action, and ladders
+
+« Mezzanine » beside « Ajouter un étage » (and on the shelf) asks one thing, « Escalier » or
+« Échelle », then `Do::Up` makes all of it in one step back (`edit/mezzanine.rs`). A storey without
+stairs asks the same.
+
+- **What it makes**: the storey above with the walls around; a hole over about half of the room (the
+  one chosen, else the largest, of the last storey), on the side where one comes in; the way up. The
+  hole stays chosen, its corners ready to be pulled. Lamps that hung there go up to the next ceiling.
+- **Where the way up goes**: all forms, turns and places along the walls and the edge, then a coarse
+  grid, each with a cost (free of walls, hides a window, takes floor from the mezzanine). What walls,
+  furniture, doors (90 cm), storage and the entry take is out. The cheapest are then really tried:
+  `edit/reach.rs` walks from the entry to the foot and from the top over most of the mezzanine, a
+  body 90 cm wide, 64 cm when nothing else does; the plan must pass `check`, `stairs::fit` and
+  `hollows::fit`. Stairs or a ladder that wait under no storey are used when they do.
+- **Nothing fits**: one sentence, nothing changed, and the page puts the ladder forward.
+- **A ladder is a `Stair` with `ladder: true`**, straight and 80 wide for who does not know the word:
+  an older game shows stairs the same way up, 4.7 m long, that may go through a wall or furniture. An
+  older server drops the word when it writes the plan, and the ladder becomes those stairs for good:
+  the server goes first. It takes 70 by 90 cm of the floor (`plan::LADDER`).
+- **Nobody walks up it.** `homes/ladder.rs`: at its foot or its top the key says « Monter » or
+  « Descendre »; the body is held without collision, as on furniture, and taken along
+  `ladder::Climb` in 1.2 to 1.8 s, through the hole. Dead, moved by something else, leaving, or an
+  error: it is the game's at once; still on the ladder and alive, it is put at the nearer end. An
+  invisible bar closes the rail where one steps off. There is no climbing animation: no clip of one is
+  known to work.
+- **The others see it**: still (no speed) with `F_CLIMB`, which older games follow in height too; a
+  copy between two floors on a ladder is held like one on a seat (`Ladders::holds`).
+- **In the log**, the first time each way: `online: home: ladder: up, left at .., .. m off it on the
+  way at most; 700 ms later at ..`; `fell` at the end when the floor did not hold.
 
 `/maison` in the chat shows an interior to the player alone (`house/probe.rs`), `/maison autre`
 changes it around them for one with a second storey, `/maison` brings them back. Every step is a log line that starts with

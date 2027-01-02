@@ -21,6 +21,7 @@ use crate::menu;
 use crate::pedals::{Pedals, Running};
 use crate::pose::title::Bodies;
 use crate::shape::Shapes;
+use crate::gunshop::Program;
 use crate::shops::PlaceFacts;
 use crate::solo::Solo;
 use crate::walk::Go;
@@ -30,6 +31,13 @@ use seventh_proto::look::FIGURES;
 
 /// A 128-bit entity handle, as the script commands pass it.
 pub type Entity = [u64; 2];
+
+/// Where a line first met something, and what; `[0, 0]`: nothing that is an entity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Touch {
+    pub at: [f32; 3],
+    pub entity: Entity,
+}
 
 /// A door of the game's own world that is loaded.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -262,6 +270,15 @@ pub mod id {
     pub const SET_PROGRAM_ON: Id = id(0x7467_DC6E_F5A1_6C74, "SET_PROGRAM_ON", 3);
     /// `(program, &which)` -> b: it is there now, as the player is near.
     pub const IS_PROGRAM_LIVE: Id = id(0x21B2_55C2_47FD_2A6A, "IS_PROGRAM_LIVE", 3);
+    /// `(program, i 0, &i why)` -> b: whether it could start now, and if not, the game's number for
+    /// what stands against it.
+    pub const CAN_PROGRAM_START: Id = id(0xEADD_6B39_D749_F8B8, "CAN_PROGRAM_START", 4);
+    /// `(program, &i which, what its script is told, b, b)` -> i, 5 or more once it is started.
+    pub const START_PROGRAM: Id = id(0x0302_9916_C19A_E4B1, "START_PROGRAM", 6);
+    /// `()` -> b: what the game's own scripts give that command as its last word.
+    pub const STARTS_FOR: Id = id(0xE77C_20FC_E7C8_AA9F, "the last word of START_PROGRAM", 0);
+    /// `(program)` -> i: its flags.
+    pub const PROGRAM_FLAGS: Id = id(0xC2FB_115B_1654_CE7E, "PROGRAM_FLAGS", 2);
     /// `(player)` -> h: which of the game's two the scripts take the player for.
     pub const GET_PLAYER_CHARACTER: Id = id(0x6BB6_83FC_651C_CE47, "VI_GET_PLAYER_CHARACTER_HASH", 1);
     /// `(e, i health, e killer, b, b)`
@@ -331,6 +348,8 @@ pub mod id {
     pub const GET_WEAPON_PARTS: Id = id(0xA090_BB4E_508A_DB54, "the parts of a weapon", 3);
     /// `(weapon object, ptr: a list)` -> b: these parts are put on it, unnamed too
     pub const ADD_WEAPON_PARTS: Id = id(0x7EB4_D825_2084_C7E1, "parts for a weapon", 3);
+    /// `(weapon object, ptr: a list)` -> b: these come off it, unnamed as well
+    pub const TAKE_WEAPON_PARTS: Id = id(0x6F96_CA14_70CD_D36D, "parts off a weapon", 3);
     /// `(ped, &h weapon, i where, b)` -> b
     pub const GET_CURRENT_PED_WEAPON: Id = id(0x465F_E2AB_C578_1BB4, "GET_CURRENT_PED_WEAPON", 5);
     /// `(ped, h weapon, b at once, i place, b, b, b)`
@@ -667,7 +686,7 @@ impl Marker {
 }
 
 /// Every command, for the check at install.
-pub const ALL: [Id; 279] = [
+pub const ALL: [Id; 284] = [
     id::CREATE_MARKER,
     id::REMOVE_MARKER,
     id::SET_WAYPOINT_OFF,
@@ -675,6 +694,7 @@ pub const ALL: [Id; 279] = [
     id::GET_WEAPON_OBJECT_FROM_PED,
     id::GET_WEAPON_PARTS,
     id::ADD_WEAPON_PARTS,
+    id::TAKE_WEAPON_PARTS,
     id::SHOOT_TRIGGER_AT_COORDS,
     id::SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER,
     id::SET_VEHICLE_IS_STOLEN,
@@ -789,6 +809,10 @@ pub const ALL: [Id; 279] = [
     id::IS_PROGRAM_ON,
     id::SET_PROGRAM_ON,
     id::IS_PROGRAM_LIVE,
+    id::CAN_PROGRAM_START,
+    id::START_PROGRAM,
+    id::STARTS_FOR,
+    id::PROGRAM_FLAGS,
     id::GET_PLAYER_CHARACTER,
     id::SET_ENTITY_HEALTH,
     id::SET_VEHICLE_FIXED,
@@ -1162,6 +1186,14 @@ pub trait Game {
     fn machines(&mut self, around: [f32; 3]) -> Vec<[f32; 3]>;
     /// What the game says of the place `name`, or of its own one nearest to `at` (`name` 0).
     fn place_facts(&mut self, name: u32, at: [f32; 3]) -> PlaceFacts;
+    /// The program of its own the place has, chosen in the same way.
+    fn program(&mut self, _name: u32, _at: [f32; 3]) -> Option<Program> {
+        None
+    }
+    /// Starts one, as the game's own scripts do; the game's number for how it went.
+    fn start_program(&mut self, _is: [u64; 2]) -> Option<i32> {
+        None
+    }
     /// The weapon in hand, if any.
     fn held_weapon(&mut self, ped: Entity) -> Option<u32>;
     fn has_weapon(&mut self, ped: Entity, weapon: u32) -> bool;
@@ -1183,6 +1215,10 @@ pub trait Game {
     }
     /// Puts parts on it; `false`: the game does not.
     fn add_parts(&mut self, _weapon: Entity, _parts: &[u32]) -> bool {
+        false
+    }
+    /// Takes parts off it; likewise.
+    fn take_parts(&mut self, _weapon: Entity, _parts: &[u32]) -> bool {
         false
     }
     /// Puts it away and takes it from the ped.
@@ -1229,6 +1265,11 @@ pub trait Game {
     fn ground(&mut self, from: [f32; 3]) -> Option<f32>;
     /// Whether nothing stands between two places; `None`: it cannot be told.
     fn sees(&mut self, _from: [f32; 3], _to: [f32; 3]) -> Option<bool> {
+        None
+    }
+    /// The first thing that stands between two places, people left out: `Some(None)` for nothing,
+    /// `None` when it cannot be told.
+    fn touch(&mut self, _from: [f32; 3], _to: [f32; 3]) -> Option<Option<Touch>> {
         None
     }
     /// On the frame of a shot.
@@ -1306,6 +1347,8 @@ pub trait Game {
     fn aim_at(&mut self, _ped: Entity, _to: [f32; 3], _at: [f32; 3], _pace: f32) {}
     /// Keeps the button of the game's own phone from it, for this frame.
     fn no_phone(&mut self);
+    /// Once a frame: whether the hands can take nothing where the player is ([`crate::grasp`]).
+    fn hands_off(&mut self, now: u64, on: bool);
     /// Keeps what is for one player alone off, for this frame ([`crate::solo`]).
     fn no_solo(&mut self, player_ped: Option<Entity>);
     /// The walks and the moods the ped can take; `None` while they cannot be read.
@@ -1454,6 +1497,14 @@ pub trait Game {
     fn map_doors(&mut self, _here: [f32; 3], _reach: f32) -> Option<Vec<MapDoor>> {
         None
     }
+    /// The interiors of the game's own map; `None`: they cannot be told.
+    fn interiors(&mut self) -> Option<Vec<crate::house::Interior>> {
+        None
+    }
+    /// What is in one of them, once it is loaded.
+    fn interior(&mut self, _of: &crate::house::Interior) -> Option<crate::house::Inside> {
+        None
+    }
     /// One of them locked, or opened; `None`: as the game has it.
     fn set_map_door(&mut self, _door: u64, _locked: Option<bool>) {}
     /// Starts the creation of an object: a ticket for [`Game::poll_ped`].
@@ -1574,6 +1625,7 @@ pub struct GameNatives {
     shapes: Shapes,
     manners: Manners,
     solo: Solo,
+    grasp: crate::grasp::Grasp,
     crowd: Crowd,
     faces: Faces,
     bodies: Bodies,
@@ -1618,8 +1670,8 @@ impl GameNatives {
         bodies: Bodies,
         camera: Option<Camera>,
     ) -> Self {
-        let pedals = Pedals::at(title.base());
-        GameNatives { n, pedals, whole: HashSet::new(), title, clothes, wallet, pockets, tailor, shapes, manners, solo, crowd, faces: Faces::default(), bodies, warned: HashMap::new(), camera, clips: Default::default() }
+        let (pedals, grasp) = (Pedals::at(title.base()), crate::grasp::Grasp::at(title.base()));
+        GameNatives { n, pedals, grasp, whole: HashSet::new(), title, clothes, wallet, pockets, tailor, shapes, manners, solo, crowd, faces: Faces::default(), bodies, warned: HashMap::new(), camera, clips: Default::default() }
     }
 
     pub fn faults_spent(&self) -> bool {
@@ -1658,6 +1710,29 @@ impl GameNatives {
 
     fn bool(&mut self, i: &Id, args: &[u64]) -> Option<bool> {
         self.call(i, args).map(|r| r[0] & 0xFF != 0)
+    }
+
+    /// The first of what `hides` names on a line; what one walks through is passed.
+    fn line(&mut self, from: [f32; 3], to: [f32; 3], hides: u64) -> Option<Option<Touch>> {
+        const PASSES: u64 = 4;
+        #[repr(C, align(16))]
+        struct Cells([[u64; 2]; 4]);
+        let (a, b) = (vector_cells(from), vector_cells(to));
+        let probe = self.call(&id::SIGHT_TEST, &[a[0], a[1], b[0], b[1], hides, 0, 0, PASSES])?[0] as i32;
+        if probe <= 0 {
+            return None;
+        }
+        let mut out = Cells([[0; 2]; 4]);
+        let at = out.0.as_mut_ptr();
+        let cells: [u64; 4] = std::array::from_fn(|i| at.wrapping_add(i) as u64);
+        let state = self.call(&id::SIGHT_RESULT, &[probe as u64, cells[0], cells[1], cells[2], cells[3], 0])?[0] as i32;
+        // SAFETY: written by the command just called, through the address it was given.
+        let [hit, end, _, entity] = unsafe { std::ptr::read_volatile(at.cast::<[[u64; 2]; 4]>()) };
+        if state != 2 {
+            return None;
+        }
+        let at = [end[0] as u32, (end[0] >> 32) as u32, end[1] as u32].map(f32::from_bits);
+        Some((hit[0] & 0xFF != 0).then_some(Touch { at, entity }))
     }
 
     /// A copy of someone's vehicle is kept whole, or is like any other again.
@@ -2248,6 +2323,29 @@ impl Game for GameNatives {
         }
     }
 
+    fn program(&mut self, name: u32, at: [f32; 3]) -> Option<Program> {
+        let name = if name == 0 { self.title.place_near(at)?.0.name } else { name };
+        let is = self.call(&id::PLACE_PROGRAM, &[name as u64]).map(|r| [r[0], r[1]]).filter(|p| *p != [0, 0])?;
+        let [a, b] = is;
+        // One word of each is written; room for more costs nothing.
+        let (mut which, mut why) = ([0u64; 4], [0u64; 4]);
+        let on = self.bool(&id::IS_PROGRAM_ON, &[a, b]).unwrap_or(false);
+        let live = self.bool(&id::IS_PROGRAM_LIVE, &[a, b, which.as_mut_ptr() as u64]).unwrap_or(false);
+        let may = self.bool(&id::CAN_PROGRAM_START, &[a, b, 0, why.as_mut_ptr() as u64]).unwrap_or(false);
+        // SAFETY: written by the command just called, through the address it was given.
+        let why = unsafe { std::ptr::read_volatile(why.as_ptr()) } as i32;
+        let flags = self.call(&id::PROGRAM_FLAGS, &[a, b]).map_or(0, |r| r[0] as u32);
+        Some(Program { name, is, on, live, may, why, flags })
+    }
+
+    fn start_program(&mut self, [a, b]: [u64; 2]) -> Option<i32> {
+        let last = self.bool(&id::STARTS_FOR, &[])?;
+        let mut which = [0u64; 4];
+        let _ = self.call(&id::SET_PROGRAM_ON, &[a, b, 1]);
+        // Nothing for its script: the shops' own asks for what it needs of who starts it.
+        self.call(&id::START_PROGRAM, &[a, b, which.as_mut_ptr() as u64, 0, 0, last as u64]).map(|r| r[0] as i32)
+    }
+
     fn held_weapon(&mut self, ped: Entity) -> Option<u32> {
         // One is written; room for more costs nothing.
         let mut weapon = [0u64; 4];
@@ -2296,6 +2394,11 @@ impl Game for GameNatives {
     fn add_parts(&mut self, weapon: Entity, parts: &[u32]) -> bool {
         let list = Parts::of(parts);
         self.bool(&id::ADD_WEAPON_PARTS, &e2(weapon, &[&raw const *list as u64])) == Some(true)
+    }
+
+    fn take_parts(&mut self, weapon: Entity, parts: &[u32]) -> bool {
+        let list = Parts::of(parts);
+        self.bool(&id::TAKE_WEAPON_PARTS, &e2(weapon, &[&raw const *list as u64])) == Some(true)
     }
 
     fn take_weapon(&mut self, ped: Entity, weapon: u32) {
@@ -2395,23 +2498,12 @@ impl Game for GameNatives {
     }
 
     fn sees(&mut self, from: [f32; 3], to: [f32; 3]) -> Option<bool> {
-        // The map, vehicles, people, objects and glass; what one walks through hides nothing.
-        const HIDES: u64 = 1 | 2 | 4 | 8 | 16;
-        const PASSES: u64 = 4;
-        #[repr(C, align(16))]
-        struct Cells([[u64; 2]; 4]);
-        let (a, b) = (vector_cells(from), vector_cells(to));
-        let probe = self.call(&id::SIGHT_TEST, &[a[0], a[1], b[0], b[1], HIDES, 0, 0, PASSES])?[0] as i32;
-        if probe <= 0 {
-            return None;
-        }
-        let mut out = Cells([[0; 2]; 4]);
-        let at = out.0.as_mut_ptr();
-        let cells: [u64; 4] = std::array::from_fn(|i| at.wrapping_add(i) as u64);
-        let state = self.call(&id::SIGHT_RESULT, &[probe as u64, cells[0], cells[1], cells[2], cells[3], 0])?[0] as i32;
-        // SAFETY: written by the command just called, through the address it was given.
-        let hit = unsafe { std::ptr::read_volatile(at) }[0] & 0xFF;
-        (state == 2).then_some(hit == 0)
+        // The map, vehicles, people, objects and glass.
+        self.line(from, to, 1 | 2 | 4 | 8 | 16).map(|hit| hit.is_none())
+    }
+
+    fn touch(&mut self, from: [f32; 3], to: [f32; 3]) -> Option<Option<Touch>> {
+        self.line(from, to, 1 | 16)
     }
 
     fn repair(&mut self, vehicle: Entity) {
@@ -2567,6 +2659,13 @@ impl Game for GameNatives {
 
     fn no_phone(&mut self) {
         let _ = self.call(&id::DISABLE_CONTROL_ACTION, &[0, PHONE_ACTION as u64, 0]);
+    }
+
+    fn hands_off(&mut self, now: u64, on: bool) {
+        if on {
+            let _ = self.call(&id::DISABLE_CONTROL_ACTION, &[0, crate::grasp::BUTTON as u64, 0]);
+        }
+        self.grasp.step(now, on);
     }
 
     fn no_solo(&mut self, player_ped: Option<Entity>) {
@@ -3026,6 +3125,7 @@ impl Game for GameNatives {
 
     fn world_gone(&mut self) {
         self.solo.give_back();
+        self.grasp.world_gone();
         self.title.world_gone();
         self.shapes.world_gone();
         let mut faces = std::mem::take(&mut self.faces);
@@ -3121,6 +3221,14 @@ impl Game for GameNatives {
 
     fn map_doors(&mut self, here: [f32; 3], reach: f32) -> Option<Vec<MapDoor>> {
         crate::house::doors_near(here, reach)
+    }
+
+    fn interiors(&mut self) -> Option<Vec<crate::house::Interior>> {
+        crate::house::rooms::all()
+    }
+
+    fn interior(&mut self, of: &crate::house::Interior) -> Option<crate::house::Inside> {
+        crate::house::rooms::inside(of)
     }
 
     fn set_map_door(&mut self, door: u64, locked: Option<bool>) {
@@ -3291,7 +3399,7 @@ mod tests {
         assert_eq!(id::GET_IS_LOADING_SCREEN_ACTIVE.hash, larp_weather::game::id::GET_IS_LOADING_SCREEN_ACTIVE);
         assert_eq!(id::IS_SCREEN_FADED_OUT.hash, larp_weather::game::id::IS_SCREEN_FADED_OUT);
         assert_eq!(id::GET_GAME_TIMER.hash, larp_weather::game::id::GET_GAME_TIMER);
-        assert_eq!(ALL.len(), 279);
+        assert_eq!(ALL.len(), 284);
         assert_eq!(PHONE_ACTION, crate::clothes::joaat("input_", "phone"));
         // As FasterMP has seen them work: jump, enter, attack, aim, strike, grapple.
         assert_eq!(STILL[4..10], [0xD9D0_E1C0, 0xCEFD_9220, 0x07CE_1E61, 0xF84F_A74F, 0xB2F3_77E8, 0x2277_FAE9]);

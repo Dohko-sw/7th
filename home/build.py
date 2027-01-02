@@ -5,6 +5,8 @@
 
 The page is ours. The checkout is the one phone/build.py takes: its frontend/node_modules (Vue,
 Vite, the Lucide icons) and its Inter font (OFL-1.1). See CREDITS.md.
+
+Checked with a built page by home/test/photo.cjs: a photo keeps what is written.
 """
 
 import os

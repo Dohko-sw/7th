@@ -479,10 +479,10 @@ mod tests {
     #[test]
     fn the_bag_for_loot_is_on_the_back_and_not_in_the_look() {
         use seventh_proto::look::{BAG, Worn};
-        use seventh_proto::wardrobe::{self, LUCIA};
+        use seventh_proto::wardrobe::{self, WOMAN};
         let mut g = FakeGame::in_world();
-        g.loaded_models.insert(LUCIA);
-        let mut b = Body::new(person(LUCIA));
+        g.loaded_models.insert(WOMAN);
+        let mut b = Body::new(person(WOMAN));
         let has = |g: &mut FakeGame, item: u32| {
             let me = g.player.unwrap();
             g.drawn(me).unwrap_or_default().iter().any(|d| d.item == item)
@@ -606,8 +606,8 @@ mod tests {
             .collect();
         assert_eq!(pieces.len(), 3);
         let mut g = FakeGame::in_world();
-        g.loaded_models.insert(wardrobe::JASON);
-        let mut b = Body::new(Look::plain(wardrobe::JASON));
+        g.loaded_models.insert(wardrobe::MAN);
+        let mut b = Body::new(Look::plain(wardrobe::MAN));
         let mut now = 0;
         let mut run = |b: &mut Body, g: &mut FakeGame, ms: u64| {
             for _ in 0..ms / 50 {

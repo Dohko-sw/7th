@@ -14,6 +14,7 @@ use serde::Deserialize;
 use seventh_house::loot::{Bag, Loot, Tool};
 use seventh_house::sack::{self, Give};
 use seventh_house::skies::{self, Skies, Turn};
+use seventh_house::deal;
 use seventh_house::yas;
 use seventh_proto::phone::{Call, Says};
 use seventh_proto::roster::Entry;
@@ -90,6 +91,7 @@ pub enum Page {
     Film,
     /// The fence and his people.
     Crimes,
+    Deal,
     /// The hour and the weather of everyone, and what is chosen for them.
     Sky,
     DayHours,
@@ -136,6 +138,9 @@ pub enum Row {
     /// The fence, or someone of his, put where one stands.
     Fence,
     Help,
+    /// Jason or Lucia, put where one stands; and both sent away.
+    Dealer(deal::Who),
+    Dealers,
     /// The nearest of his people, sent away.
     Unhelp,
     /// The hour or the weather, for everyone.
@@ -333,9 +338,10 @@ impl Panel {
             Page::Car => "Véhicule".into(),
             Page::Server => "Serveur".into(),
             Page::Bans => "Joueurs bannis".into(),
-            Page::Homes => "Logements".into(),
+            Page::Homes => "Intérieurs".into(),
             Page::Film => "Tournage".into(),
             Page::Crimes => "Yasmani".into(),
+            Page::Deal => "Jason et Lucia".into(),
             Page::Sky => "Heure et météo".into(),
             Page::DayHours => "Heure".into(),
             Page::DaySkies => "Météo".into(),
@@ -369,8 +375,10 @@ impl Panel {
     pub fn rows(&self) -> Vec<Row> {
         match self.page {
             Page::Root => {
-                let mut rows = [Page::Go, Page::Players, Page::Me, Page::Car, Page::Server, Page::Sky, Page::Homes, Page::Crimes, Page::Film].map(Row::Open).to_vec();
-                rows.push(Row::Homes(Wish::Arenas));
+                let mut rows = [Page::Go, Page::Players, Page::Me, Page::Car, Page::Server, Page::Sky, Page::Homes, Page::Crimes, Page::Deal, Page::Film].map(Row::Open).to_vec();
+                rows.insert(6, Row::Homes(Wish::Bases));
+                rows.extend([Wish::Arenas, Wish::Drops].map(Row::Homes));
+                rows.push(Row::Homes(Wish::Census));
                 rows.extend(self.known.cars.map(|_| Row::Homes(Wish::Cars)));
                 rows.extend(self.known.goods[0].map(|_| Row::Homes(Wish::Goods)));
                 rows.extend(self.known.goods[1].map(|_| Row::Homes(Wish::Clothes)));
@@ -421,6 +429,7 @@ impl Panel {
                 rows
             }
             Page::Crimes => vec![Row::Fence, Row::Help, Row::Unhelp],
+            Page::Deal => vec![Row::Dealer(deal::Who::Jason), Row::Dealer(deal::Who::Lucia), Row::Homes(Wish::Things), Row::Dealers],
             Page::Sky => match &self.sky {
                 Some(s) => {
                     let turn = |t| Row::Sky(t);
@@ -439,7 +448,7 @@ impl Panel {
             Page::Lasts => film::SECONDS.map(|s| Row::Film(Cut::Seconds(s))).to_vec(),
             Page::Hours => std::iter::once(None).chain(film::HOURS.map(Some)).map(|h| Row::Film(Cut::Hour(h))).collect(),
             Page::Skies => std::iter::once(None).chain((0..film::SKIES.len() as u8).map(Some)).map(|w| Row::Film(Cut::Weather(w))).collect(),
-            Page::Homes => [Wish::Shells, Wish::Bases, Wish::Admins].map(Row::Homes).to_vec(),
+            Page::Homes => [Wish::Shells, Wish::Admins].map(Row::Homes).to_vec(),
         }
     }
 
@@ -514,9 +523,12 @@ impl Panel {
                 return (b.name.clone(), b.until.as_ref().map_or("Définitif".into(), |u| format!("Jusqu'au {}", day(u))));
             }
             Row::Homes(Wish::Shells) => "Créer et placer",
-            Row::Homes(Wish::Bases) => "Maisons, bases et garages",
+            Row::Homes(Wish::Bases) => "Tous les logements",
             Row::Homes(Wish::Admins) => "Administrateurs",
             Row::Homes(Wish::Arenas) => "Activités",
+            Row::Homes(Wish::Drops) => "Points de livraison",
+            Row::Homes(Wish::Things) => "Placer le décor",
+            Row::Homes(Wish::Census) => "Recenser les intérieurs",
             Row::Homes(Wish::Cars) => {
                 let (done, of) = self.known.cars.unwrap_or_default();
                 return ("Photos des véhicules".into(), format!("{done} sur {of}"));
@@ -538,6 +550,9 @@ impl Panel {
             Row::Fence => "Placer Yasmani ici",
             Row::Help => "Ajouter un de ses hommes ici",
             Row::Unhelp => "Retirer le plus proche",
+            Row::Dealer(deal::Who::Jason) => "Placer Jason ici",
+            Row::Dealer(deal::Who::Lucia) => "Placer Lucia ici",
+            Row::Dealers => "Les retirer",
             Row::Item(f) | Row::Vehicle(f) => return (f.name.into(), f.kind.into()),
             Row::Nothing(text) => text,
         };
@@ -594,6 +609,10 @@ impl Panel {
             Row::Fence => "Le vrai, il n'y en a qu'un. Il prend ta place et regarde où tu regardes.",
             Row::Help => "Quelqu'un d'autre, qui vend et achète comme lui. Places-en autant que tu veux.",
             Row::Unhelp => "L'homme de Yasmani à côté de toi s'en va.",
+            Row::Open(Page::Deal) => "Ils vendent toutes les drogues, en espèces.",
+            Row::Dealer(deal::Who::Jason) => "Il prend ta place et regarde où tu regardes. S'il est loin d'elle, Lucia et le décor le suivent.",
+            Row::Dealer(deal::Who::Lucia) => "Elle prend ta place et regarde où tu regardes. Si elle est loin de lui, Jason et le décor la suivent.",
+            Row::Dealers => "Ils s'en vont avec leur décor, qui revient quand tu les replaces.",
             Row::Open(Page::Sky) => "Pour tous les joueurs en même temps.",
             Row::Open(Page::DayHours) => "Choisis le moment de la journée, pour tous.",
             Row::Open(Page::DaySkies) => "Choisis le temps qu'il fait, pour tous.",
@@ -618,9 +637,12 @@ impl Panel {
                 return if why.is_empty() { "Entrée : le débannir.".into() } else { format!("Entrée : le débannir. Raison : {why}") };
             }
             Row::Homes(Wish::Shells) => "Tes intérieurs : en dessiner un, le modifier, le placer devant une porte.",
-            Row::Homes(Wish::Bases) => "Place le garage et le parking d'une base ou d'un logement, vus du ciel.",
+            Row::Homes(Wish::Bases) => "Maisons, bases, immeubles et garages : nom, prix, photo, intérieur. Et en créer.",
             Row::Homes(Wish::Admins) => "Qui a ce menu, et peut créer des logements.",
             Row::Homes(Wish::Arenas) => "Crée les maps et les circuits.",
+            Row::Homes(Wish::Drops) => "Place les endroits où vont les livraisons, vus du ciel.",
+            Row::Homes(Wish::Things) => "Pose des paquets, des tables, de l'argent autour d'eux.",
+            Row::Homes(Wish::Census) => "Visite seul tous les intérieurs de la map, pour trouver les logements. Échap arrête, et ça reprend.",
             Row::Homes(Wish::Cars) => "Photographie les véhicules du concessionnaire un par un. Échap pour arrêter.",
             Row::Homes(Wish::Goods) => "Photographie les armes et les articles des boutiques. Quelques minutes, Échap pour arrêter.",
             Row::Homes(Wish::Clothes) => "Photographie les vêtements un par un. C'est long : Échap arrête, et ça reprend où tu en étais.",
@@ -785,16 +807,20 @@ impl Panel {
                 let body = format!("{{\"amount\":{n},\"bank\":{}}}", self.bank);
                 out.push(Want::Send(Outgoing::Call(Call { number, route: "admin.money".into(), body })));
             }
-            Row::Fence | Row::Help | Row::Unhelp if self.known.shown.flying => self.say("Pose-toi d'abord.", false, now),
-            Row::Fence | Row::Help | Row::Unhelp => {
+            Row::Fence | Row::Help | Row::Unhelp | Row::Dealer(_) if self.known.shown.flying => self.say("Pose-toi d'abord.", false, now),
+            Row::Fence | Row::Help | Row::Unhelp | Row::Dealer(_) | Row::Dealers => {
                 let (route, done) = match row {
+                    Row::Dealer(deal::Who::Jason) => (deal::PUT, "Jason est ici, pour tout le monde."),
+                    Row::Dealer(deal::Who::Lucia) => (deal::PUT, "Lucia est ici, pour tout le monde."),
+                    Row::Dealers => (deal::AWAY, "Ils sont partis."),
                     Row::Fence => (yas::PUT, "Yasmani est ici, pour tout le monde."),
                     Row::Help => (yas::HELP, "C'est placé, pour tout le monde."),
                     _ => (yas::UNHELP, "Il est parti."),
                 };
                 let number = self.number();
                 self.put = Some((number, done));
-                out.push(Want::Send(Outgoing::Call(Call { number, route: route.into(), body: "{}".into() })));
+                let body = if let Row::Dealer(who) = row { serde_json::to_string(&who).unwrap_or_default() } else { "{}".into() };
+                out.push(Want::Send(Outgoing::Call(Call { number, route: route.into(), body })));
             }
             Row::Sky(turn) => {
                 let number = self.number();
@@ -951,7 +977,7 @@ impl Panel {
                 self.put = None;
                 let why = match &*says.body {
                     "unknown route" => "Ce serveur ne le permet pas encore.",
-                    body => body.strip_prefix(yas::WHY).unwrap_or("Le serveur a refusé, réessaie"),
+                    body => body.strip_prefix(yas::WHY).or(body.strip_prefix(deal::WHY)).unwrap_or("Le serveur a refusé, réessaie"),
                 };
                 self.say(if says.ok { done } else { why }, says.ok, now);
                 continue;
@@ -1212,6 +1238,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn jason_and_lucia_are_put_one_by_one_and_sent_away_together() {
+        let mut r = Rig::with_players();
+        r.choose(Row::Open(Page::Deal));
+        let both = [deal::Who::Jason, deal::Who::Lucia].map(Row::Dealer);
+        assert_eq!(r.p.rows(), [both[0], both[1], Row::Homes(Wish::Things), Row::Dealers]);
+        for (row, route, body) in [(both[0], deal::PUT, "\"jason\""), (both[1], deal::PUT, "\"lucia\""), (Row::Dealers, deal::AWAY, "{}")] {
+            r.choose(row);
+            assert!(matches!(r.out.last(), Some(Want::Send(Outgoing::Call(c))) if c.body == body));
+            assert_eq!(r.answer(true, "{}"), route);
+            assert!(r.p.note(r.now).is_some_and(|n| n.good));
+        }
+        r.choose(Row::Dealers);
+        r.answer(false, "deal: Ils ne sont nulle part");
+        assert!(r.p.note(r.now).is_some_and(|n| !n.good && n.text.contains("nulle part")));
+        r.choose(Row::Homes(Wish::Things));
+        assert!(matches!(r.out.last(), Some(Want::Homes(Wish::Things))) && !r.p.open);
+    }
+
+    #[test]
     fn the_hour_and_the_weather_are_everyones_and_can_stand_still() {
         let mut r = Rig::with_players();
         let sent = |r: &Rig| match r.out.last() {
@@ -1290,7 +1335,7 @@ pub(crate) mod tests {
         r.tap(vk::ENTER);
         assert!(r.out.iter().any(|w| matches!(w, Want::Power(Order::Fly))) && r.p.open);
         r.k.as_mut().unwrap().shown.flying = false;
-        for wish in [Wish::Shells, Wish::Bases, Wish::Admins] {
+        for wish in [Wish::Shells, Wish::Admins] {
             if !r.p.open {
                 r.tap(0x75);
             }
@@ -1302,6 +1347,15 @@ pub(crate) mod tests {
             r.choose(Row::Homes(wish));
             assert!(r.out.iter().any(|w| matches!(w, Want::Homes(x) if *x == wish)) && !r.p.open);
         }
+        // So is all that is placed, in one press.
+        r.tap(0x75);
+        while r.p.page != Page::Root {
+            r.tap(vk::BACK);
+        }
+        r.out.clear();
+        r.choose(Row::Homes(Wish::Bases));
+        assert!(r.out.iter().any(|w| matches!(w, Want::Homes(Wish::Bases))) && !r.p.open);
+        assert_eq!(r.p.text(Row::Homes(Wish::Bases)).0, "Tous les logements");
         // The maps of the activities are one press away.
         r.tap(0x75);
         while r.p.page != Page::Root {
@@ -1311,6 +1365,12 @@ pub(crate) mod tests {
         r.choose(Row::Homes(Wish::Arenas));
         assert!(r.out.iter().any(|w| matches!(w, Want::Homes(Wish::Arenas))) && !r.p.open);
         assert_eq!(r.p.text(Row::Homes(Wish::Arenas)).0, "Activités");
+        // So are the points of the deliveries.
+        r.tap(0x75);
+        r.out.clear();
+        r.choose(Row::Homes(Wish::Drops));
+        assert!(r.out.iter().any(|w| matches!(w, Want::Homes(Wish::Drops))) && !r.p.open);
+        assert_eq!(r.p.text(Row::Homes(Wish::Drops)).0, "Points de livraison");
         // The photos of the vehicles, only while some are missing.
         let cars = Row::Homes(Wish::Cars);
         assert!(!r.p.rows().contains(&cars));

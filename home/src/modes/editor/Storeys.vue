@@ -2,23 +2,24 @@
 // Beside the picture: the storeys from the top one down, and the one we are on.
 import { Plus, Trash2 } from 'lucide-vue-next'
 import { computed } from 'vue'
-import { MOST_STOREYS, type View } from '@/messages'
-import { act, question, take } from '@/store'
-import { stairs } from './brush'
+import type { View } from '@/messages'
+import { act, question } from '@/store'
+import { raise } from './brush'
+import Mezzanine from './Mezzanine.vue'
+import Way from './Way.vue'
 
 const props = defineProps<{ view: View }>()
 const name = (n: number): string => (n ? `Étage ${n}` : 'Rez-de-chaussée')
 const all = computed(() => Array.from({ length: props.view.storeys }, (_, i) => props.view.storeys - 1 - i))
 const last = computed(() => props.view.storeys - 1)
-const full = computed(() => props.view.storeys >= MOST_STOREYS)
-/** What is missing is stairs: the button hands them. */
-const stair = computed(() => !!props.view.no_storey && !full.value && /escalier/i.test(props.view.no_storey))
+/** Why there cannot be one more; stairs that are missing are made with it. */
+const no = computed(() => (props.view.no_way_up ? null : props.view.no_storey))
 function add(): void {
-  if (!props.view.no_storey) return act({ do: 'storey_add' })
-  if (!stair.value) return
-  // They go up from the last storey.
-  if (props.view.storey !== last.value) act({ do: 'storey', to: last.value })
-  take({ kind: 'stair', ...stairs })
+  if (!props.view.no_way_up) return act({ do: 'storey_add' })
+  ask('storey')
+}
+function ask(what: 'storey' | 'mezzanine'): void {
+  raise.what = raise.what === what ? null : what
 }
 function remove(): void {
   question.value = {
@@ -34,8 +35,12 @@ function remove(): void {
 
 <template>
   <div class="storeys" data-own>
-    <button class="add" title="Un étage de plus au-dessus du dernier, avec les mêmes murs autour" :class="{ dim: view.no_storey }" :disabled="!!view.no_storey && !stair" @click="add">
-      <Plus size="1.25rem" /><span>Ajouter un étage<small v-if="view.no_storey">{{ view.no_storey }}</small></span>
+    <Transition name="pop"><Way v-if="raise.what" :key="raise.what" :view="view" /></Transition>
+    <button class="add" title="Un étage de plus au-dessus du dernier, avec les mêmes murs autour" :class="{ dim: no, on: raise.what === 'storey' }" :disabled="!!no" @click="add">
+      <Plus size="1.25rem" /><span>Ajouter un étage<small v-if="no">{{ no }}</small></span>
+    </button>
+    <button class="add" title="Un étage ouvert sur la pièce du dessous" :class="{ dim: no, on: raise.what === 'mezzanine' }" :disabled="!!no" @click="ask('mezzanine')">
+      <Mezzanine size="1.25rem" /><span>Mezzanine</span>
     </button>
     <div class="pills" role="radiogroup" aria-label="Étages">
       <i :style="{ '--at': last - view.storey }" />
@@ -75,6 +80,13 @@ function remove(): void {
 }
 .add svg {
   color: var(--sky);
+}
+.add.on,
+.add.on:hover:enabled {
+  background: var(--chosen);
+}
+.add.on svg {
+  color: inherit;
 }
 .add.dim {
   color: var(--soft);

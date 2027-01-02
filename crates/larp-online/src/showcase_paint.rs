@@ -12,7 +12,7 @@ use crate::shops::{Desk, Give, Line, Pay, dollars};
 use crate::showcase::{Hit, good};
 use seventh_house::loot::{Loot, Tool};
 use seventh_house::yas::Ware;
-use seventh_proto::look::{BAG, WATCH};
+use seventh_proto::look::BAG;
 
 const EDGE: f32 = 64.0;
 const CARD_W: f32 = 158.0;
@@ -36,14 +36,19 @@ fn picto(page: &str, l: &Line) -> Picto {
             let drunk = ["Eau", "Soda", "Bière", "Verre de rhum", "Cocktail", "Bouteille de rhum"];
             return if drunk.contains(&l.name) { pictos::BOTTLE } else { pictos::MEAL };
         }
-        Give::Ware(Ware::Bag(_)) | Give::Loot(None | Some(Loot::Weed | Loot::Coke | Loot::Pills), _) => return pictos::of(BAG, l.name),
+        Give::Ware(Ware::Bag(_)) => return pictos::of(BAG, l.name),
+        Give::Drug(Loot::Drank, _) => return pictos::BOTTLE,
+        Give::Drug(what, _) => {
+            return match crate::sack::kind(what) {
+                "weed" => pictos::LEAF,
+                "powder" => pictos::BRICK,
+                _ => pictos::PILLS,
+            };
+        }
         Give::Ware(Ware::Tool(Tool::Crowbar)) => return pictos::CROWBAR,
         Give::Ware(Ware::Tool(Tool::KeyCloner)) => return pictos::CLONER,
         Give::Ware(Ware::Tool(Tool::SnapGun)) => return pictos::SNAP,
         Give::Ware(Ware::Tool(Tool::Drill)) => return pictos::DRILL,
-        Give::Loot(Some(Loot::Jewel | Loot::Gem), _) => return pictos::GEM,
-        Give::Loot(Some(Loot::Watch), _) => return pictos::of(WATCH, l.name),
-        Give::Loot(..) => return pictos::NOTES,
         _ => {}
     }
     match page {
@@ -91,11 +96,10 @@ pub(crate) fn paint(p: &mut Painter, d: &mut Desk, now: u64) {
         kinds(p, d, h - KINDS_UP, &mut zones);
         cards(p, d, page, h - CARDS_UP, &mut zones);
     }
-    let loot = line.is_some_and(|l| matches!(l.give, Give::Loot(..)));
     let keys: &[(&str, &str)] = if d.paying.is_some() {
         &[("◄ ►", "Changer"), ("Entrée", "Payer"), ("Échap", "Retour")]
     } else {
-        &[("◄ ►", "Produit"), ("▲ ▼", "Catégorie"), ("Entrée", if loot { "Vendre" } else { "Acheter" }), ("Clic + souris", "Tourner"), ("Molette", "Zoom"), ("Échap", "Fermer")]
+        &[("◄ ►", "Produit"), ("▲ ▼", "Catégorie"), ("Entrée", "Acheter"), ("Clic + souris", "Tourner"), ("Molette", "Zoom"), ("Échap", "Fermer")]
     };
     let hw = look::hints_width(p, keys);
     look::hints(p, (w - hw) * 0.5, h - 34.0, keys);
@@ -125,7 +129,9 @@ fn glass(p: &mut Painter, clear: Option<[f32; 4]>) {
 /// What there is to pay with, at the top on the right.
 fn purse(p: &mut Painter, d: &Desk, right: f32) {
     let mut x = right;
-    for (name, has) in [("Compte", d.bank), ("Espèces", d.money)] {
+    // Who takes no card does not ask for an account.
+    let shown = if d.kind() == Some(crate::atlas::Kind::Deal) { 1.. } else { 0.. };
+    for &(name, has) in &[("Compte", d.bank), ("Espèces", d.money)][shown] {
         let amount = has.map_or("…".to_string(), dollars);
         let wide = p.measure(&amount, look::NAME, true).max(p.measure(name, look::SMALL, false));
         look::outlined(p, name, x - wide, 66.0, look::SMALL, SOFT);
@@ -151,9 +157,11 @@ fn about(p: &mut Painter, d: &Desk, l: &Line, page: &str, now: u64, y: f32, zone
             Give::Piece { .. } if owns => (PALE, format!("{page} · tu le portes")),
             Give::Ware(Ware::Tool(t)) if d.kit.uses(t) > 0 => (SOFT, format!("{} · il t'en reste {}", Ware::Tool(t).about(), d.kit.uses(t))),
             Give::Ware(w) => (SOFT, w.about().to_string()),
-            Give::Loot(None, _) => (SOFT, format!("{} kg de butin dans ton sac", kilos(d.kit.load.grams()))),
-            Give::Loot(Some(_), n) => (SOFT, format!("{n} dans ton sac · {} pièce", dollars(l.price / i64::from(n.max(1))))),
             Give::Heal(health) => (SOFT, format!("Rend {health} % de ta santé")),
+            Give::Drug(what, _) => {
+                let (i, left) = (what.info(), d.stock.as_ref().map_or(0, |s| s.n(what)));
+                (SOFT, format!("{} · il leur en reste {left} · une livraison en paie {}", weight(i.grams), dollars(seventh_house::haul::pays(i.price))))
+            }
             Give::Rounds(_) if d.fair.hand.is_none() => (SOFT, "Prends d'abord en main l'arme à recharger.".to_string()),
             _ => (SOFT, page.to_string()),
         },
@@ -162,7 +170,7 @@ fn about(p: &mut Painter, d: &Desk, l: &Line, page: &str, now: u64, y: f32, zone
     if d.paying.is_some() || owns && !off || d.busy || why.is_some() {
         return;
     }
-    let text = format!("{} · {}", if off { "Effacer" } else if matches!(l.give, Give::Loot(..)) { "Vendre" } else { "Acheter" }, dollars(l.price));
+    let text = format!("{} · {}", if off { "Effacer" } else { "Acheter" }, dollars(l.price));
     let r = Rect::new(cx - 125.0, y + 48.0, 250.0, 44.0);
     let on = d.fair.hover == Some(Hit::Buy);
     p.rect_corners(r, if on { PAPER } else { BLUE }, [14.0, 3.0, 14.0, 3.0]);
@@ -174,6 +182,11 @@ fn about(p: &mut Painter, d: &Desk, l: &Line, page: &str, now: u64, y: f32, zone
 pub(crate) fn kilos(grams: i64) -> String {
     let tenths = (grams + 50) / 100;
     if tenths % 10 == 0 { (tenths / 10).to_string() } else { format!("{},{}", tenths / 10, tenths % 10) }
+}
+
+/// As one says it of one thing.
+fn weight(grams: i64) -> String {
+    if grams < 1_000 { format!("{grams} g") } else { format!("{} kg", kilos(grams)) }
 }
 
 /// The kinds of things, the one shown over a line of blue.
@@ -279,16 +292,57 @@ pub(crate) fn two_lines(p: &mut Painter, name: &str, w: f32) -> Vec<String> {
     lines.iter().map(|l| fit(p, l, w, look::VALUE_ON)).collect()
 }
 
+/// How many, each with what it costs: in cash, there is nothing else to ask.
+fn many(p: &mut Painter, d: &Desk, l: &Line, grams: i64, h: f32, zones: &mut Vec<(Rect, Hit)>) {
+    const WIDE: f32 = 212.0;
+    let (cx, y) = (p.full_w() * 0.5, h - CARDS_UP);
+    look::outlined_center(p, "Combien ? Ils ne prennent que des espèces.", cx, h - KINDS_UP - 30.0, look::NAME, PAPER);
+    let all = d.amounts(l);
+    for (i, &n) in all.iter().enumerate() {
+        let r = Rect::new(cx - (WIDE + GAP) * 0.5 * all.len() as f32 + GAP * 0.5 + (WIDE + GAP) * i as f32, y, WIDE, 128.0);
+        let on = d.many == i;
+        let hover = d.fair.hover == Some(Hit::Many(i));
+        p.rect_corners(r, if on { PAPER } else { INK.with_alpha(if hover { 250 } else { 214 }) }, CORNERS);
+        let mid = r.x + r.w * 0.5;
+        let (ink, soft) = if on { (INK, INK) } else { (PAPER, SOFT) };
+        p.text_center(&n.to_string(), mid, r.y + 46.0, look::TITLE, ink);
+        p.text_center(&dollars(l.price * i64::from(n)), mid, r.y + 78.0, look::NAME, ink);
+        let most = if i + 1 == all.len() && n > 1 { "le plus possible · " } else { "" };
+        p.text_center(&format!("{most}{}", weight(grams * i64::from(n))), mid, r.y + 104.0, look::SMALL, soft);
+        zones.push((r, Hit::Many(i)));
+    }
+    back(p, d, y, zones);
+}
+
+/// Out of the choice, under its cards.
+fn back(p: &mut Painter, d: &Desk, y: f32, zones: &mut Vec<(Rect, Hit)>) {
+    let cx = p.full_w() * 0.5;
+    let r = Rect::new(cx - 80.0, y + 146.0, 160.0, 40.0);
+    look::outlined_center(p, "Retour", cx, r.y + 26.0, look::ROW, if d.fair.hover == Some(Hit::Back) { PAPER } else { SOFT });
+    zones.push((r, Hit::Back));
+}
+
 /// How it is paid: two cards in the place of the things.
 fn till(p: &mut Painter, d: &Desk, h: f32, zones: &mut Vec<(Rect, Hit)>) {
     let Some(l) = d.paying else { return };
     let cx = p.full_w() * 0.5;
-    let text = if d.pay == Pay::Crew { format!("{} payés par ton groupe", dollars(l.price)) } else { format!("Comment payes-tu {} ?", dollars(l.price)) };
+    if let Give::Drug(what, _) = l.give {
+        return many(p, d, &l, what.info().grams, h, zones);
+    }
+    let text = match dollars(l.price) {
+        price if d.pay == Pay::Crew => format!("{price} payés par ton groupe"),
+        price if crate::shops::in_cash(&l) => format!("{price} en espèces seulement"),
+        price => format!("Comment payes-tu {price} ?"),
+    };
     look::outlined_center(p, &text, cx, h - KINDS_UP - 30.0, look::NAME, PAPER);
     let y = h - CARDS_UP;
     let crew = [(Pay::Crew, "Par ton groupe", d.crew_bank(), "sur le compte du groupe")];
     let own = [(Pay::Cash, "En espèces", d.money, "en main"), (Pay::Card, "Par carte bancaire", d.bank, "sur ton compte")];
-    let ways = if d.pay == Pay::Crew { &crew[..] } else { &own[..] };
+    let ways = match () {
+        _ if d.pay == Pay::Crew => &crew[..],
+        _ if crate::shops::in_cash(&l) => &own[..1],
+        _ => &own[..],
+    };
     for (i, &(pay, name, has, wher)) in ways.iter().enumerate() {
         let r = Rect::new(cx - 324.0 * 0.5 * ways.len() as f32 + 6.0 + 324.0 * i as f32, y, 312.0, 128.0);
         let on = d.pay == pay;
@@ -306,7 +360,5 @@ fn till(p: &mut Painter, d: &Desk, h: f32, zones: &mut Vec<(Rect, Hit)>) {
         p.text_center(wher, mid, r.y + 100.0, look::SMALL, if on { INK } else { SOFT });
         zones.push((r, Hit::Pay(pay)));
     }
-    let r = Rect::new(cx - 80.0, y + 146.0, 160.0, 40.0);
-    look::outlined_center(p, "Retour", cx, r.y + 26.0, look::ROW, if d.fair.hover == Some(Hit::Back) { PAPER } else { SOFT });
-    zones.push((r, Hit::Back));
+    back(p, d, y, zones);
 }

@@ -17,6 +17,7 @@ mod live;
 mod mem;
 mod patch;
 mod picture;
+pub(crate) mod rooms;
 pub(super) mod signals;
 mod solid;
 

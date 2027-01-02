@@ -23,20 +23,22 @@ fn mark_of(row: Row) -> Option<Mark> {
         Row::Open(Page::Kick(_)) | Row::Do(_, Deed::Kick) => Mark::Door,
         Row::Open(Page::BanFor(_) | Page::Bans) | Row::Do(_, Deed::Ban(_)) => Mark::Lock,
         Row::Power(Order::Fly) => Mark::Up,
-        Row::Power(Order::Waypoint) | Row::Homes(Wish::Bases) | Row::Fence | Row::Help => Mark::Pin,
+        Row::Power(Order::Waypoint) | Row::Homes(Wish::Bases | Wish::Drops) | Row::Fence | Row::Help | Row::Dealer(_) => Mark::Pin,
         Row::Open(Page::Crimes) => Mark::Bag,
+        Row::Open(Page::Deal) => Mark::People,
+        Row::Homes(Wish::Things) => Mark::Tool,
         Row::Power(Order::Ghost) => Mark::Eye,
         Row::Power(Order::Heal) | Row::Do(_, Deed::Heal) => Mark::Cross,
         Row::Power(Order::Repair) => Mark::Tool,
         Row::Power(Order::Upright) => Mark::Turn,
-        Row::Power(Order::Remove) | Row::Back | Row::Unhelp => Mark::No,
+        Row::Power(Order::Remove) | Row::Back | Row::Unhelp | Row::Dealers => Mark::No,
         Row::Do(_, Deed::GoTo) => Mark::Walk,
         Row::Do(_, Deed::Bring) => Mark::Here,
         Row::Do(_, Deed::Freeze) | Row::Sky(Turn { hold_hour: Some(_), .. } | Turn { hold_weather: Some(_), .. }) => Mark::Hold,
         Row::Homes(Wish::Admins) => Mark::Star,
         Row::Homes(Wish::Arenas) => Mark::Flag,
         Row::Homes(Wish::Cars) => Mark::Car,
-        Row::Homes(Wish::Goods | Wish::Clothes) => Mark::Eye,
+        Row::Homes(Wish::Goods | Wish::Clothes | Wish::Census) => Mark::Eye,
         Row::Open(Page::Money) => Mark::Star,
         Row::Open(Page::Items) => Mark::Tool,
         Row::Open(Page::Kit) => Mark::Bag,
@@ -156,6 +158,7 @@ mod tests {
         shot("server", Page::Server, 0, &|a| a.typing = Some("Rendez-vous à la plage dans dix minutes".into()));
         shot("bans", Page::Bans, 0, &nothing);
         shot("homes", Page::Homes, 1, &nothing);
+        shot("deal", Page::Deal, 0, &nothing);
         let filming = |a: &mut Panel| {
             (a.known.shown.flying, a.known.shown.speed) = (true, 12.0);
             a.known.film = crate::film::Shown { points: 3, seconds: 8, hour: Some(19), weather: Some(6), hidden: false };

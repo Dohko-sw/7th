@@ -1,30 +1,18 @@
 //! The fence, standing where the server says ([`seventh_house::yas`]), and the people who deal for him
-//! in other places: each game makes its own, at the same places, and they are nobody's to hurt or to
-//! move. Their circle and their list are a shop's ([`crate::shops`]), and their signs are on the map
-//! with the homes'.
+//! in other places ([`crate::stand`]). Their circle and their list are a shop's ([`crate::shops`]), and
+//! their signs are on the map with the homes'.
 
 use seventh_house::catalogue::key;
 use seventh_house::guards;
 use seventh_house::yas;
 use seventh_proto::phone::Says;
 
-use crate::engine::PedTask;
-use crate::natives::{As, Entity, Game};
+use crate::natives::Game;
+use crate::stand::{Stands, Who};
 
 const MODEL: &str = "cs_yasmani_cabrera";
 /// What he does there: standing with a cigarette. Those of his own in the game ask for his desk.
 const SMOKES: u32 = 0x53C5_566F;
-/// He is made from this near, and goes past the other.
-const MAKE_M: f32 = 80.0;
-const KEEP_M: f32 = 110.0;
-const LOOK_EVERY_MS: u64 = 500;
-const AGAIN_MS: u64 = 5_000;
-/// Without ground under him by then, he stands at the height that was said.
-const GROUND_MS: u64 = 5_000;
-/// Pushed this far, he is put back.
-const OFF_M: f32 = 0.7;
-/// The middle of a body above the ground.
-const HALF_M: f32 = 1.0;
 
 /// Where they stand: x, y, z of the ground and the heading.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -44,21 +32,7 @@ impl Places {
 #[derive(Debug, Default)]
 pub(crate) struct Fence {
     places: Places,
-    stands: Vec<Stand>,
-    /// Being made, and not wanted any more.
-    doomed: Vec<u32>,
-}
-
-#[derive(Debug, Default)]
-struct Stand {
-    at: [f32; 4],
-    model: u64,
-    ped: Option<Entity>,
-    task: Option<u32>,
-    next: u64,
-    /// The model was asked for.
-    asked: Option<u64>,
-    acts_at: u64,
+    stands: Stands,
 }
 
 pub(crate) fn hear(places: &mut Places, says: &Says) -> bool {
@@ -81,14 +55,10 @@ fn helper(at: [f32; 4]) -> u64 {
     all[(at[0].to_bits() ^ at[1].to_bits()).count_ones() as usize % all.len()]
 }
 
-fn far(a: [f32; 3], [x, y, z, _]: [f32; 4]) -> f32 {
-    (a[0] - x).hypot(a[1] - y).max((a[2] - z).abs() * 0.5)
-}
-
 impl Fence {
     #[cfg(test)]
     pub(crate) fn is_made(&self) -> bool {
-        self.stands.first().is_some_and(|s| s.ped.is_some())
+        self.stands.there().first().is_some_and(|s| s.1.is_some())
     }
 
     /// Once a frame in the city; `places`: where they stand now.
@@ -97,112 +67,22 @@ impl Fence {
             self.places = places.clone();
             let place = |[x, y, z, _]: [f32; 4]| [x, y, z];
             crate::atlas::set_fence(places.him.map(place), places.people.iter().copied().map(place));
-            let him = places.him.map(|at| (at, key(MODEL)));
-            let mut want: Vec<_> = him.into_iter().chain(places.people.iter().map(|&at| (at, helper(at)))).collect();
-            // Who stays where they are is not made again.
-            for mut s in std::mem::take(&mut self.stands) {
-                match want.iter().position(|w| *w == (s.at, s.model)) {
-                    Some(i) => {
-                        want.remove(i);
-                        self.stands.push(s);
-                    }
-                    None => s.clear(g, &mut self.doomed),
-                }
-            }
-            self.stands.extend(want.into_iter().map(|(at, model)| Stand { at, model, ..Stand::default() }));
+            let one = |at: [f32; 4], model: u64| Who { at, model, does: SMOKES };
             // He is the first.
-            self.stands.sort_by_key(|s| s.model != key(MODEL));
+            let all: Vec<Who> = places.him.map(|at| one(at, key(MODEL))).into_iter().chain(places.people.iter().map(|&at| one(at, helper(at)))).collect();
+            self.stands.set(g, &all);
         }
-        self.doomed.retain(|t| match g.poll_ped(*t) {
-            PedTask::Waiting => true,
-            PedTask::Done(e) => {
-                g.delete_ped(e);
-                false
-            }
-            PedTask::Refused => false,
-        });
-        for s in &mut self.stands {
-            s.step(g, now, me, &mut self.doomed);
-        }
+        self.stands.step(g, now, me);
     }
 
     /// Somewhere else than in the city: they are not there.
     pub(crate) fn clear(&mut self, g: &mut impl Game) {
-        self.stands.iter_mut().for_each(|s| s.clear(g, &mut self.doomed));
+        self.stands.clear(g);
     }
 
     /// The world went, and they with it.
     pub(crate) fn world_gone(&mut self) {
-        self.stands.iter_mut().for_each(|s| *s = Stand { at: s.at, model: s.model, ..Stand::default() });
-        self.doomed.clear();
-    }
-}
-
-impl Stand {
-    fn step(&mut self, g: &mut impl Game, now: u64, me: [f32; 3], doomed: &mut Vec<u32>) {
-        let at = self.at;
-        if let Some(task) = self.task {
-            match g.poll_ped(task) {
-                PedTask::Waiting => {}
-                PedTask::Refused => (self.task, self.next) = (None, now + AGAIN_MS),
-                PedTask::Done(e) => {
-                    (self.task, self.asked, self.ped, self.acts_at) = (None, None, Some(e), now);
-                    g.show_body(e);
-                    g.make_passive(e);
-                    tracing::info!("online: the fence stands at {at:?}");
-                }
-            }
-            return;
-        }
-        if now < self.next {
-            return;
-        }
-        self.next = now + LOOK_EVERY_MS;
-        let m = far(me, at);
-        match self.ped {
-            Some(_) if m > KEEP_M => self.clear(g, doomed),
-            Some(ped) if !g.entity_exists(ped) => self.ped = None,
-            Some(ped) => self.stands(g, now, ped, at),
-            None if m <= MAKE_M => self.make(g, now, at),
-            None => {}
-        }
-    }
-
-    fn make(&mut self, g: &mut impl Game, now: u64, [x, y, z, h]: [f32; 4]) {
-        let since = *self.asked.get_or_insert(now);
-        let model = self.model;
-        let floor = g.ground([x, y, z + 1.0]).filter(|f| (f - z).abs() <= 2.0);
-        let Some(z) = floor.or((now.saturating_sub(since) >= GROUND_MS).then_some(z)) else { return };
-        if !g.request_model(model) {
-            return;
-        }
-        self.task = g.start_ped(model, As::Any, [x, y, z + HALF_M], h);
-        if self.task.is_none() {
-            self.next = now + AGAIN_MS;
-        }
-    }
-
-    fn stands(&mut self, g: &mut impl Game, now: u64, ped: Entity, at: [f32; 4]) {
-        if g.coords(ped).is_some_and(|p| (p[0] - at[0]).hypot(p[1] - at[1]) > OFF_M) {
-            let z = g.ground([at[0], at[1], at[2] + 1.0]).filter(|f| (f - at[2]).abs() <= 2.0).unwrap_or(at[2]);
-            g.set_coords_no_offset(ped, [at[0], at[1], z + HALF_M]);
-            g.set_heading(ped, at[3]);
-            self.acts_at = now;
-        }
-        if now >= self.acts_at {
-            self.acts_at = now + AGAIN_MS;
-            if !g.in_scenario(ped, SMOKES) {
-                g.scenario(ped, SMOKES, None, false);
-            }
-        }
-    }
-
-    fn clear(&mut self, g: &mut impl Game, doomed: &mut Vec<u32>) {
-        doomed.extend(self.task.take());
-        if let Some(ped) = self.ped.take() {
-            g.delete_ped(ped);
-        }
-        self.asked = None;
+        self.stands.world_gone();
     }
 }
 
@@ -228,15 +108,15 @@ mod tests {
         run(&mut g, &mut f, &mut now, [400.0, 100.0, 6.0], Some(AT));
         assert!(!f.is_made(), "too far");
         run(&mut g, &mut f, &mut now, [110.0, 100.0, 6.0], Some(AT));
-        let ped = f.stands[0].ped.unwrap();
+        let ped = f.stands.there()[0].1.unwrap();
         assert!(g.existing.contains(&ped));
         g.coords.insert(ped, [103.0, 100.0, 6.2]);
         run(&mut g, &mut f, &mut now, [110.0, 100.0, 6.0], Some(AT));
-        assert_eq!((f.stands[0].ped, g.coords[&ped]), (Some(ped), [100.0, 100.0, 6.2]), "put back, and not made twice");
+        assert_eq!((f.stands.there()[0].1, g.coords[&ped]), (Some(ped), [100.0, 100.0, 6.2]), "put back, and not made twice");
         // An administrator puts him elsewhere.
         run(&mut g, &mut f, &mut now, [110.0, 100.0, 6.0], Some([120.0, 100.0, 5.0, 0.0]));
-        assert!(!g.existing.contains(&ped) && f.stands[0].ped.is_some_and(|p| p != ped));
-        let ped = f.stands[0].ped.unwrap();
+        assert!(!g.existing.contains(&ped) && f.stands.there()[0].1.is_some_and(|p| p != ped));
+        let ped = f.stands.there()[0].1.unwrap();
         run(&mut g, &mut f, &mut now, [900.0, 100.0, 6.0], Some([120.0, 100.0, 5.0, 0.0]));
         assert!(!g.existing.contains(&ped) && !f.is_made());
     }
@@ -253,7 +133,7 @@ mod tests {
                 now += 100;
                 f.step(g, now, [110.0, 100.0, 6.0], &Places { him: Some(AT), people: people.to_vec() });
             }
-            f.stands.iter().map(|s| (s.at, s.ped.expect("made"))).collect::<Vec<_>>()
+            f.stands.there().into_iter().map(|(w, ped)| (w.at, ped.expect("made"))).collect::<Vec<_>>()
         };
         let all = pass(&mut g, &mut f, &[a, b]);
         assert_eq!(all.iter().map(|s| s.0).collect::<Vec<_>>(), [AT, a, b]);

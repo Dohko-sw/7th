@@ -116,7 +116,7 @@ impl Trial {
 }
 
 fn some(n: usize) -> Vec<u64> {
-    let all = catalogue::all();
+    let all = catalogue::games();
     (0..n).map(|i| all[i * all.len() / n].key).collect()
 }
 
@@ -125,7 +125,7 @@ fn what_has_no_photo_is_photographed_and_kept_and_nothing_stays_in_the_world() {
     let _one = alone();
     let (dir, mut but) = (folder("run"), some(30));
     // And many of one size, which go in one picture.
-    let alike = catalogue::all().iter().filter(|o| set::class(&set::guess(o)) == 6 && !but.contains(&o.key)).map(|o| o.key);
+    let alike = catalogue::games().iter().filter(|o| set::class(&set::guess(o)) == 6 && !but.contains(&o.key)).map(|o| o.key);
     but.extend(alike.take(40).collect::<Vec<_>>());
     let mut t = Trial::new(&dir, &but);
     // One the game does not know, and one it knows and never makes: remembered, not asked again.
@@ -207,7 +207,7 @@ fn stopped_it_goes_on_where_it_was() {
     assert!(done > 0 && done < 90, "{done}");
     t.start();
     t.run();
-    assert_eq!(t.s.have.len(), catalogue::all().len());
+    assert_eq!(t.s.have.len(), catalogue::games().len());
     t.cleared();
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -224,7 +224,7 @@ fn an_engine_that_leaves_no_picture_ends_it_and_says_so_once() {
         t.cleared();
         let told = t.told();
         assert_eq!(told.matches("\"push\":\"told\"").count(), 1, "{told}");
-        assert!(told.contains(why) && told.ends_with(&format!("\"done\":{},\"of\":{}}}", t.s.have.len(), catalogue::all().len())), "{told}");
+        assert!(told.contains(why) && told.ends_with(&format!("\"done\":{},\"of\":{}}}", t.s.have.len(), catalogue::games().len())), "{told}");
         assert_eq!(t.s.none.len(), 0, "nothing is said to be missing");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -234,7 +234,7 @@ fn an_engine_that_leaves_no_picture_ends_it_and_says_so_once() {
 fn a_game_that_shows_nothing_at_all_does_not_empty_the_catalogue() {
     let _one = alone();
     let dir = folder("all");
-    let all: Vec<u64> = catalogue::all().iter().map(|o| o.key).collect();
+    let all: Vec<u64> = catalogue::games().iter().map(|o| o.key).collect();
     let mut t = Trial::new(&dir, &all);
     t.g.unknown_models.extend(all);
     t.start();
@@ -288,9 +288,9 @@ fn what_is_too_bright_is_taken_again_and_a_dark_corner_stops_nothing() {
         assert!(t.s.is_on() && start.elapsed().as_secs() < 60, "{}", t.told());
     }
     let run = t.s.run.as_ref().unwrap();
-    assert!(run.light < 0.5 && t.s.have.len() < catalogue::all().len(), "{}", run.light);
+    assert!(run.light < 0.5 && t.s.have.len() < catalogue::games().len(), "{}", run.light);
     t.run();
-    assert_eq!((t.s.have.len(), t.s.none.len()), (catalogue::all().len(), 0));
+    assert_eq!((t.s.have.len(), t.s.none.len()), (catalogue::games().len(), 0));
     std::fs::remove_dir_all(&dir).unwrap();
 
     let bounds = ([-0.4, -0.4, 0.0], [0.4, 0.4, 0.8]);
@@ -481,7 +481,7 @@ fn each_object_fills_its_photo_alone_and_the_backdrop_is_the_same_grey() {
 
 fn photograph(aspect: f32, first: usize) {
     let mut classes: BTreeMap<usize, Vec<(u64, Bounds)>> = BTreeMap::new();
-    for o in catalogue::all() {
+    for o in catalogue::games() {
         let b = set::guess(o);
         classes.entry(set::class(&b)).or_default().push((o.key, b));
     }
@@ -551,4 +551,22 @@ fn every_lamp_is_in_the_set_and_no_cell_is_in_the_dark() {
             assert!(less < all * 0.7 || all_there_are, "class {class}, {n}: {less} of {all}");
         }
     }
+}
+
+#[test]
+fn our_own_furniture_has_its_pictures_drawn_without_the_game_or_a_photo() {
+    let _one = alone();
+    let dir = folder("ours");
+    let mut t = Trial::new(&dir, &[]);
+    let ours: Vec<u64> = catalogue::all().iter().map(|o| o.key).filter(|k| seventh_house::made::is_ours(*k)).collect();
+    t.s.ask(ours.clone(), &mut t.d);
+    let (start, mut told) = (Instant::now(), String::new());
+    while told.matches("data:image/jpeg;base64,").count() < ours.len() {
+        t.s.hear(&mut t.d);
+        told.push_str(&t.told());
+        assert!(start.elapsed().as_secs() < 60, "{} of {}", told.matches("data:image").count(), ours.len());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!t.s.is_on() && t.g.placed.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -303,7 +303,7 @@ mod tests {
     use crate::clothes::joaat;
     use crate::remotes::fake::FakeGame;
     use seventh_proto::look::{JACKET, SHOES};
-    use seventh_proto::wardrobe::LUCIA;
+    use seventh_proto::wardrobe::WOMAN;
 
     const PED: Entity = [9, 9];
 
@@ -322,7 +322,7 @@ mod tests {
     impl Run {
         fn new(clothes: &[u32]) -> Run {
             let g = FakeGame::in_world();
-            let mut r = Run { g, k: Keeper::default(), look: Look::plain(LUCIA), now: 0, saved: 0 };
+            let mut r = Run { g, k: Keeper::default(), look: Look::plain(WOMAN), now: 0, saved: 0 };
             r.wear(clothes);
             r.pass(10_000);
             assert_eq!(r.saved, 0, "how the body came is not a choice");
@@ -436,7 +436,7 @@ mod tests {
 
     #[test]
     fn what_changed_is_sent_until_the_server_has_it_one_at_a_time() {
-        let look = Look::plain(LUCIA);
+        let look = Look::plain(WOMAN);
         let mut s = Saver::default();
         assert!(s.step(0, None).is_none() && !s.busy());
         s.keep(4, look);

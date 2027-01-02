@@ -1,10 +1,11 @@
 use super::acts::{both, join, me};
-use super::stash::Player;
+use super::stash::{Player, raw};
 use super::wheels::asks;
 use seventh_house::loot::{Bag, Tool};
 use seventh_house::rob::{self, Did, Shop, Take};
 use seventh_house::skies::{self, Skies, Turn};
-use seventh_house::yas::{self, Buy, Gave, Seen, Sell, Ware};
+use seventh_house::haul;
+use seventh_house::yas::{self, Buy, Seen, Ware};
 
 fn goes(p: &mut Player, at: [f32; 4]) {
     p.g.ground = Some(at[2]);
@@ -55,11 +56,12 @@ fn a_robbery_over_a_server() {
     let seen: Seen = asks(&a, 11, yas::SEE, &()).unwrap();
     assert_eq!((seen.level, seen.crew.as_ref().map(|c| (c.tier, c.bank))), (26, Some((3, Some(60_000)))));
     buy(&a, 12, Ware::Bag(Bag::Small), false).unwrap();
-    buy(&b, 13, Ware::Bag(Bag::Small), true).unwrap();
+    assert!(buy(&b, 16, Ware::Bag(Bag::Small), true).unwrap_err().contains("espèces"));
+    buy(&b, 13, Ware::Bag(Bag::Small), false).unwrap();
     assert!(buy(&b, 14, Ware::Tool(Tool::Crowbar), false).unwrap_err().contains("Niveau 5"));
-    assert!(buy(&b, 15, Ware::Tool(Tool::Drill), true).unwrap_err().contains("n'en vend plus"));
+    assert!(buy(&b, 15, Ware::Tool(Tool::Drill), false).unwrap_err().contains("n'en vend plus"));
     let spent = Bag::Small.sold().price;
-    both(&mut a, &mut b, "paid", 10, &|a, b| cash(a) == 20_000 - spent && cash(b) == 20_000 && kit(a).bag.is_some() && kit(b).bag.is_some());
+    both(&mut a, &mut b, "paid", 10, &|a, b| cash(a) == 20_000 - spent && cash(b) == 20_000 - spent && kit(a).bag.is_some() && kit(b).bag.is_some());
 
     // A jeweller's, the two of them at once: as much as it has, all in their bags.
     let shop = rob::places().find(|p| p.shop == Shop::Jeweller).unwrap();
@@ -99,17 +101,28 @@ fn a_robbery_over_a_server() {
     assert!(asks::<Seen>(&a, 590, yas::SEE, &()).is_err() && asks::<serde_json::Value>(&b, 591, yas::HELP, &()).is_err());
     asks::<serde_json::Value>(&a, 592, yas::HELP, &()).unwrap();
     both(&mut a, &mut b, "his man", 10, &|a, b| [a, b].iter().all(|p| p.shared.lock().unwrap().fence.all().count() == 2));
-    let pays = asks::<Seen>(&a, 600, yas::SEE, &()).unwrap().pays;
+    asks::<Seen>(&a, 600, yas::SEE, &()).unwrap();
+    assert!(asks::<serde_json::Value>(&a, 601, yas::SELL, &()).is_err(), "he buys nothing");
+    // It is sold where it is delivered: the only point there is now, which the phone sends them to.
+    let drop = [shop.at[0] + 360.0, shop.at[1], shop.at[2]];
+    raw(&a.shared, &a.tx, 930_603, haul::DROPS_PUT, &[haul::Drop { id: 0, at: drop }]).unwrap();
+    let bank = |p: &Player, n: u32| asks::<serde_json::Value>(p, n, "bank", &()).unwrap()["money"].as_i64().unwrap();
     let mut has = [0; 2];
     for (i, p) in [&a, &b].into_iter().enumerate() {
-        let (had, load) = (cash(p), kit(p).load);
-        let should: i64 = load.0.iter().map(|(l, k)| l.info().price * i64::from(*k) * pays / 100).sum();
-        let gave: Gave = asks(p, 601 + i as u32, yas::SELL, &Sell { what: None }).unwrap();
-        assert!((gave.paid - should).abs() <= load.0.len() as i64, "{} for {should}", gave.paid);
-        has[i] = had + gave.paid;
+        let load = kit(p).load;
+        let worth: i64 = load.0.iter().map(|(l, k)| l.info().price * i64::from(*k)).sum();
+        has[i] = bank(p, 670) + worth * haul::PAYS / 100;
+        let on = asks::<haul::Sight>(p, 671, haul::MAKE, &haul::Order { load, by: haul::By::Bag, pay: haul::Pay::Card }).unwrap().on.unwrap();
+        assert_eq!((on.lots.len(), on.waits), (1, 0));
     }
-    both(&mut a, &mut b, "paid to the dollar", 10, &|a, b| [cash(a), cash(b)] == has && kit(a).load.is_empty() && kit(b).load.is_empty());
-    assert!(asks::<Gave>(&a, 605, yas::SELL, &Sell { what: None }).is_err(), "once only");
+    both(&mut a, &mut b, "the way on the map", 10, &|a, b| [a, b].iter().all(|p| p.g.waypoint.is_some_and(|w| (w[0] - drop[0]).hypot(w[1] - drop[1]) < 1.0)));
+    for p in [&mut a, &mut b] {
+        goes(p, [drop[0], drop[1], drop[2], 0.0]);
+    }
+    both(&mut a, &mut b, "delivered", 30, &|a, b| kit(a).load.is_empty() && kit(b).load.is_empty());
+    let paid = [bank(&a, 680), bank(&b, 680)];
+    assert!((0..2).all(|i| (paid[i] - has[i]).abs() <= 2), "{paid:?} for {has:?}");
+    both(&mut a, &mut b, "no way any more", 10, &|a, b| [a, b].iter().all(|p| p.g.waypoint.is_none()));
 
     let turn = Turn { hour: Some(20), hold_hour: Some(true), weather: Some(6), hold_weather: Some(true) };
     assert!(asks::<Skies>(&b, 610, skies::TURN, &turn).is_err(), "no administrator");

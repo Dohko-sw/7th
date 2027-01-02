@@ -21,8 +21,8 @@ export type Store = {
   group: number | null
 }
 export type Part = { grams: number; value: number; is: 'empty' | 'goes' | 'stands' | 'taken' | 'lies'; who: string | null; left: number }
-export type Going = { from: string; by: 'own' | 'truck'; who: string; may_stop: boolean; waits: number; trucks: number; lots: Part[] }
-export type Sight = { store: Store | null; on: Going | null }
+export type Going = { from: string; by: 'own' | 'truck' | 'bag'; who: string; may_stop: boolean; waits: number; trucks: number; lots: Part[] }
+export type Sight = { store: Store | null; on: Going | null; /** What the player has on them. */ bag?: Kind[] }
 
 export const haul = reactive({
   sight: null as Sight | null,
@@ -33,6 +33,8 @@ export const haul = reactive({
   busy: false,
   /** How much of each sort is to go. */
   chosen: {} as Record<string, number>,
+  /** Out of the bag, or of the storage they are at, when there are both. */
+  from: 'store' as 'store' | 'bag',
 })
 
 let asked = 0
@@ -42,7 +44,7 @@ export async function look(route = 'haul.get', data: object = {}): Promise<boole
   if (act) Object.assign(haul, { busy: true, bad: '' })
   try {
     const sight = await ask<Sight>(route, data)
-    if (n === asked) Object.assign(haul, { sight: act ? { store: haul.sight?.store ?? null, on: sight.on } : sight, at: Date.now() })
+    if (n === asked) Object.assign(haul, { sight: act ? { ...haul.sight, store: haul.sight?.store ?? null, on: sight.on } : sight, at: Date.now() })
     if (!act) haul.bad = ''
     return true
   } catch (e) {
@@ -53,9 +55,15 @@ export async function look(route = 'haul.get', data: object = {}): Promise<boole
   }
 }
 
+const stored = computed(() => haul.sight?.store?.kinds ?? [])
+const carried = computed(() => haul.sight?.bag ?? [])
+export const both = computed(() => stored.value.length > 0 && carried.value.length > 0)
+export const bagged = computed(() => carried.value.length > 0 && (!stored.value.length || haul.from === 'bag'))
+export const kinds = computed(() => (bagged.value ? carried.value : stored.value))
+
 /** Never more than there is: someone may take of it meanwhile. */
 const taken = (k: Kind): number => Math.min(haul.chosen[k.what] ?? 0, k.n)
-export const chosen = computed(() => (haul.sight?.store?.kinds ?? []).map((k) => ({ ...k, n: taken(k) })).filter((k) => k.n > 0))
+export const chosen = computed(() => kinds.value.map((k) => ({ ...k, n: taken(k) })).filter((k) => k.n > 0))
 export const grams = computed(() => chosen.value.reduce((n, k) => n + k.n * k.grams, 0))
 export const value = computed(() => chosen.value.reduce((n, k) => n + k.n * k.price, 0))
 

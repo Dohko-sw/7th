@@ -2,13 +2,15 @@
 //! lights. A changed plan is built beside the old one, which goes once the new one stands: there
 //! is always a floor. What did not change is not made again.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Instant;
 
 use seventh_house::Plan;
+use seventh_house::edit::Size;
 use seventh_house::finish::Picture;
+use seventh_house::made;
 use seventh_house::plan::{Item, Light};
 use seventh_house::shape::{self, Skin};
 
@@ -21,6 +23,13 @@ use crate::natives::{Entity, Game};
 #[path = "live.rs"]
 mod live;
 pub(crate) use live::down_in;
+/// What of ours moves by itself.
+#[path = "movers.rs"]
+mod movers;
+/// Doors that move.
+#[path = "hung.rs"]
+mod hung;
+use hung::Hung;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum State {
@@ -46,12 +55,17 @@ pub struct View {
     pub under: bool,
     /// The place in that storey's items of the one that is not shown.
     pub hidden: Option<usize>,
+    /// One of ours that is open: its storey, and its place among the items there. What opens of it
+    /// is not drawn.
+    pub ajar: Option<(usize, usize)>,
     /// Instead of the plan's walls, the set its objects are photographed in, so many centimetres
     /// deep ([`crate::homes::studio`]).
     pub studio: Option<u16>,
     /// Instead of them, the white room the vehicles are photographed in
     /// ([`crate::homes::studio::room`]).
     pub hall: bool,
+    /// The doors inside are on their hinges ([`Scene::swing`]), not drawn open in the walls.
+    pub hung: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -68,8 +82,32 @@ impl Show {
     }
 
     fn same_shape(&self, o: &Show) -> bool {
-        let of = |s: &Show| (s.view.open, s.view.under, s.view.storey, s.view.studio, s.view.hall);
-        self.same_plan(o) && of(self) == of(o) && self.view.down == o.view.down
+        let of = |s: &Show| (s.view.open, s.view.under, s.view.storey, s.view.studio, s.view.hall, s.view.hung);
+        self.same_plan(o) && of(self) == of(o) && self.view.down == o.view.down && self.ours().eq(o.ours())
+    }
+
+    /// The furniture of ours that is drawn among the walls, each with its storey.
+    fn ours(&self) -> impl Iterator<Item = (usize, Item)> {
+        let on = self.view.storey.unwrap_or(0);
+        floors(&self.plan).flat_map(move |(n, _, items, _)| items.iter().enumerate().filter_map(move |(i, item)| {
+            let gone = !made::is_ours(item.model) || n == on && self.view.hidden == Some(i);
+            let open = self.view.ajar == Some((n, i));
+            (!gone).then(|| (n, Item { model: if open { made::open(item.model) } else { item.model }, ..*item }))
+        }))
+    }
+
+    /// The plan with that furniture alone.
+    fn drawn(&self) -> Plan {
+        let mut plan = self.plan.clone();
+        plan.items.clear();
+        plan.above.iter_mut().for_each(|s| s.items.clear());
+        for (n, item) in self.ours() {
+            match n.checked_sub(1) {
+                None => plan.items.push(item),
+                Some(n) => plan.above[n].items.push(item),
+            }
+        }
+        plan
     }
 }
 
@@ -102,6 +140,8 @@ const LOOK_EVERY_MS: u64 = 500;
 /// Parts out of use that stay in the world unseen: a camera that turns, a step back in the editor,
 /// ask for them again soon.
 const SPARED: usize = 24;
+/// Models the doors that move may have: all the ready-made interiors need two.
+const DOOR_MODELS: usize = 24;
 /// The game's own bounds for a light, and how many are drawn.
 const LIGHT_REACH: (f32, f32) = (0.5, 50.0);
 const LIGHT_MOST: f32 = 20.0;
@@ -121,6 +161,10 @@ struct Built {
     /// The storey each part goes with.
     storeys: Vec<usize>,
     pictures: Vec<(Skin, Picture)>,
+    /// So many of the parts are the walls'; the others are the models of these leaves, and so many
+    /// doors are drawn open.
+    walls: usize,
+    leaves: (Vec<shape::doors::Leaf>, usize),
     ms: f32,
 }
 
@@ -129,6 +173,9 @@ struct Target {
     show: Show,
     parts: Vec<Arc<Blocks>>,
     storeys: Vec<usize>,
+    /// How many of the parts are the walls': the others are models of doors, only seen by their own
+    /// objects.
+    walls: usize,
     since: Instant,
     /// Every wall of it stands.
     whole: bool,
@@ -158,6 +205,8 @@ struct Cell {
     geo: u64,
     /// One of [`live`]'s: its corners change.
     live: bool,
+    /// The model of a door ([`hung`]): its own object is never seen nor solid.
+    hinge: bool,
     at: [f32; 3],
     since: u64,
     looked: u64,
@@ -265,6 +314,15 @@ pub struct Scene {
     real: Option<Show>,
     chained: bool,
     live: live::Live,
+    movers: Vec<movers::Mover>,
+    /// The doors of the plan that stands, those of the one on its way, and what was moved.
+    hung: Hung,
+    coming: Option<Hung>,
+    moved: BTreeMap<u16, bool>,
+    /// The walls stand, not the doors, since then; and how often they never did.
+    hung_since: Option<u64>,
+    unhung: u32,
+    no_hinges: bool,
 }
 
 impl Default for Scene {
@@ -278,6 +336,9 @@ impl Scene {
         let mut s = Scene::with(Box::<Title>::default());
         if std::env::var("LARP_HOME_LIVE").is_ok_and(|v| v.trim() == "0") {
             s.live.stop("LARP_HOME_LIVE=0");
+        }
+        if std::env::var("LARP_HOME_DOORS").is_ok_and(|v| v.trim() == "0") {
+            (s.unhung, s.no_hinges) = (hung::FAILS, true);
         }
         s
     }
@@ -309,6 +370,13 @@ impl Scene {
             real: None,
             chained: false,
             live: live::Live::default(),
+            movers: Vec::new(),
+            hung: Hung::default(),
+            coming: None,
+            moved: BTreeMap::new(),
+            hung_since: None,
+            unhung: 0,
+            no_hinges: false,
         }
     }
 
@@ -328,6 +396,7 @@ impl Scene {
     pub fn show_as(&mut self, plan: &Plan, at: [f32; 3], view: &View) {
         let mut view = view.clone();
         view.storey = view.storey.map(|n| n.min(plan.storeys() - 1));
+        view.hung &= !self.no_hinges;
         let walls = match view.storey {
             None | Some(0) => plan.walls.len(),
             Some(n) => plan.above[n - 1].walls.len(),
@@ -361,12 +430,23 @@ impl Scene {
         (self.lit, self.ghost_light) = (None, None);
         (self.real, self.chained) = (None, false);
         self.live.clear();
+        self.movers.clear();
+        self.no_hinges = self.unhung >= hung::FAILS;
+        (self.moved, self.hung_since) = (BTreeMap::new(), None);
+        for h in std::iter::once(std::mem::take(&mut self.hung)).chain(self.coming.take()) {
+            self.drop_hung(h);
+        }
         for p in std::mem::take(&mut self.props) {
             self.doom(p.coming);
         }
         if let Some(g) = self.ghost.take() {
             self.doom(g.coming);
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ajar(&self) -> Option<(usize, usize)> {
+        self.real.as_ref().and_then(|s| s.view.ajar)
     }
 
     /// Some plan stands whole, be it not the last one asked for yet: there is a floor.
@@ -412,6 +492,16 @@ impl Scene {
 
     /// The object that follows the pointer: seen, not solid. Model 0: none.
     pub fn ghost(&mut self, model: u64, at: [f32; 3], turn: f32) {
+        let model = match made::mesh(model) {
+            Some(mesh) => {
+                self.mover(movers::HAND, model, || mesh.clone(), at, turn);
+                0
+            }
+            None => {
+                self.still(movers::HAND);
+                model
+            }
+        };
         match &mut self.ghost {
             Some(g) if g.model == model => (g.at, g.turn) = (at, turn),
             _ => {
@@ -437,11 +527,15 @@ impl Scene {
 
     /// The lowest and highest corner of an object, from its own origin.
     pub fn item_size(&self, g: &mut dyn Game, model: u64) -> Option<([f32; 3], [f32; 3])> {
+        if made::is_ours(model) {
+            let s = Size::guess_of(model);
+            return Some([s.min, s.max].map(|p| p.map(|v| v as f32 * 0.01)).into());
+        }
         g.model_size(model)
     }
 
     pub fn model_exists(&self, g: &mut dyn Game, model: u64) -> bool {
-        g.model_valid(model)
+        made::mesh(model).is_some() || g.model_valid(model)
     }
 
     /// Once a frame on a script thread, for as long as anything was ever shown.
@@ -454,10 +548,13 @@ impl Scene {
             return;
         }
         self.works.frame(now);
-        if let Err(why) = self.walls(now, g) {
-            self.fail(why);
+        let mut on_door = false;
+        if let Err(why) = self.walls(now, g, &mut on_door) {
+            if on_door { self.unhang(&why) } else { self.fail(why) }
         }
+        self.hung_step(now, g);
         self.live_step(now, g);
+        self.movers_step(now, g);
         self.items(now, g);
         self.pose(now, g);
         self.leave(now, g);
@@ -475,6 +572,9 @@ impl Scene {
         self.failed = Some(why);
         // What stood whole before stays; the rest of the new one goes with the target.
         self.target = None;
+        if let Some(h) = self.coming.take() {
+            self.drop_hung(h);
+        }
     }
 
     fn doom(&mut self, c: Coming) {
@@ -500,7 +600,7 @@ impl Scene {
         if let Err(why) = self.works.supported() {
             return self.fail(why);
         }
-        if let Some(parts) = self.target.as_ref().filter(|t| t.show.same_shape(&show)).map(|t| (t.parts.clone(), t.storeys.clone())) {
+        if let Some(parts) = self.target.as_ref().filter(|t| t.show.same_shape(&show)).map(|t| (t.parts.clone(), t.storeys.clone(), t.walls)) {
             return self.aim(show, parts, Instant::now(), g);
         }
         let (tx, rx) = channel();
@@ -538,27 +638,39 @@ impl Scene {
         let boxes: usize = parts.iter().map(|p| p.solids.len()).sum();
         if !self.chained && !self.target.as_ref().is_some_and(|t| t.show.same_plan(&show)) {
             let items: usize = floors(&show.plan).map(|f| f.2.len()).sum();
-            tracing::info!("online: home: plan drawn in {:.1} ms: {} part(s), {boxes} box(es), {items} item(s)", built.ms, parts.len());
+            let ours: Vec<u64> = show.ours().map(|(_, i)| i.model).collect();
+            let unknown = ours.iter().filter(|m| made::mesh(**m).is_none()).count();
+            let of_ours = if ours.is_empty() { String::new() } else { format!(", {} of our own ({unknown} that this version does not know)", ours.len()) };
+            tracing::info!("online: home: plan drawn in {:.1} ms: {} part(s), {boxes} box(es), {items} item(s){of_ours}", built.ms, parts.len());
         }
-        self.aim(show, (parts, built.storeys), since, g);
+        let marks: Vec<u64> = parts[built.walls..].iter().map(|p| at_mark(p.mark, show.at)).collect();
+        // None as well, for those of the plan before to go.
+        let hung = Hung::new(show.at, built.leaves.0, built.leaves.1, &marks);
+        if let Some(h) = self.coming.replace(hung) {
+            self.drop_hung(h);
+        }
+        self.hung_since = None;
+        self.aim(show, (parts, built.storeys, built.walls), since, g);
     }
 
     /// From now on this is what is to stand.
-    fn aim(&mut self, show: Show, (parts, storeys): (Vec<Arc<Blocks>>, Vec<usize>), since: Instant, g: &mut dyn Game) {
+    fn aim(&mut self, show: Show, (parts, storeys, walls): (Vec<Arc<Blocks>>, Vec<usize>, usize), since: Instant, g: &mut dyn Game) {
         self.furnish(g, &show);
         let quiet = self.chained || self.target.as_ref().is_some_and(|t| t.show.same_plan(&show));
         self.loaded = None;
-        self.target = Some(Target { show, parts, storeys, since, whole: false, quiet });
+        self.target = Some(Target { show, parts, storeys, walls, since, whole: false, quiet });
     }
 
     // ---- the walls -----------------------------------------------------------------------------
 
-    fn walls(&mut self, now: u64, g: &mut dyn Game) -> Result<(), String> {
+    /// `on_door`: what failed is the model of a door.
+    fn walls(&mut self, now: u64, g: &mut dyn Game, on_door: &mut bool) -> Result<(), String> {
         let Some(t) = &self.target else { return Ok(()) };
         let at = t.show.at;
         let mut opened = 0;
-        let parts = t.parts.clone();
-        for p in &parts {
+        let (parts, walls) = (t.parts.clone(), t.walls);
+        for (n, p) in parts.iter().enumerate() {
+            *on_door = n >= walls;
             let mark = at_mark(p.mark, at);
             let live = |c: &Cell| c.mark == mark && !matches!(c.phase, Phase::New | Phase::Out | Phase::Leaving { .. });
             let i = match self.cells.iter().position(live) {
@@ -584,14 +696,25 @@ impl Scene {
                     self.works.give(i, p.clone());
                     let c = &mut self.cells[i];
                     (c.phase, c.mark, c.at, c.since, c.tries, c.leaving) = (Phase::Loading, mark, at, now, 0, false);
-                    (c.geo, c.live) = (p.geo, false);
+                    (c.geo, c.live, c.hinge) = (p.geo, false, n >= walls);
                     i
                 }
             };
             self.raise(i, now, g)?;
         }
         let stands = |mark: u64| self.cells.iter().any(|c| c.mark == mark && matches!(c.phase, Phase::Standing(_)));
-        if parts.iter().all(|p| stands(at_mark(p.mark, at)))
+        let all = |parts: &[Arc<Blocks>]| parts.iter().all(|p| stands(at_mark(p.mark, at)));
+        let doors = self.coming.as_ref().is_none_or(Hung::stands);
+        // Whole already, one that the game took away is made again, for as long as that takes.
+        let comes = self.target.as_ref().is_some_and(|t| !t.whole);
+        if comes && all(&parts[..walls]) && !(all(&parts[walls..]) && doors) {
+            *on_door = true;
+            if now.saturating_sub(*self.hung_since.get_or_insert(now)) >= hung::PATIENCE_MS {
+                return Err(format!("their leaves are not there after {} s", hung::PATIENCE_MS / 1000));
+            }
+            return Ok(());
+        }
+        if all(&parts)
             && let Some(t) = self.target.as_mut().filter(|t| !t.whole)
         {
             t.whole = true;
@@ -611,6 +734,11 @@ impl Scene {
             let loaded = self.loaded.map_or(0, |l| l.saturating_duration_since(t.since).as_millis());
             // All at once: the new ones were made unseen, and the others go in this same frame.
             self.unveil(g);
+            if let Some(mut h) = self.coming.take() {
+                h.reveal(g);
+                let old = std::mem::replace(&mut self.hung, h);
+                self.drop_hung(old);
+            }
             if quiet {
                 tracing::debug!("online: home: another view after {took} ms");
                 return Ok(());
@@ -628,10 +756,11 @@ impl Scene {
     /// What stands is seen when it is of the plan that stands whole, or of what is shown in its place
     /// while a wall is pulled.
     fn unveil(&mut self, g: &mut dyn Game) {
+        let moving = self.moving();
         let show = self.live.picture().unwrap_or(&self.whole);
-        for c in &mut self.cells {
+        for c in self.cells.iter_mut().filter(|c| !moving.contains(&c.mark)) {
             let Phase::Standing(e) = c.phase else { continue };
-            let seen = show.contains(&c.mark) || c.leaving;
+            let seen = !c.hinge && (show.contains(&c.mark) || c.leaving);
             if c.seen != seen {
                 g.show_object(e, seen);
                 c.seen = seen;
@@ -642,7 +771,8 @@ impl Scene {
     /// Every storey as far as it is there: what stands is moved and faded, nothing is made.
     fn pose(&mut self, now: u64, g: &mut dyn Game) {
         self.storeys.step(now);
-        for c in &mut self.cells {
+        let moving = self.moving();
+        for c in self.cells.iter_mut().filter(|c| !moving.contains(&c.mark)) {
             let Phase::Standing(e) = c.phase else { continue };
             if c.leaving && self.storeys.gone(c.storey) {
                 g.show_object(e, false);
@@ -694,6 +824,7 @@ impl Scene {
             mark: 0,
             geo: 0,
             live: false,
+            hinge: false,
             at: [0.0; 3],
             since: 0,
             looked: 0,
@@ -732,9 +863,9 @@ impl Scene {
             Phase::Making(ticket) => match g.poll_ped(ticket) {
                 PedTask::Waiting => {}
                 PedTask::Done(e) => {
-                    g.place_object(e, c.at, 0.0, c.solid);
+                    g.place_object(e, c.at, 0.0, c.solid && !c.hinge);
                     c.look = Look::PLACED;
-                    c.seen = !c.live && self.whole.is_empty() || self.whole.contains(&c.mark);
+                    c.seen = !c.hinge && (!c.live && self.whole.is_empty() || self.whole.contains(&c.mark));
                     if !c.seen {
                         g.show_object(e, false);
                     }
@@ -773,6 +904,7 @@ impl Scene {
     fn leave(&mut self, now: u64, g: &mut dyn Game) {
         let mut wanted: HashSet<u64> = self.target.iter().flat_map(|t| t.parts.iter().map(|p| at_mark(p.mark, t.show.at))).collect();
         wanted.extend(self.live.marks());
+        wanted.extend(self.moving());
         // Kept unseen: those last used, that nobody bumps into.
         let most = if self.whole.is_empty() || std::mem::take(&mut self.crowded) { 0 } else { SPARED };
         let mut spared: Vec<usize> = Vec::new();
@@ -833,7 +965,7 @@ impl Scene {
         let all = floors(&show.plan).flat_map(|(n, base, items, _)| items.iter().enumerate().map(move |(i, item)| {
             (n, i, Item { at: [item.at[0], item.at[1], item.at[2] + base], ..*item })
         }));
-        for (storey, i, item) in all {
+        for (storey, i, item) in all.filter(|(.., i)| !made::is_ours(i.model)) {
             let away = show.view.under && (storey != on || item.at[2] - show.plan.base(on) < CEILING_CM);
             let hidden = away || storey == on && show.view.hidden == Some(i);
             let solid = !show.view.open && !hidden;
@@ -995,15 +1127,31 @@ fn shape_of(show: &Show) -> shape::Shape {
     }
     match show.view.studio {
         Some(deep) => shape::Shape { parts: vec![crate::homes::studio::set::around(deep)], storeys: vec![0] },
-        None if show.view.under => shape::build_under(&show.plan, show.view.storey.unwrap_or(0), &show.view.down),
-        None => shape::build_on(&show.plan, show.view.storey, &show.view.down, show.view.open),
+        None if show.view.under => shape::build_under(&show.drawn(), show.view.storey.unwrap_or(0), &show.view.down),
+        None => shape::build_on(&show.drawn(), show.view.storey, &show.view.down, show.view.open),
+    }
+}
+
+/// The walls and the doors that move, as many as there are keys for.
+fn hang(plan: &Plan) -> (shape::Shape, shape::doors::Hung) {
+    let mut most = DOOR_MODELS;
+    loop {
+        let (walls, hung) = shape::doors::build_hung(plan, most);
+        let over = (walls.parts.len() + hung.models.len()).saturating_sub(CELLS / 2);
+        if over == 0 || hung.models.is_empty() {
+            return (walls, hung);
+        }
+        most = hung.models.len().saturating_sub(over);
     }
 }
 
 /// What a plan is drawn as: its parts ready for the title, and the pictures it does not have yet.
 fn draw(show: &Show, have: &HashSet<Skin>) -> Built {
     let start = Instant::now();
-    let shape::Shape { parts, storeys } = shape_of(show);
+    let (shape::Shape { mut parts, mut storeys }, hung) = if show.view.hung { hang(&show.drawn()) } else { (shape_of(show), Default::default()) };
+    let walls = parts.len();
+    storeys.resize(walls + hung.models.len(), 0);
+    parts.extend(hung.models);
     let mut skins: Vec<Skin> = Vec::new();
     for p in &parts {
         if !have.contains(&p.skin) && !skins.contains(&p.skin) {
@@ -1011,8 +1159,13 @@ fn draw(show: &Show, have: &HashSet<Skin>) -> Built {
         }
     }
     let pictures = skins.into_iter().map(|s| (s, s.picture())).collect();
-    let parts = parts.into_iter().map(|p| Blocks::new(p).map(Arc::new)).collect();
-    Built { parts, storeys, pictures, ms: start.elapsed().as_secs_f32() * 1000.0 }
+    let parts: Vec<Result<Arc<Blocks>, String>> = parts.into_iter().map(|p| Blocks::new(p).map(Arc::new)).collect();
+    if let Some(Err(why)) = parts[walls..].iter().find(|p| p.is_err()) {
+        tracing::warn!("online: home: the doors do not move, they are drawn open: {why}");
+        return draw(&Show { view: View { hung: false, ..show.view.clone() }, ..show.clone() }, have);
+    }
+    let parts = parts.into_iter().collect();
+    Built { parts, storeys, pictures, walls, leaves: (hung.leaves, hung.drawn), ms: start.elapsed().as_secs_f32() * 1000.0 }
 }
 
 /// A reason without its numbers and addresses, which are others each time.
@@ -1432,7 +1585,7 @@ pub(crate) mod tests {
         let mut p = Plan { items: vec![item(0x77, 0)], lights: vec![lamp], ..Plan::default() };
         let mut above = Plan { items: vec![item(0x78, 100)], openings: Vec::new(), ..p.clone() };
         above.rooms[0].floor = 25;
-        p.stairs = vec![Stair { at: [200, 0], turn: 0, flight: Flight::Half, wide: 90, finish: 16 }];
+        p.stairs = vec![Stair { at: [200, 0], turn: 0, flight: Flight::Half, wide: 90, finish: 16, ladder: false }];
         p.above = vec![Storey::from(above)];
         p.check().unwrap();
         p

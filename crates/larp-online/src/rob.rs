@@ -1,7 +1,8 @@
 //! What is robbed ([`seventh_house::rob`]). The robbery itself is the game's own: its glass, its
 //! tills, its safes. What it gives is taken out of its bag at once and goes in the one the character
-//! bought, which the server keeps; without one, or when it is full, it is gone, and so is the cash
-//! out of a till ([`crate::wallet`]).
+//! bought, which the server keeps. Without one, or when it is full, nothing can be broken or taken
+//! there ([`crate::grasp`]); what the game would give all the same is gone, and so is the cash out of
+//! a till ([`crate::wallet`]).
 //!
 //! The fence's tools are worked here too, with the key held down: the boot of a vehicle, and its
 //! lock from a few metres off. The work ends when they walk away, are hurt or die.
@@ -37,6 +38,9 @@ const OUT_MS: u64 = 2_000;
 const OUT_TRIES: u8 = 4;
 /// Its bag, empty for this long, is taken off.
 const EMPTY_MS: u64 = 30_000;
+/// A place that is robbed is this far around at most, and so far from its counter on the street side.
+const HALL_M: f32 = 40.0;
+const DOOR_M: f32 = 8.0;
 /// A server from before this is not asked again for so long.
 const OLD_MS: u64 = 60_000;
 
@@ -155,6 +159,9 @@ pub(crate) struct Rob {
     /// The key has to be let go before it does anything again.
     spent: bool,
     loots: Loots,
+    /// Nothing can be taken where the player is: why. Whether the key was down already.
+    barred: Option<&'static str>,
+    pressed: bool,
 }
 
 /// What a step needs of the rest of the tick.
@@ -172,6 +179,7 @@ impl Rob {
         if !dead {
             self.loots.step(g, now, me, net, a.deeds, &mut self.count, out);
         }
+        self.bar(g, now, ped, me, dead, &net.kit);
         if now >= self.look_at {
             self.look_at = now + LOOK_EVERY_MS;
             let free = !dead && g.vehicle_of(ped).is_none();
@@ -202,6 +210,28 @@ impl Rob {
         }
         self.works(g, now, since, held, net, a, out);
         hand().part = self.doing.as_ref().map_or(0.0, |d| (d.done as f32 / d.offer.work.needs().work_ms() as f32).min(1.0));
+    }
+
+    /// Without a bag, or with a full one, nothing of a bank, a jeweller or a pawnbroker is broken
+    /// or taken. It is said on the way in, and when the key is pressed there.
+    fn bar(&mut self, g: &mut impl Game, now: u64, ped: Entity, me: [f32; 3], dead: bool, kit: &Kit) {
+        if now >= self.look_at {
+            let lacks = lacks(kit).filter(|_| !dead && rob::nearest(me, HALL_M).is_some_and(|p| {
+                let far = flat(p.at, me);
+                // In a gun shop near by, the hands are for its counter.
+                (far <= DOOR_M || g.facts(ped).inside) && !crate::gunshop::nearer(me, far)
+            }));
+            if let (None, Some(text)) = (self.barred, lacks) {
+                hand().say(text, false, now);
+            }
+            self.barred = lacks;
+        }
+        g.hands_off(now, self.barred.is_some());
+        let mut h = hand();
+        let pressed = std::mem::replace(&mut self.pressed, h.down);
+        if let (Some(text), true, false, None) = (self.barred, h.down, pressed, h.text) {
+            h.say(text, false, now);
+        }
     }
 
     fn stop(&mut self) {
@@ -285,6 +315,15 @@ impl Rob {
     pub(crate) fn world_gone(&mut self) {
         self.hush();
         *self = Rob { count: self.count, ..Rob::default() };
+    }
+}
+
+/// Why nothing can be put in their bag.
+fn lacks(kit: &Kit) -> Option<&'static str> {
+    match kit.bag {
+        None => Some(rob::NO_BAG),
+        Some(_) if Loot::ALL.iter().filter(|l| !l.is_late()).all(|l| l.info().grams > kit.room_left()) => Some(rob::FULL),
+        _ => None,
     }
 }
 
@@ -384,12 +423,7 @@ impl Loots {
         tracing::info!("online: loot: the game gave {}", new.iter().map(|(i, n)| format!("{i:08x} x{n}")).collect::<Vec<_>>().join(", "));
         // Whoever took it and lost it again robbed the place all the same.
         deeds.loots(g, now, me, 0);
-        let lacks = match net.kit.bag {
-            None => Some(rob::NO_BAG),
-            Some(_) if Loot::ALL.iter().all(|l| l.info().grams > net.kit.room_left()) => Some(rob::FULL),
-            _ => None,
-        };
-        if let Some(text) = lacks {
+        if let Some(text) = lacks(&net.kit) {
             hand().say(text, false, now);
             return self.out(g, now, &new);
         }

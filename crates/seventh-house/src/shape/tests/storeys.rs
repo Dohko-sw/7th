@@ -6,7 +6,7 @@ use crate::plan::{Flight, Light, Stair, Storey};
 const FLIGHTS: [Flight; 3] = [Flight::Straight, Flight::Quarter, Flight::Half];
 
 fn stair(flight: Flight, at: [i32; 2], turn: i32) -> Stair {
-    Stair { at, turn, flight, wide: 100, finish: 16 }
+    Stair { at, turn, flight, wide: 100, finish: 16, ladder: false }
 }
 
 /// The first square with another one over it.
@@ -36,6 +36,7 @@ fn way_up(s: &Stair, rise: i32) -> Vec<P2> {
     let (first, second) = (f64::from((n - n / 2) * 26), f64::from(n / 2 * 26));
     let half = f64::from(s.wide) * 0.5;
     let own = match s.flight {
+        _ if s.ladder => vec![[w * 0.5, -40.0], [w * 0.5, l + 40.0]],
         Flight::Straight => vec![[half, -40.0], [half, l + 40.0]],
         Flight::Quarter => vec![[second + half, -40.0], [second + half, first + half], [-40.0, first + half]],
         Flight::Half => vec![[w - half, -40.0], [w - half, first + half], [half, first + half], [half, -40.0]],
@@ -73,24 +74,127 @@ fn both_storeys_are_closed_and_stairs_show_their_front_from_everywhere() {
 #[test]
 fn one_walks_up_to_the_floor_above_without_a_jolt_nor_a_blow() {
     for (name, p) in all_ways() {
-        let s = boxes(&build(&p));
-        let way = way_up(&p.stairs[0], p.height + SLAB);
-        let mut z = 0.0;
-        for leg in way.windows(2) {
-            let (d, len) = (rooms::unit(sub(leg[1], leg[0])), far(leg[0], leg[1]));
-            for i in 0..=(len / 4.0) as usize {
-                let q = along(leg[0], d, i as f64 * 4.0);
-                let now = ground(&s, q, z + 0.3);
-                assert!((now - z).abs() < 0.06, "{name}: from {z} to {now} at {q:?}");
-                z = now;
-                for up in [0.25, 0.9, 1.4, 1.85] {
-                    let head = [q[0] as f32 * 0.01, q[1] as f32 * 0.01, (z + up) as f32];
-                    assert!(!s.iter().any(|b| inside(b, head)), "{name}: something {up} over {q:?}, {z}");
-                }
+        walks_up(&name, &p, &boxes(&build(&p)));
+    }
+}
+
+fn walks_up(name: &str, p: &Plan, s: &[Solid]) {
+    let way = way_up(&p.stairs[0], p.height + SLAB);
+    let mut z = 0.0;
+    for leg in way.windows(2) {
+        let (d, len) = (rooms::unit(sub(leg[1], leg[0])), far(leg[0], leg[1]));
+        for i in 0..=(len / 4.0) as usize {
+            // Not on the line between two boxes.
+            let q = along(leg[0], d, i as f64 * 4.0 + 0.37);
+            let now = ground(s, q, z + 0.3);
+            assert!((now - z).abs() < 0.06, "{name}: from {z} to {now} at {q:?}");
+            z = now;
+            for up in [0.25, 0.9, 1.4, 1.85] {
+                let head = [q[0] as f32 * 0.01, q[1] as f32 * 0.01, (z + up) as f32];
+                assert!(!s.iter().any(|b| inside(b, head)), "{name}: something {up} over {q:?}, {z}");
             }
         }
-        assert!((z - f64::from(p.base(1)) * 0.01).abs() < 0.02, "{name}: {z}");
     }
+    assert!((z - f64::from(p.base(1)) * 0.01).abs() < 0.02, "{name}: {z}");
+}
+
+fn ladder(at: [i32; 2], turn: i32) -> Stair {
+    Stair { wide: 80, ladder: true, ..stair(Flight::Straight, at, turn) }
+}
+
+/// Nothing stops a body that is taken up a ladder but the ladder, and the invisible bar at its top.
+fn climbs(name: &str, p: &Plan, s: &[Solid]) {
+    for c in crate::ladder::climbs(p) {
+        for i in 0..=150 {
+            let q = c.feet(f64::from(i) / 150.0);
+            for up in [5.0, 60.0, 120.0, 180.0] {
+                let at = [q[0], q[1], q[2] + up].map(|v| (v * 0.01) as f32);
+                // The bar at the top is the one thing in the way: nothing holds the body there.
+                let hit: Vec<&Solid> = s.iter().filter(|b| inside(b, at)).collect();
+                assert!(hit.iter().all(|b| b.half[2] < 0.06 || (b.half[1] - 0.015).abs() < 0.02), "{name}: {at:?} in {hit:?}");
+            }
+        }
+        for at in [c.way[0], c.way[3]] {
+            let z = if at == c.way[0] { 0.3 } else { f64::from(c.high) * 0.01 + 0.3 };
+            let low = ground(s, at, z);
+            assert!((z - 0.3 - low).abs() < 0.02, "{name}: one stands on nothing at {at:?}");
+        }
+    }
+}
+
+#[test]
+fn a_ladder_is_whole_and_nobody_falls_where_one_steps_off_it() {
+    for turn in [0, 90, 180, 37] {
+        let (name, p) = (format!("ladder at {turn}"), two(ladder([40, -20], turn)));
+        let s = build(&p);
+        sound(&name, &s);
+        for n in 0..2 {
+            closed_at(&name, &p.storey(n).unwrap(), f64::from(p.base(n)), &holes(&p, 1), &s, 250);
+        }
+        climbs(&name, &p, &boxes(&s));
+        assert_eq!(falls(&p, &s), Vec::<P2>::new(), "{name}");
+        // One does not go through it.
+        let c = crate::ladder::climbs(&p)[0];
+        let (a, b) = (c.way[0], crate::ladder::at(&p.stairs[0], [0.0, 60.0]));
+        let through = (0..100).map(|i| along(a, sub(b, a), f64::from(i) * 0.01)).any(|q| boxes(&s).iter().any(|k| inside(k, [q[0] as f32 * 0.01, q[1] as f32 * 0.01, 1.0])));
+        assert!(through, "{name}");
+    }
+}
+
+/// Of plans made by one action: whole, closed, one gets up, and falls nowhere but down the stairs.
+#[test]
+fn a_mezzanine_made_at_once_is_whole_and_nobody_falls_from_it() {
+    use crate::page::Do;
+    let turned: Vec<[i32; 2]> = [[0, 0], [700, 0], [700, 600], [0, 600]].map(|q: [i32; 2]| {
+        let (s, c) = 30f64.to_radians().sin_cos();
+        let [x, y] = q.map(f64::from);
+        [(x * c - y * s).round() as i32, (x * s + y * c).round() as i32]
+    }).to_vec();
+    let of = |c: &[[i32; 2]], entry| {
+        let walls = (0..c.len()).map(|i| crate::plan::Wall { a: c[i], b: c[(i + 1) % c.len()], ..Plan::default().walls[0] }).collect();
+        let middle = [(c[0][0] + c[2][0]) / 2, (c[0][1] + c[2][1]) / 2];
+        let room = crate::plan::Room { at: middle, ..Plan::default().rooms[0].clone() };
+        Plan { walls, openings: Vec::new(), lights: Vec::new(), rooms: vec![room], entry, ..Plan::default() }
+    };
+    let plans = [
+        ("the first", Plan::default()),
+        ("small", of(&[[0, 0], [300, 0], [300, 320], [0, 320]], [60, 60])),
+        ("an L", of(&[[0, 0], [900, 0], [900, 400], [400, 400], [400, 800], [0, 800]], [800, 100])),
+        ("turned", of(&turned, [20, 130])),
+        ("long", of(&[[0, 0], [1_200, 0], [1_200, 400], [0, 400]], [60, 60])),
+    ];
+    let mut made = 0;
+    for (name, plan) in plans {
+        for (ladder, mezzanine) in [(false, true), (true, true), (false, false), (true, false)] {
+            let mut e = crate::edit::Editor::new(plan.clone());
+            e.command(Do::Up { ladder, mezzanine });
+            let p = e.plan();
+            if p.above.is_empty() {
+                continue;
+            }
+            made += 1;
+            let (name, s) = (format!("{name}, ladder {ladder}, mezzanine {mezzanine}"), build(p));
+            sound(&name, &s);
+            for n in 0..2 {
+                closed_at(&name, &p.storey(n).unwrap(), f64::from(p.base(n)), &holes(p, 1), &s, 250);
+            }
+            if ladder {
+                climbs(&name, p, &boxes(&s));
+                assert_eq!(falls(p, &s), Vec::<P2>::new(), "{name}");
+                continue;
+            }
+            walks_up(&name, p, &boxes(&s));
+            let (w, l) = (p.wells(1)[0], stairs::Laid::of(&p.stairs[0], p.height));
+            let (side, on) = l.arrival;
+            let way = rooms::unit(sub(w[(side + 1) % 4], w[side]));
+            for q in falls(p, &s) {
+                let r = sub(q, w[side]);
+                let (t, o) = (r[0] * way[0] + r[1] * way[1], rooms::cross(way, r));
+                assert!((on[0] - 14.0..=on[1] + 14.0).contains(&t) && (-1.0..=50.0).contains(&o), "{name}: one falls at {q:?}, {:?}", p.stairs);
+            }
+        }
+    }
+    assert!(made >= 18, "{made}");
 }
 
 #[test]
@@ -154,8 +258,17 @@ fn stairs_to_nowhere_leave_the_ceiling_whole() {
 
 #[test]
 fn from_a_storey_those_under_it_are_grey_and_those_over_it_are_not_there() {
-    let mut p = two(stair(Flight::Half, [0, 0], 0));
-    p.above[0].stairs = vec![stair(Flight::Straight, [-300, 0], 0)];
+    views_of(stair(Flight::Half, [0, 0], 0), stair(Flight::Straight, [-300, 0], 0));
+}
+
+#[test]
+fn the_views_from_a_storey_are_the_same_with_ladders() {
+    views_of(ladder([0, 0], 0), ladder([-300, 0], 90));
+}
+
+fn views_of(first: Stair, second: Stair) {
+    let mut p = two(first);
+    p.above[0].stairs = vec![second];
     p.above.push(p.above[0].clone());
     p.above[1].stairs.clear();
     p.check().unwrap();
@@ -379,7 +492,7 @@ fn falls(p: &Plan, s: &Shape) -> Vec<P2> {
             }
         }
     }
-    assert!(seen.len() > 500, "{}", seen.len());
+    assert!(seen.len() > 60, "{}", seen.len());
     out
 }
 

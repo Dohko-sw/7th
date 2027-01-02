@@ -148,13 +148,16 @@ pub(super) fn less_of(all: Vec<Span>, gone: &[Span]) -> Vec<Span> {
 }
 
 /// The slab's edge all around a well, seen from in it, but where another one is beside it. Heights
-/// are from the floor it is in.
-pub(super) fn edges(b: &mut Build, w: &[P2], others: &[Well]) {
+/// are from the floor it is in. `same`: where it is on the edge of one of the others, that one shows it.
+pub(super) fn edges(b: &mut Build, w: &[P2], others: &[Well], same: bool) {
     for i in 0..w.len() {
         let (p, q) = (w[i], w[(i + 1) % w.len()]);
         let (d, len) = (rooms::unit(sub(q, p)), far(p, q));
-        let beyond = along(p, [d[1], -d[0]], 0.5);
-        let open: Vec<Span> = others.iter().filter_map(|o| over(o, beyond, d, len)).collect();
+        let beside = |by: f64| along(p, [d[1], -d[0]], by);
+        let mut open: Vec<Span> = others.iter().filter_map(|o| over(o, beside(0.5), d, len)).collect();
+        if same {
+            open.extend(others.iter().filter_map(|o| over(o, beside(-0.5), d, len)));
+        }
         for [from, to] in less_of(vec![[0.0, len]], &open) {
             b.upright(Skin::Finish(FRAME), along(p, d, from), along(p, d, to), [-f64::from(SLAB), 0.0], left(d), from);
         }
@@ -332,7 +335,7 @@ pub(super) fn void(b: &mut Build, on: &Level, h: &Hollow, finish: u8, stairs: &[
     let ring = h.outline();
     let n = ring.len();
     let wells: Vec<Well> = stairs.iter().map(|s| s.well().to_vec()).collect();
-    edges(b, &ring, &wells);
+    edges(b, &ring, &wells, false);
     let way = |i: usize| rooms::unit(sub(ring[(i + 1) % n], ring[i % n]));
     let len = |i: usize| far(ring[i % n], ring[(i + 1) % n]);
     // Out of it, the rail's sides are longer than the edge's where it turns.
@@ -353,7 +356,9 @@ pub(super) fn void(b: &mut Build, on: &Level, h: &Hollow, finish: u8, stairs: &[
         // The short sides of a round corner are all there or not.
         let free = if l > 2.0 * NEAR { on.beside(p, ring[(i + 1) % n], out) } else if on.is_free(along(along(p, d, l * 0.5), out, NEAR)) { vec![[0.0, l]] } else { Vec::new() };
         let (before, after) = ((i + n - 1) % n, (i + 1) % n);
-        for [from, to] in less_of(free, &taken[i]) {
+        // Stairs in the hole that come out on the floor around it.
+        let open: Vec<Span> = stairs.iter().filter(|s| s.goes(out)).flat_map(|s| s.comes_out(p, d)).collect();
+        for [from, to] in less_of(less_of(free, &taken[i]), &open) {
             let turns = |side: usize, at: f64| !taken[side].iter().any(|s| s[0] - 0.1 < at && at < s[1] + 0.1);
             let from = if from < 0.1 && turns(before, len(before)) { -more(i) } else { from };
             let to = if to > l - 0.1 && turns(after, 0.0) { l + more(after) } else { to };

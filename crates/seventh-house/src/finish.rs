@@ -182,7 +182,7 @@ fn paint(side: usize, f: impl Fn(f32, f32) -> Rgb) -> Picture {
     Picture { side, rgba }
 }
 
-fn chance(x: i32, y: i32, seed: u32) -> f32 {
+pub(crate) fn chance(x: i32, y: i32, seed: u32) -> f32 {
     let mut h = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77) ^ seed.wrapping_mul(0xC2B2_AE3D);
     h = (h ^ (h >> 15)).wrapping_mul(0x2C1B_3C6D);
     h = (h ^ (h >> 12)).wrapping_mul(0x297A_2D39);
@@ -190,7 +190,7 @@ fn chance(x: i32, y: i32, seed: u32) -> f32 {
 }
 
 /// Smooth noise from 0 to 1 that repeats over the picture: `cx` by `cy` bumps.
-fn noise(u: f32, v: f32, cx: i32, cy: i32, seed: u32) -> f32 {
+pub(crate) fn noise(u: f32, v: f32, cx: i32, cy: i32, seed: u32) -> f32 {
     let (x, y) = (u * cx as f32, v * cy as f32);
     let (ix, iy) = (x.floor(), y.floor());
     let s = |t: f32| t * t * (3.0 - 2.0 * t);
@@ -201,7 +201,7 @@ fn noise(u: f32, v: f32, cx: i32, cy: i32, seed: u32) -> f32 {
 }
 
 /// Noise on noise, each twice as fine and half as strong; about 0.5.
-fn cloud(u: f32, v: f32, cx: i32, cy: i32, times: u32, seed: u32) -> f32 {
+pub(crate) fn cloud(u: f32, v: f32, cx: i32, cy: i32, times: u32, seed: u32) -> f32 {
     let (mut sum, mut all, mut part) = (0.0, 0.0, 1.0);
     for k in 0..times {
         sum += noise(u, v, cx << k, cy << k, seed + k * 101) * part;
@@ -211,16 +211,16 @@ fn cloud(u: f32, v: f32, cx: i32, cy: i32, times: u32, seed: u32) -> f32 {
     sum / all
 }
 
-fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
+pub(crate) fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
     [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t.clamp(0.0, 1.0))
 }
 
-fn lit(c: Rgb, by: f32) -> Rgb {
+pub(crate) fn lit(c: Rgb, by: f32) -> Rgb {
     c.map(|v| v * by)
 }
 
 /// 0 under `from`, 1 over `to`, smooth between.
-fn step(from: f32, to: f32, x: f32) -> f32 {
+pub(crate) fn step(from: f32, to: f32, x: f32) -> f32 {
     let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }

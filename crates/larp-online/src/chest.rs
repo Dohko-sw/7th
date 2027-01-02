@@ -10,6 +10,7 @@
 use std::sync::{Mutex, MutexGuard};
 
 use serde_json::Value;
+use seventh_house::food;
 use seventh_house::talk::{GotWeapon, HasNow, STASH_PUT, STASH_TAKE};
 use seventh_proto::phone::{Call, Says};
 
@@ -73,7 +74,7 @@ fn chest() -> MutexGuard<'static, Step> {
 }
 
 pub fn is_exchange(route: &str) -> bool {
-    matches!(route, "crew.chest.put" | "crew.chest.take" | STASH_PUT | STASH_TAKE)
+    matches!(route, "crew.chest.put" | "crew.chest.take" | STASH_PUT | STASH_TAKE | food::PUT | food::TAKE)
 }
 
 fn small(v: &Value) -> Option<u32> {

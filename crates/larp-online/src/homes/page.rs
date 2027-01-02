@@ -411,6 +411,13 @@ fn page() -> MutexGuard<'static, Option<Phone>> {
     PAGE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Nothing of ours goes on: the pointer and the keys are the game's again.
+pub(crate) fn give_back() {
+    let mut d = desk();
+    d.show(Mode::None);
+    (d.busy, d.overlay) = (None, None);
+}
+
 /// Whether the page has the pointer and the keys: the game gets none.
 pub fn is_open() -> bool {
     OPEN.load(Ordering::Relaxed)

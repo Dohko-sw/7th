@@ -80,9 +80,10 @@ pub const AROUND_M: f32 = 60.0;
 /// where we count bundles.
 const AT_ONCE: i64 = 10;
 
-/// What a thing the game gave is to us. Those we do not know are what the place has.
+/// What a thing the game gave is to us. Those we do not know are what the place has, and so are the
+/// late kinds: a game from before them is told what it was given.
 pub fn known(item: u32) -> Option<Loot> {
-    Loot::ALL.into_iter().find(|l| l.info().item != 0 && l.info().item == item)
+    Loot::ALL.into_iter().find(|l| !l.is_late() && l.info().item != 0 && l.info().item == item)
 }
 
 pub fn load_of(items: &[(u32, i64)], shop: Option<Shop>) -> Load {

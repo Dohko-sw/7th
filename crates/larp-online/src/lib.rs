@@ -59,6 +59,7 @@ pub mod engine;
 pub mod faces;
 pub mod fight;
 pub mod film;
+mod fittings;
 mod finder;
 pub mod gate;
 pub mod heist;
@@ -71,16 +72,22 @@ mod race_paint;
 mod rob;
 mod rob_paint;
 pub mod yas;
+pub mod deal;
+mod props;
+mod stand;
 pub mod raid;
 mod raid_paint;
 pub mod tablet;
 pub mod homes;
 pub mod house;
+mod grasp;
 pub mod guard;
+pub(crate) mod gunshop;
 mod guest;
 pub mod hub;
 pub mod hub_paint;
 pub mod keep;
+mod legend;
 mod letter;
 mod look;
 pub mod manner;
@@ -279,7 +286,11 @@ pub fn stop(why: &str) {
     if !STOPPED.swap(true, Ordering::SeqCst) {
         ACTIVE.store(false, Ordering::SeqCst);
         gate::hold_pause(false);
+        // Whatever of ours has the screen and the keys would have them for ever.
         menu::close();
+        phone::close();
+        homes::page::give_back();
+        showcase::close();
         tracing::warn!("online: the game tick stopped: {why}");
     }
 }
@@ -320,6 +331,12 @@ pub unsafe fn on_script_tick() {
         const MOST: u32 = 20;
         let n = BAD_FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
         if n >= MOST {
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                let mut guard = RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(rt) = guard.as_mut() {
+                    rt.machine.let_go(&mut rt.game);
+                }
+            }));
             stop("a panic in the tick");
         } else {
             tracing::error!("online: a panic in the tick ({n} of {MOST}): the next frame goes on");

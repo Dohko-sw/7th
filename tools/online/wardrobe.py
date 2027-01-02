@@ -110,7 +110,6 @@ KIND = [
     ("Touriste", "tourist snowbird"), ("Retraité", "retiree"), ("Quotidien", "genpop"), ("Ville", ""),
 ]
 AGE = {"m": ("mûr", "mûre"), "o": ("âgé", "âgée"), "y": ("jeune", "jeune")}
-LEADS = [("6b13b6b43f959856", "F", "Lucia"), ("fbf1dae41545b75d", "M", "Jason")]
 
 
 def people(path):
@@ -176,7 +175,7 @@ def main():
     items = numbered(items, lambda r: (r[1], r[2], r[3]))
     with open(OUT / "wardrobe.tsv", "w", encoding="utf-8", newline="\n") as f:
         f.writelines(f"{i}\t{s}\t{g}\t{n}\n" for i, s, g, n in items)
-    rows = LEADS + list(numbered(people(sys.argv[2]), lambda r: (r[1], r[2])))
+    rows = numbered(people(sys.argv[2]), lambda r: (r[1], r[2]))
     with open(OUT / "people.tsv", "w", encoding="utf-8", newline="\n") as f:
         f.writelines("\t".join(r) + "\n" for r in rows)
 

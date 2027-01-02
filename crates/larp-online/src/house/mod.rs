@@ -10,6 +10,7 @@ mod storeys;
 pub(crate) use shapes::bounds::stay_in;
 pub(crate) use shapes::doors::{is_locked, near as doors_near};
 pub(crate) use shapes::indoors::indoors;
+pub(crate) use shapes::rooms::{self, Inside, Interior};
 pub(crate) use shapes::signals::signals;
 
 /// Where the title is, for the shapes. Nothing is read or changed before a home is asked for.

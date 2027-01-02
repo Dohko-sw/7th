@@ -12,8 +12,13 @@ use crate::hollow::Hollow;
 use crate::plan::{Coat, Hole, Plan, SLAB};
 use crate::rooms::{self, along, far, left, sub, Corner as Meet, Cut, Graph, Rooms, Way, P2};
 
+mod furniture;
+mod ladder;
+pub mod doors;
 mod stairs;
 mod wells;
+
+pub use furniture::alone;
 
 /// The most corners a part has. The game counts them in 16 bits, and what puts them in its format
 /// has some of them twice.
@@ -52,6 +57,8 @@ pub enum Skin {
     /// What is under the storey an editor is on, from the darkest to the lightest:
     /// [`finish::GREYS`] of them.
     Grey(u8),
+    /// All furniture of ours ([`crate::made`]).
+    Made,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -96,6 +103,7 @@ impl Skin {
             Skin::Night => finish::night(),
             Skin::Black => finish::black(),
             Skin::Grey(tone) => finish::grey(tone),
+            Skin::Made => crate::made::paint::sheet(),
         }
     }
 
@@ -103,7 +111,7 @@ impl Skin {
     fn scale(self) -> f64 {
         match self {
             Skin::Finish(id) => 0.01 / f64::from(finish::get(id).tile),
-            Skin::Night | Skin::Black => 0.0001,
+            Skin::Night | Skin::Black | Skin::Made => 0.0001,
             Skin::Grey(_) => 0.005,
         }
     }
@@ -166,6 +174,8 @@ struct Build {
     base: f64,
     /// What is added now is under the storey one is on.
     grey: bool,
+    /// Corners of the furniture so far.
+    furniture: usize,
     /// The sine and the cosine of how much the pictures are turned now.
     turned: Option<(f64, f64)>,
 }
@@ -429,18 +439,24 @@ pub fn build_as(plan: &Plan, down: &[bool], open: bool) -> Shape {
 /// `down`. One bumps into everything as in [`build`], whatever is shown: the boxes are on what is
 /// black, so they stay when one goes from a storey to another.
 pub fn build_on(plan: &Plan, storey: Option<usize>, down: &[bool], open: bool) -> Shape {
-    made(plan, storey, down, open, false)
+    made(plan, storey, down, open, false, &[])
 }
 
 /// That storey alone with its ceiling, for who looks at it from under its floor: only what one sees
 /// from there is drawn.
 pub fn build_under(plan: &Plan, storey: usize, down: &[bool]) -> Shape {
-    made(plan, Some(storey), down, false, true)
+    made(plan, Some(storey), down, false, true, &[])
 }
 
-fn made(plan: &Plan, storey: Option<usize>, down: &[bool], open: bool, from_under: bool) -> Shape {
+/// `apart`: for each opening, those of a storey after those under it, whether its leaves are not of this ([`doors`]).
+fn made(plan: &Plan, storey: Option<usize>, down: &[bool], open: bool, from_under: bool, apart: &[bool]) -> Shape {
     let on = storey.map(|n| n.min(plan.storeys() - 1));
-    let levels: Vec<Level> = (0..plan.storeys()).filter_map(|n| Some(Level::of(plan.storey(n)?, f64::from(plan.base(n))))).collect();
+    let mut levels: Vec<Level> = (0..plan.storeys()).filter_map(|n| Some(Level::of(plan.storey(n)?, f64::from(plan.base(n))))).collect();
+    let mut first = 0;
+    for l in &mut levels {
+        l.apart = apart.iter().skip(first).take(l.plan.openings.len()).copied().collect();
+        first += l.plan.openings.len();
+    }
     let top = levels.last().map_or(0.0, |l| l.base + l.h);
     let (low, high) = levels.iter().map(|l| extent(&l.rooms.graph)).reduce(|(a, b), (c, d)| {
         ([a[0].min(c[0]), a[1].min(c[1])], [b[0].max(d[0]), b[1].max(d[1])])
@@ -493,7 +509,7 @@ fn made(plan: &Plan, storey: Option<usize>, down: &[bool], open: bool, from_unde
             l.draw(b, down, open || under, !under && (open || down.contains(&true)), [&wells[n], &wells[n + 1]]);
             let voids: Vec<wells::Well> = l.plan.voids.iter().flat_map(Hollow::pieces).collect();
             for w in plan.wells(n) {
-                wells::edges(b, &w, &voids);
+                wells::edges(b, &w, &voids, true);
             }
             if n > 0 && (open || on.is_some()) {
                 l.band(b);
@@ -510,6 +526,8 @@ fn made(plan: &Plan, storey: Option<usize>, down: &[bool], open: bool, from_unde
         for s in &laid {
             s.draw(b, l, &mut solids);
         }
+        // An editor looks from above: nothing of it changes what one stands on.
+        furniture::draw(b, &l.plan.items, (!open).then_some(&mut solids), from_under);
         coming = laid;
     }
     (b.base, b.grey) = (0.0, false);
@@ -540,6 +558,8 @@ struct Level {
     /// For each edge, whether there is a room on both sides: between two one goes through, what
     /// leads out stays shut.
     inner: Vec<bool>,
+    /// For each opening, whether its leaves are objects of their own; none when none is.
+    apart: Vec<bool>,
 }
 
 impl Level {
@@ -551,7 +571,7 @@ impl Level {
         let skirts = if g.edges.len() <= MOST_SKIRTED { sides(g, &around, SKIRT.0) } else { Vec::new() };
         let cuts = (0..g.edges.len()).map(|e| cuts(g, &plain, e)).collect();
         let inner = (0..g.edges.len()).map(|e| rooms.beside(e * 2).is_some() && rooms.beside(e * 2 + 1).is_some()).collect();
-        Level { h: f64::from(plan.height), plan, base, rooms, plain, skirts, cuts, inner }
+        Level { h: f64::from(plan.height), plan, base, rooms, plain, skirts, cuts, inner, apart: Vec::new() }
     }
 
     /// `split`: what is of the walls in parts of its own. `wells`: in its floor and in its ceiling.
@@ -571,7 +591,7 @@ impl Level {
         }
         for (e, cuts) in shown.iter().enumerate() {
             for c in cuts {
-                opening(b, &self.plan, g, e, c, self.inner[e], h);
+                opening(b, &self.plan, g, e, c, self.inner[e], h, self.is_apart(c.opening));
             }
         }
         b.walls = false;
@@ -592,6 +612,10 @@ impl Level {
                 }
             }
         }
+    }
+
+    fn is_apart(&self, opening: usize) -> bool {
+        self.apart.get(opening).copied().unwrap_or(false)
     }
 
     /// The edge of its floor, seen from outside.
@@ -756,8 +780,9 @@ fn skirting(b: &mut Build, g: &Graph, w: Way, wall: &Side, out: &Side, cuts: &[C
     }
 }
 
-/// The inside of an opening and what is in it.
-fn opening(b: &mut Build, plan: &Plan, g: &Graph, e: usize, c: &Cut, inner: bool, h: f64) {
+/// The inside of an opening and what is in it, but for the leaves that are `apart`.
+#[allow(clippy::too_many_arguments)]
+fn opening(b: &mut Build, plan: &Plan, g: &Graph, e: usize, c: &Cut, inner: bool, h: f64, apart: bool) {
     let (at, d, edge) = (g.nodes[g.edges[e].a], g.heading(e * 2), &g.edges[e]);
     let (o, half) = (&plan.openings[c.opening], edge.half);
     let l = left(d);
@@ -801,7 +826,7 @@ fn opening(b: &mut Build, plan: &Plan, g: &Graph, e: usize, c: &Cut, inner: bool
                         block(wood, [m - 0.4, m + 0.4], [-1.0, 1.0], z);
                     }
                 }
-            } else {
+            } else if !apart {
                 for s in standing(plan, g, c.opening) {
                     let mut block = |skin, t, o, z| b.block(skin, s.at, s.d, t, o, z);
                     leaf(&mut block, wood, single(o.style).0, [0.0, s.wide], [c.sill + 0.5, c.top - 2.0], false, false);
@@ -1021,7 +1046,7 @@ fn bumps(l: &Level) -> Vec<Solid> {
                 free.push(Cut { from, to, ..*c });
             }
         }
-        for s in free.iter().flat_map(|c| standing(plan, g, c.opening).into_iter().map(move |s| (s, c))) {
+        for s in free.iter().filter(|c| !l.is_apart(c.opening)).flat_map(|c| standing(plan, g, c.opening).into_iter().map(move |s| (s, c))) {
             let (s, c) = s;
             let m = along(s.at, s.d, s.wide * 0.5);
             out.push(Solid {

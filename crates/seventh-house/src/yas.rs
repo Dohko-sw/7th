@@ -1,10 +1,11 @@
-//! The fence, Yasmani: where he stands is the server's to say, and so is what he sells and buys.
-//! He stands in one place; people of his deal for him wherever an administrator puts them
+//! The fence, Yasmani: where he stands is the server's to say, and so is what he sells.
+//! He takes cash only, and buys nothing: loot is sold by delivering it ([`crate::haul`]). He stands
+//! in one place; people of his deal for him wherever an administrator puts them
 //! (`online/server/src/yas.rs`). See `docs/online-loot.md`.
 
 use serde::{Deserialize, Serialize};
 
-use crate::loot::{Bag, Kit, Loot, Sold, Tool, ROB};
+use crate::loot::{Bag, Kit, Sold, Tool, ROB};
 use crate::talk::TIERS;
 
 /// His place, x, y, z of the ground and the heading in radians: said by the server to each game.
@@ -28,7 +29,7 @@ pub const FRONT_M: f32 = 1.5;
 pub const SEE: &str = "yas.see";
 /// [`Buy`]; answers [`Seen`].
 pub const BUY: &str = "yas.buy";
-/// [`Sell`]; answers [`Gave`].
+/// Asked by games from before the deliveries were the one way to sell: refused.
 pub const SELL: &str = "yas.sell";
 /// An administrator's: he stands where they stand, and looks where they look.
 pub const PUT: &str = "admin.yas";
@@ -52,7 +53,7 @@ pub struct Seen {
     /// On the player's own account.
     pub money: i64,
     pub level: u16,
-    /// What he pays, in hundredths of the price.
+    /// What a delivery pays, in hundredths of the price, before [`crate::haul::PAYS`].
     pub pays: i64,
     pub crew: Option<Crew>,
 }
@@ -68,19 +69,8 @@ pub struct Crew {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Buy {
     pub what: Ware,
-    /// By card; else in cash. What a group buys is paid from its account.
+    /// By card: refused, he takes cash only. What a group buys is paid from its account.
     pub card: bool,
-}
-
-/// All there is of one kind; `None`: of everything.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct Sell {
-    pub what: Option<Loot>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Gave {
-    pub paid: i64,
 }
 
 impl Ware {

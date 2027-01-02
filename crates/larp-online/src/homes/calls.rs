@@ -7,6 +7,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
 use seventh_house::base64;
+use seventh_house::manage::Change;
 use seventh_house::talk::{self, Get, Piece, Put, Stored, What, PIECE};
 use seventh_proto::phone::Call;
 
@@ -35,6 +36,8 @@ pub(super) enum For {
     HomeGone { n: u32 },
     ShellGone { n: u32 },
     Edit,
+    /// A door inside moves.
+    Swing { door: u16 },
     Leave,
     /// The plan of the interior the player is sent in.
     Inside { shell: i64 },
@@ -68,9 +71,13 @@ pub(super) enum For {
     Stash { round: u32, first: bool },
     /// Something laid in a storage or taken from it.
     Moved { n: u32 },
+    /// The fridge, or what a step at it made of it; `ate`: one of this was eaten.
+    Fridge { n: u32, ate: Option<u32> },
     /// The loot of a storage or of a boot, and some of it moved.
     Loot { round: u32 },
     LootMoved { n: u32 },
+    /// The bag laid on the ground, or one taken from there.
+    Laid { lays: bool },
     /// The maps of the activities; one kept, one deleted: all of them come back.
     Arenas,
     ArenaKept { n: u32 },
@@ -78,8 +85,16 @@ pub(super) enum For {
     Tracks,
     TrackKept { n: u32 },
     TrackGone { n: u32 },
-    /// The drop points of the deliveries, whatever was done to them.
+    /// The drop points of the deliveries, to be drawn; then as they are now.
     Drops { n: u32 },
+    DropsKept,
+    /// A page of all that is placed; a change of one, an interior kept first for it, and one to look at.
+    Places,
+    Changed { n: u32, home: i64 },
+    Furnished { n: u32, change: Box<Change> },
+    Room { n: u32 },
+    /// What lies around Jason and Lucia, as the page's message `n` wants it kept.
+    ThingsKept { n: u32 },
 }
 
 impl For {
@@ -105,10 +120,15 @@ impl For {
             | For::TrackKept { n }
             | For::TrackGone { n }
             | For::Drops { n }
+            | For::ThingsKept { n }
+            | For::Changed { n, .. }
+            | For::Furnished { n, .. }
+            | For::Room { n }
             | For::LootMoved { n }
+            | For::Fridge { n, .. }
             | For::Moved { n } => Some(*n).filter(|n| *n != 0),
-            For::Loot { .. } | For::Driven { .. } | For::Went | For::There { .. } => None,
-            For::Hello | For::Shells | For::Edit | For::Leave | For::Inside { .. } | For::Photo { .. } | For::Arenas | For::Tracks => None,
+            For::DropsKept | For::Places | For::Loot { .. } | For::Laid { .. } | For::Driven { .. } | For::Went | For::There { .. } => None,
+            For::Hello | For::Shells | For::Edit | For::Swing { .. } | For::Leave | For::Inside { .. } | For::Photo { .. } | For::Arenas | For::Tracks => None,
             For::Pictures | For::CarPictures | For::GoodsPictures | For::Picture { .. } | For::PictureKept { .. } | For::Garage { .. } | For::Parked { .. } | For::Stash { .. } => None,
         }
     }

@@ -83,9 +83,16 @@ methods worked out by others, adapted here under GPL-3.0-or-later:
   place and the measures of the numbers.
 - The weapons' names (`crates/seventh-proto/src/weapons.tsv`): Menyoo DX12 (MIT, joeplenty),
   through ReVIved.
+- The map's icons (`crates/larp-online/src/legend.rs` and its part of `guard.c`): VI:MP
+  (`client/blip_scale.h`, `client/blip_legend.h`, GPL-3.0), modified: how an icon's size is worked
+  out, and how one is put in the list beside the map, which it has after VISE (MIT). FasterMP
+  (GPL-3.0) for the one that does not stay at the minimap's edge.
 - Trailers (`crates/larp-online/src/tow.rs`): VI:MP (`client/tow.h`, `client/towsync.h`,
   GPL-3.0-or-later), modified: the game's calls that hook one on and off and tell what hangs behind a
   truck, and that both are placed by their poses, going through each other, on the other screens.
+- The game's gun shop online (`crates/larp-online/src/gunshop.rs`, `fittings.rs`): the Leonidapedia
+  script listing for how the game comes to start its shops and changes a weapon's parts, and
+  FasterMP for its table of the game's commands.
 - FasterMP also for how the game counts a player out of its map and is told otherwise
   (`house/shapes/bounds.rs`, from its `stock_world.rs`).
 - FasterMP also for how a robbery is told (`deeds.rs`) and the numbers of the
@@ -111,6 +118,8 @@ methods worked out by others, adapted here under GPL-3.0-or-later:
   how other people's peds are walked and their vehicles driven: the rules and numbers of
   `walk.rs` and `cars.rs`, after VI:MP's `follow.h`, `gait.h`, `passenger.h` and
   `driveVehicle`, and sixm's `walk.rs` and `ride.rs`; GotTwoApples by TideOPL, through them.
+- VI:MP also for the game's own actions in the world, where they are and what pauses one
+  (`grasp.rs`, after `client/native_interactions.cpp`); FasterMP for the button they are on.
 - FasterMP also for how the map opens on its own tab with its input (`solo.rs`, after `money_hud.rs`).
 - FasterMP also for the wheel and pedals of the others' vehicles and what keeps those whole
   (`pedals.rs`, `shield.rs`, `guest.rs`, `cars.rs`, after `carinput.rs`, `puppets.rs`, `race.rs`,

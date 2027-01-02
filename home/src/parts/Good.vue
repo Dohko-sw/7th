@@ -1,13 +1,23 @@
 <script setup lang="ts">
-// The picture of a thing one owns: weapons in outline by their kind, a line drawing for the rest.
-import { Banknote, BriefcaseMedical, CreditCard, FileText, FlaskConical, Gem, KeyRound, Leaf, Package, PawPrint, Pill, Utensils, Watch, Wrench, type LucideIcon } from 'lucide-vue-next'
+// The picture of a thing one owns: its photo, else a drawing of it; a weapon without one in outline.
+import { Package } from 'lucide-vue-next'
+import { computed, ref, watchEffect } from 'vue'
+import { cut } from '@/parts/cut'
+import { drawn } from '@/parts/drawn'
+import { picture, pictures } from '@/store'
 
-defineProps<{ kind: string }>()
+const props = defineProps<{ kind: string; name?: string; photo?: string | null }>()
 
-const ICONS: Record<string, LucideIcon> = {
-  food: Utensils, care: BriefcaseMedical, drug: Pill, tool: Wrench, gem: Gem, paper: FileText, card: CreditCard, hunt: PawPrint, story: KeyRound,
-  cash: Banknote, watch: Watch, weed: Leaf, powder: FlaskConical,
-}
+const shown = ref('')
+watchEffect(() => {
+  const key = props.photo
+  shown.value = ''
+  if (!key) return
+  picture([key])
+  const url = pictures.get(key)
+  if (url) void cut(key, url).then((is) => props.photo === key && (shown.value = is))
+})
+const art = computed(() => (shown.value || ARMS[props.kind] ? '' : drawn(props.kind, props.name ?? '')))
 const PISTOL = 'M17 9h31v2.500h1v4H32l-1.500 6h-6L22 27h-8.500l3-12L15 11z'
 /** On 64 by 32. */
 const ARMS: Record<string, string> = {
@@ -28,13 +38,31 @@ const ARMS: Record<string, string> = {
 </script>
 
 <template>
-  <svg v-if="ARMS[kind]" class="arm" viewBox="0 0 64 32" fill="currentColor"><path :d="ARMS[kind]" /></svg>
-  <component :is="ICONS[kind] ?? Package" v-else size="2.25rem" />
+  <img v-if="shown" :src="shown" alt="" draggable="false" />
+  <svg v-else-if="ARMS[kind]" class="arm" viewBox="0 0 64 32" fill="currentColor"><path :d="ARMS[kind]" /></svg>
+  <!-- eslint-disable-next-line vue/no-v-html -- our own drawings -->
+  <svg v-else-if="art" class="art" viewBox="0 0 64 64" v-html="art" />
+  <Package v-else size="2.25rem" />
 </template>
 
 <style scoped>
+img {
+  width: 100%;
+  height: 4rem;
+  object-fit: contain;
+  /* Dark things are seen on a dark tile. */
+  background: radial-gradient(closest-side, rgb(150 195 255 / 30%), transparent);
+  filter: drop-shadow(0 0.1875rem 0.25rem rgb(0 0 0 / 45%));
+}
 .arm {
+  flex: none;
   width: 4.75rem;
-  height: 2.375rem;
+  height: 4rem;
+}
+.art {
+  flex: none;
+  width: 4rem;
+  height: 4rem;
+  filter: drop-shadow(0 0.1875rem 0.25rem rgb(0 0 0 / 45%));
 }
 </style>

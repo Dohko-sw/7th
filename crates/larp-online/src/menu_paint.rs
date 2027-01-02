@@ -683,7 +683,7 @@ mod tests {
     #[test]
     fn the_map_fits_and_each_place_can_be_clicked_where_it_is() {
         let mut text = TextSystem::new();
-        let characters = vec![Entry { id: 3, name: "Nora".into(), look: Look::plain(wardrobe::LUCIA), money: 0, xp: 0, manner: Default::default() }];
+        let characters = vec![Entry { id: 3, name: "Nora".into(), look: Look::plain(wardrobe::WOMAN), money: 0, xp: 0, manner: Default::default() }];
         let relief = crate::relief::tests::whole().drawing;
         let known = Known { roster: Some(Arc::new(Roster { max: 5, last: 3, characters })), starts: places(3), relief, ..Known::default() };
         for size in [(1280, 720), (1920, 1080), (3440, 1440), (3840, 2160), (1024, 768)] {
@@ -717,7 +717,7 @@ mod tests {
     fn every_screen_is_painted_whole_and_answers_to_a_click() {
         let mut text = TextSystem::new();
         let characters = (1..=5)
-            .map(|id| Entry { id, name: format!("Un nom très très long n° {id}"), look: Look::plain(wardrobe::LUCIA), money: 0, xp: 0, manner: Default::default() })
+            .map(|id| Entry { id, name: format!("Un nom très très long n° {id}"), look: Look::plain(wardrobe::WOMAN), money: 0, xp: 0, manner: Default::default() })
             .collect();
         let known = Known { roster: Some(Arc::new(Roster { max: 5, last: 5, characters })), ..Known::default() };
         let mut m = Menu::new(1);
@@ -813,7 +813,7 @@ mod tests {
         let Some(dir) = std::env::var_os("LARP_MENU_SHOTS").map(std::path::PathBuf::from) else { return };
         let mut text = TextSystem::new();
         let character = |id, name: &str, model| Entry { id, name: name.into(), look: Look::plain(model), money: 0, xp: 0, manner: Default::default() };
-        let characters = vec![character(1, "Ana", wardrobe::LUCIA), character(2, "Marco Diaz", wardrobe::JASON), character(3, "Nora", wardrobe::LUCIA)];
+        let characters = vec![character(1, "Ana", wardrobe::WOMAN), character(2, "Marco Diaz", wardrobe::MAN), character(3, "Nora", wardrobe::WOMAN)];
         let (starts, relief) = (places(3), crate::relief::tests::whole().drawing);
         let mut now = 0;
         for (w, h) in [(1920, 1080), (1280, 720)] {

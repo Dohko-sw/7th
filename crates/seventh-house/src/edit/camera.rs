@@ -13,6 +13,8 @@ const DOWN: f64 = 89.0;
 const DISTANCES: (f64, f64) = (200.0, 6_000.0);
 /// The same outside, where nothing holds it in.
 const OUTSIDE: (f64, f64) = (600.0, 25_000.0);
+/// To lay small things on a table, and to see all that lies around it.
+const CLOSE: (f64, f64) = (150.0, 4_000.0);
 /// How much nearer a notch of the wheel brings it.
 const NOTCH: f64 = 0.87;
 /// How much of the way is left after a second.
@@ -37,11 +39,13 @@ struct Look {
     far: f64,
     /// Over the world, not over a plan.
     outside: bool,
+    /// There too, and from as near as an arm.
+    close: bool,
 }
 
 impl Look {
     fn distances(&self) -> (f64, f64) {
-        if self.outside { OUTSIDE } else { DISTANCES }
+        if self.close { CLOSE } else if self.outside { OUTSIDE } else { DISTANCES }
     }
 
     /// Forward on the floor, and to the right.
@@ -74,7 +78,7 @@ pub struct Camera {
 
 impl Default for Camera {
     fn default() -> Camera {
-        let l = Look { at: [0.0, 0.0], base: 0.0, turn: 30.0, tilt: 48.0, far: 1_500.0, outside: false };
+        let l = Look { at: [0.0, 0.0], base: 0.0, turn: 30.0, tilt: 48.0, far: 1_500.0, outside: false, close: false };
         Camera { now: l, to: l, top: None }
     }
 }
@@ -82,7 +86,13 @@ impl Default for Camera {
 impl Camera {
     /// Over the world, looking this way from high up.
     pub fn outside(turn: f64) -> Camera {
-        let l = Look { at: [0.0, 0.0], base: 0.0, turn, tilt: 60.0, far: 4_500.0, outside: true };
+        let l = Look { at: [0.0, 0.0], base: 0.0, turn, tilt: 60.0, far: 4_500.0, outside: true, close: false };
+        Camera { now: l, to: l, top: None }
+    }
+
+    /// Over the world too, near the ground.
+    pub fn close(turn: f64) -> Camera {
+        let l = Look { at: [0.0, 0.0], base: 0.0, turn, tilt: 40.0, far: 700.0, outside: true, close: true };
         Camera { now: l, to: l, top: None }
     }
 
